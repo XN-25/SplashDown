@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SplashDown.Cloud")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+df5c1a6df78c5d91d607fdfa91254c1fcecb127e")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+9c4d017a3e4a4249b8b88d4daa9db1773ee2cb20")]
 [assembly: System.Reflection.AssemblyProductAttribute("SplashDown.Cloud")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SplashDown.Cloud")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
