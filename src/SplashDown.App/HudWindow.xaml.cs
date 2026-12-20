@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using WinRT;
 using Windows.Graphics;
@@ -22,6 +23,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const int MaxCardWidth = 380;
     private const int CollapsedMinWidth = 220;
     private const int BaseMargin = 12;
+    private const double GlowPadding = 24;
+    private const float GlowBlurRadius = 18f;
+    private const double GlowPulseSeconds = 3.5;
     private const double BaseDpi = 96.0;
 
     private const int GwlWndProc = -4;
@@ -75,6 +79,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private XamlRoot? _xamlRoot;
     private Windows.UI.Composition.Compositor? _compositor;
     private Windows.UI.Composition.CompositionBrush? _transparentWindowBrush;
+    private Microsoft.UI.Composition.Compositor? _glowCompositor;
+    private Microsoft.UI.Composition.SpriteVisual? _glowVisual;
+    private Microsoft.UI.Composition.DropShadow? _glowShadow;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _isWorking;
@@ -82,6 +89,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private string _statusText = "Ready";
     private string _titleText = "SplashDown";
     private Color _statusColor = HudStatusColors.Ready;
+    private Color _effectiveStatusColor = HudStatusColors.Ready;
     private double _progressPercent;
 
     public HudState State { get; private set; } = HudState.Collapsed;
@@ -156,6 +164,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         FooterHintText.Text = $"Esc close \u00b7 {_hotkeySettings.DisplayText} toggle";
 
         RootGrid.Loaded += OnRootGridLoaded;
+        RootGrid.ActualThemeChanged += OnRootGridActualThemeChanged;
+        PillBorder.SizeChanged += OnPillBorderSizeChanged;
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
 
@@ -176,9 +186,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         _statusText = text ?? string.Empty;
         _statusColor = color;
+        _effectiveStatusColor = color;
         StatusTextBlock.Text = _statusText;
         CollapsedTextBlock.Text = _statusText;
-        StatusEllipse.Fill = new SolidColorBrush(color);
+        ApplyStatusBrush(_effectiveStatusColor);
 
         if (_isShown && State == HudState.Collapsed)
         {
@@ -195,7 +206,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         _isWorking = working;
         UpdateActionLabels();
-        StatusEllipse.Fill = new SolidColorBrush(working ? HudStatusColors.Working : _statusColor);
+        _effectiveStatusColor = working ? HudStatusColors.Working : _statusColor;
+        ApplyStatusBrush(_effectiveStatusColor);
 
         // The determinate bar is active in the input/working card; confirmation hides it.
         if (State == HudState.ExpandedInput)
@@ -207,6 +219,38 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             PrimaryButton.Focus(FocusState.Programmatic);
         }
+    }
+
+    private void ApplyStatusBrush(Color color)
+    {
+        var brush = ResolveStatusBrush(color);
+        if (brush is not null)
+        {
+            StatusTextBlock.Foreground = brush;
+        }
+    }
+
+    private SolidColorBrush? ResolveStatusBrush(Color color)
+    {
+        Border probe;
+        if (color.Equals(HudStatusColors.Working))
+        {
+            probe = WorkingBrushProbe;
+        }
+        else if (color.Equals(HudStatusColors.Error))
+        {
+            probe = ErrorBrushProbe;
+        }
+        else if (color.Equals(HudStatusColors.Info))
+        {
+            probe = InfoBrushProbe;
+        }
+        else
+        {
+            probe = ReadyBrushProbe;
+        }
+
+        return probe.Background as SolidColorBrush;
     }
 
     public void ShowWithoutActivation()
@@ -679,9 +723,101 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             _compositor = new Windows.UI.Composition.Compositor();
             _transparentWindowBrush = _compositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
             this.As<ICompositionSupportsSystemBackdrop>().SystemBackdrop = _transparentWindowBrush;
+
+            InitializeGlow();
+            RefreshThemeVisuals();
         }
 
+        UpdateGlowSize();
         PositionWindow(_hwnd);
+    }
+
+    private void InitializeGlow()
+    {
+        if (_glowVisual is not null)
+        {
+            return;
+        }
+
+        _glowCompositor = ElementCompositionPreview.GetElementVisual(GlowHost).Compositor;
+        _glowVisual = _glowCompositor.CreateSpriteVisual();
+        _glowVisual.Brush = _glowCompositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
+
+        _glowShadow = _glowCompositor.CreateDropShadow();
+        _glowShadow.BlurRadius = GlowBlurRadius;
+        _glowShadow.Offset = new System.Numerics.Vector3(0f, 0f, 0f);
+        _glowShadow.SourcePolicy = CompositionDropShadowSourcePolicy.Default;
+        _glowVisual.Shadow = _glowShadow;
+
+        ElementCompositionPreview.SetElementChildVisual(GlowHost, _glowVisual);
+        UpdateGlowSize();
+    }
+
+    private void UpdateGlowSize()
+    {
+        if (_glowVisual is null)
+        {
+            return;
+        }
+
+        var width = (float)PillBorder.ActualWidth;
+        var height = (float)PillBorder.ActualHeight;
+        if (width <= 0f || height <= 0f)
+        {
+            return;
+        }
+
+        _glowVisual.Size = new System.Numerics.Vector2(width, height);
+    }
+
+    private void UpdateGlowAppearance()
+    {
+        if (_glowShadow is null || _glowCompositor is null)
+        {
+            return;
+        }
+
+        if (GlowColorProbe.Background is not SolidColorBrush glowBrush)
+        {
+            return;
+        }
+
+        _glowShadow.Color = glowBrush.Color;
+        _glowShadow.StopAnimation("Opacity");
+
+        var dark = RootGrid.ActualTheme != ElementTheme.Light;
+        var startOpacity = dark ? 0.16f : 0.12f;
+        var endOpacity = dark ? 0.40f : 0.30f;
+
+        var easing = CompositionEasingFunction.CreateSineEasingFunction(
+            _glowCompositor,
+            CompositionEasingFunctionMode.InOut);
+        var animation = _glowCompositor.CreateScalarKeyFrameAnimation();
+        animation.Duration = TimeSpan.FromSeconds(GlowPulseSeconds);
+        animation.Direction = Microsoft.UI.Composition.AnimationDirection.Alternate;
+        animation.IterationBehavior = AnimationIterationBehavior.Forever;
+        animation.InsertKeyFrame(0.0f, startOpacity, easing);
+        animation.InsertKeyFrame(1.0f, endOpacity, easing);
+
+        _glowShadow.Opacity = startOpacity;
+        _glowShadow.StartAnimation("Opacity", animation);
+    }
+
+    private void RefreshThemeVisuals()
+    {
+        ApplyStatusBrush(_effectiveStatusColor);
+        UpdateGlowAppearance();
+    }
+
+    private void OnRootGridActualThemeChanged(FrameworkElement sender, object args)
+    {
+        RefreshThemeVisuals();
+        DispatcherQueue.TryEnqueue(RefreshThemeVisuals);
+    }
+
+    private void OnPillBorderSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateGlowSize();
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -709,10 +845,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         PillBorder.Measure(new Windows.Foundation.Size(MaxCardWidth, double.PositiveInfinity));
         var desired = PillBorder.DesiredSize;
-        var logicalWidth = desired.Width > 0 ? desired.Width : MaxCardWidth;
-        var logicalHeight = desired.Height > 0
+        var logicalCardWidth = desired.Width > 0 ? desired.Width : MaxCardWidth;
+        var logicalCardHeight = desired.Height > 0
             ? desired.Height
-            : (State == HudState.Collapsed ? 58.0 : 250.0);
+            : (State == HudState.Collapsed ? 48.0 : 250.0);
+        var logicalWidth = logicalCardWidth + (GlowPadding * 2);
+        var logicalHeight = logicalCardHeight + (GlowPadding * 2);
 
         var width = Math.Max(
             1,
@@ -789,10 +927,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         RootGrid.Loaded -= OnRootGridLoaded;
+        RootGrid.ActualThemeChanged -= OnRootGridActualThemeChanged;
+        PillBorder.SizeChanged -= OnPillBorderSizeChanged;
         Activated -= OnWindowActivated;
         PillBorder.PointerEntered -= PillBorder_PointerEntered;
         PillBorder.PointerExited -= PillBorder_PointerExited;
         _hotkeyToolTip.IsOpen = false;
+
+        if (_glowShadow is not null)
+        {
+            _glowShadow.StopAnimation("Opacity");
+            _glowShadow = null;
+        }
+
+        _glowVisual = null;
+        _glowCompositor = null;
 
         if (_hotkeyRegistered)
         {

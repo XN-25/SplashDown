@@ -2,10 +2,11 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: HUD Correctness + Reference Layout + Light/Dark + Interactivity Complete
+- Phase: HUD Visual Refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes) Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
 - HUD mode: three-state (collapsed pill + expanded input + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
-- Brand mark: monochrome ROCKET silhouette drawn in XAML now; the full detailed B&W logo is DEFERRED to packaging (S-008+) and will be derived from this locked mark. Do NOT generate raster assets now.
+- Brand mark: monochrome upright solid ROCKET silhouette with porthole drawn in XAML inside a circular chip; the full detailed B&W logo is DEFERRED to packaging (S-008+) and will be derived from this locked mark. Do NOT generate raster assets now.
+- HUD surface: translucent glass with hairline border, subtle top inner highlight, and a slow animated purple glow bloom (no status dot; status conveyed by text color only).
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -28,6 +29,7 @@
 - S-007c: HUD window behavior state machine + global hotkey
 - S-007d: HUD interactive controls + events
 - S-007e: HUD correctness + reference layout + light/dark + interactivity
+- S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes)
 
 ## Next Task
 - TBD

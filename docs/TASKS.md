@@ -27,3 +27,5 @@
 - **Allowed:** `src/SplashDown.App` only.
 
 S-007e: HUD correctness + reference layout + light/dark + interactivity (supersedes S-007d placeholder). Allowed: src/SplashDown.App only.
+
+S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes). Allowed: src/SplashDown.App only.

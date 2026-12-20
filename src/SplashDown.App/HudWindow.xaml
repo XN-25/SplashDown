@@ -13,8 +13,8 @@
                 <Setter Property="FontFamily" Value="Segoe UI Variable" />
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="FontWeight" Value="Normal" />
-                <Setter Property="Foreground" Value="{ThemeResource HudAccentForegroundBrush}" />
-                <Setter Property="Background" Value="{ThemeResource HudAccentBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource HudAccentForeground}" />
+                <Setter Property="Background" Value="{ThemeResource HudAccent}" />
                 <Setter Property="BorderBrush" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="CornerRadius" Value="18" />
@@ -25,8 +25,8 @@
                 <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="UseSystemFocusVisuals" Value="True" />
                 <Setter Property="FocusVisualMargin" Value="-2" />
-                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocusBrush}" />
-                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocusBrush}" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocus}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
@@ -41,12 +41,12 @@
                                         <VisualState x:Name="Normal" />
                                         <VisualState x:Name="PointerOver">
                                             <VisualState.Setters>
-                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentHoverBrush}" />
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentHover}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
                                             <VisualState.Setters>
-                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentPressedBrush}" />
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentPressed}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Disabled">
@@ -71,9 +71,9 @@
                 <Setter Property="FontFamily" Value="Segoe UI Variable" />
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="FontWeight" Value="Normal" />
-                <Setter Property="Foreground" Value="{ThemeResource HudSecondaryButtonForegroundBrush}" />
-                <Setter Property="Background" Value="{ThemeResource HudSecondaryButtonBackgroundBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource HudSecondaryButtonBorderBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource HudSecondaryButtonForeground}" />
+                <Setter Property="Background" Value="{ThemeResource HudSecondaryButtonBackground}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HudSecondaryButtonBorder}" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="18" />
                 <Setter Property="Height" Value="36" />
@@ -83,8 +83,8 @@
                 <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="UseSystemFocusVisuals" Value="True" />
                 <Setter Property="FocusVisualMargin" Value="-2" />
-                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocusBrush}" />
-                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocusBrush}" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocus}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
@@ -100,14 +100,14 @@
                                         <VisualState x:Name="PointerOver">
                                             <VisualState.Setters>
                                                 <Setter Target="Root.Background" Value="{ThemeResource HudSecondaryButtonBackgroundPointerOver}" />
-                                                <Setter Target="Root.BorderBrush" Value="{ThemeResource HudSecondaryButtonBorderBrushPointerOver}" />
+                                                <Setter Target="Root.BorderBrush" Value="{ThemeResource HudSecondaryButtonBorderPointerOver}" />
                                                 <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource HudSecondaryButtonForegroundPointerOver}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
                                             <VisualState.Setters>
                                                 <Setter Target="Root.Background" Value="{ThemeResource HudSecondaryButtonBackgroundPressed}" />
-                                                <Setter Target="Root.BorderBrush" Value="{ThemeResource HudSecondaryButtonBorderBrushPressed}" />
+                                                <Setter Target="Root.BorderBrush" Value="{ThemeResource HudSecondaryButtonBorderPressed}" />
                                                 <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource HudSecondaryButtonForegroundPressed}" />
                                             </VisualState.Setters>
                                         </VisualState>
@@ -131,212 +131,265 @@
                 </Setter>
             </Style>
         </Grid.Resources>
+
+        <!-- Theme-resource probes used to color the composition glow and status text. -->
         <Border
-            x:Name="PillBorder"
-            MinWidth="220"
-            MaxWidth="380"
-            Padding="12,8,16,8"
-            Background="{ThemeResource HudSurfaceBrush}"
-            BorderBrush="{ThemeResource HudBorderBrush}"
-            BorderThickness="1"
-            CornerRadius="29"
-            PointerPressed="PillBorder_PointerPressed">
-            <Grid>
-                <StackPanel
-                    x:Name="CollapsedContent"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="10">
-                    <Border
-                        Width="40"
-                        Height="40"
+            x:Name="GlowColorProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudGlow}" />
+        <Border
+            x:Name="ReadyBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudTextSecondary}" />
+        <Border
+            x:Name="WorkingBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudAmber}" />
+        <Border
+            x:Name="ErrorBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudRed}" />
+        <Border
+            x:Name="InfoBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudBlue}" />
+
+        <Grid
+            x:Name="CardHost"
+            Margin="24"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Bottom">
+            <Grid
+                x:Name="GlowHost"
+                IsHitTestVisible="False" />
+            <Border
+                x:Name="PillBorder"
+                MinWidth="220"
+                MaxWidth="380"
+                Padding="12,8,16,8"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Background="{ThemeResource HudSurface}"
+                BorderBrush="{ThemeResource HudHairline}"
+                BorderThickness="1"
+                CornerRadius="29"
+                PointerPressed="PillBorder_PointerPressed">
+                <Grid>
+                    <StackPanel
+                        x:Name="CollapsedContent"
                         VerticalAlignment="Center"
-                        Background="{ThemeResource HudChipBackgroundBrush}"
-                        BorderBrush="{ThemeResource HudChipBorderBrush}"
-                        BorderThickness="1"
-                        CornerRadius="20">
-                        <Path
-                            Width="20"
-                            Height="20"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Data="M12,2 L16,9 L16,18 L8,18 L8,9 Z M8,13 L4,19 L8,18 Z M16,13 L20,19 L16,18 Z"
-                            Fill="{ThemeResource BrandMarkBrush}"
-                            Stretch="Uniform" />
-                    </Border>
-                    <TextBlock
-                        x:Name="CollapsedTextBlock"
-                        MaxWidth="300"
-                        VerticalAlignment="Center"
-                        FontFamily="Segoe UI Variable"
-                        FontSize="13"
-                        FontWeight="Normal"
-                        Foreground="{ThemeResource HudPrimaryTextBrush}"
-                        MaxLines="1"
-                        Text="Ready"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="NoWrap" />
-                </StackPanel>
-                <Grid
-                    x:Name="ExpandedContent"
-                    Visibility="Collapsed">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid
-                        Grid.Row="0"
-                        ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
+                        Orientation="Horizontal"
+                        Spacing="10">
                         <Border
-                            Grid.Column="0"
-                            Width="40"
-                            Height="40"
+                            Width="30"
+                            Height="30"
                             VerticalAlignment="Center"
-                            Background="{ThemeResource HudChipBackgroundBrush}"
-                            BorderBrush="{ThemeResource HudChipBorderBrush}"
+                            Background="{ThemeResource HudChipBg}"
+                            BorderBrush="{ThemeResource HudHairline}"
                             BorderThickness="1"
-                            CornerRadius="20">
-                            <Path
-                                Width="20"
-                                Height="20"
+                            CornerRadius="15">
+                            <Viewbox
+                                Width="16"
+                                Height="16"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
-                                Data="M12,2 L16,9 L16,18 L8,18 L8,9 Z M8,13 L4,19 L8,18 Z M16,13 L20,19 L16,18 Z"
-                                Fill="{ThemeResource BrandMarkBrush}"
-                                Stretch="Uniform" />
+                                Stretch="Uniform">
+                                <Canvas Width="24" Height="24">
+                                    <Path
+                                        Width="24"
+                                        Height="24"
+                                        Data="M12,3 L17,10 L17,17 L7,17 L7,10 Z M7,12 L3,18 L7,18 Z M17,12 L21,18 L17,18 Z"
+                                        Fill="{ThemeResource HudTextPrimary}"
+                                        Stretch="Uniform" />
+                                    <Ellipse
+                                        Width="3.4"
+                                        Height="3.4"
+                                        Canvas.Left="10.3"
+                                        Canvas.Top="8.3"
+                                        Fill="{ThemeResource HudChipBg}" />
+                                </Canvas>
+                            </Viewbox>
                         </Border>
-                        <StackPanel
-                            Grid.Column="1"
+                        <TextBlock
+                            x:Name="CollapsedTextBlock"
+                            MaxWidth="300"
                             VerticalAlignment="Center"
-                            Spacing="2">
-                            <TextBlock
-                                x:Name="TitleTextBlock"
-                                FontFamily="Segoe UI Variable"
-                                FontSize="13"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource HudPrimaryTextBrush}"
-                                MaxLines="1"
-                                Text="SplashDown"
-                                TextTrimming="CharacterEllipsis"
-                                TextWrapping="NoWrap" />
-                            <Grid ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Ellipse
-                                    x:Name="StatusEllipse"
-                                    Grid.Column="0"
-                                    Width="8"
-                                    Height="8"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="13"
+                            FontWeight="Normal"
+                            Foreground="{ThemeResource HudTextPrimary}"
+                            MaxLines="1"
+                            Text="Ready"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                    </StackPanel>
+                    <Grid
+                        x:Name="ExpandedContent"
+                        Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid
+                            Grid.Row="0"
+                            ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border
+                                Grid.Column="0"
+                                Width="30"
+                                Height="30"
+                                VerticalAlignment="Center"
+                                Background="{ThemeResource HudChipBg}"
+                                BorderBrush="{ThemeResource HudHairline}"
+                                BorderThickness="1"
+                                CornerRadius="15">
+                                <Viewbox
+                                    Width="16"
+                                    Height="16"
+                                    HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Fill="{ThemeResource HudStatusReadyBrush}" />
+                                    Stretch="Uniform">
+                                    <Canvas Width="24" Height="24">
+                                        <Path
+                                            Width="24"
+                                            Height="24"
+                                            Data="M12,3 L17,10 L17,17 L7,17 L7,10 Z M7,12 L3,18 L7,18 Z M17,12 L21,18 L17,18 Z"
+                                            Fill="{ThemeResource HudTextPrimary}"
+                                            Stretch="Uniform" />
+                                        <Ellipse
+                                            Width="3.4"
+                                            Height="3.4"
+                                            Canvas.Left="10.3"
+                                            Canvas.Top="8.3"
+                                            Fill="{ThemeResource HudChipBg}" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Spacing="2">
+                                <TextBlock
+                                    x:Name="TitleTextBlock"
+                                    FontFamily="Segoe UI Variable"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource HudTextPrimary}"
+                                    MaxLines="1"
+                                    Text="SplashDown"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="NoWrap" />
                                 <TextBlock
                                     x:Name="StatusTextBlock"
-                                    Grid.Column="1"
                                     VerticalAlignment="Center"
                                     FontFamily="Segoe UI Variable"
                                     FontSize="12"
                                     FontWeight="Normal"
-                                    Foreground="{ThemeResource HudSecondaryTextBrush}"
+                                    Foreground="{ThemeResource HudTextSecondary}"
                                     MaxLines="1"
                                     Text="Ready"
                                     TextTrimming="CharacterEllipsis"
                                     TextWrapping="NoWrap" />
-                            </Grid>
-                        </StackPanel>
-                    </Grid>
-                    <ProgressBar
-                        x:Name="TaskProgressBar"
-                        Grid.Row="1"
-                        Height="4"
-                        MinHeight="4"
-                        Margin="0,14,0,0"
-                        HorizontalAlignment="Stretch"
-                        AutomationProperties.Name="Task progress"
-                        Background="{ThemeResource HudProgressTrackBrush}"
-                        BorderThickness="0"
-                        CornerRadius="2"
-                        Foreground="{ThemeResource HudProgressFillBrush}"
-                        IsHitTestVisible="False"
-                        Maximum="100"
-                        Minimum="0"
-                        Value="{x:Bind ProgressPercent, Mode=OneWay}" />
-                    <Grid
-                        x:Name="InputPanel"
-                        Grid.Row="2"
-                        Margin="0,12,0,0"
-                        Visibility="Collapsed">
-                        <TextBox
-                            x:Name="PromptTextBox"
-                            Height="72"
-                            Padding="10,8"
-                            AcceptsReturn="True"
-                            BorderThickness="1"
-                            CornerRadius="12"
-                            FontFamily="Segoe UI Variable"
-                            FontSize="12"
-                            PlaceholderText="Ask SplashDown…"
-                            PreviewKeyDown="PromptTextBox_PreviewKeyDown"
-                            ScrollViewer.VerticalScrollBarVisibility="Auto"
-                            TextWrapping="Wrap"
-                            VerticalContentAlignment="Top" />
-                    </Grid>
-                    <Grid
-                        x:Name="ConfirmationPanel"
-                        Grid.Row="3"
-                        Margin="0,14,0,0"
-                        Visibility="Collapsed">
+                            </StackPanel>
+                        </Grid>
+                        <ProgressBar
+                            x:Name="TaskProgressBar"
+                            Grid.Row="1"
+                            Height="4"
+                            MinHeight="4"
+                            Margin="0,14,0,0"
+                            HorizontalAlignment="Stretch"
+                            AutomationProperties.Name="Task progress"
+                            Background="{ThemeResource HudProgressTrack}"
+                            BorderThickness="0"
+                            CornerRadius="2"
+                            Foreground="{ThemeResource HudProgressFill}"
+                            IsHitTestVisible="False"
+                            Maximum="100"
+                            Minimum="0"
+                            Value="{x:Bind ProgressPercent, Mode=OneWay}" />
+                        <Grid
+                            x:Name="InputPanel"
+                            Grid.Row="2"
+                            Margin="0,12,0,0"
+                            Visibility="Collapsed">
+                            <TextBox
+                                x:Name="PromptTextBox"
+                                Height="72"
+                                Padding="10,8"
+                                AcceptsReturn="True"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="12"
+                                PlaceholderText="Ask SplashDown…"
+                                PreviewKeyDown="PromptTextBox_PreviewKeyDown"
+                                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                TextWrapping="Wrap"
+                                VerticalContentAlignment="Top" />
+                        </Grid>
+                        <Grid
+                            x:Name="ConfirmationPanel"
+                            Grid.Row="3"
+                            Margin="0,14,0,0"
+                            Visibility="Collapsed">
+                            <TextBlock
+                                x:Name="ConfirmationDescriptionText"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="12"
+                                FontWeight="Normal"
+                                Foreground="{ThemeResource HudTextPrimary}"
+                                TextWrapping="Wrap" />
+                        </Grid>
+                        <Grid
+                            x:Name="ButtonsRow"
+                            Grid.Row="4"
+                            Margin="0,14,0,0"
+                            ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="PrimaryButton"
+                                Grid.Column="0"
+                                Click="PrimaryButton_Click"
+                                Content="Send"
+                                Style="{StaticResource HudPrimaryButtonStyle}" />
+                            <Button
+                                x:Name="SecondaryButton"
+                                Grid.Column="1"
+                                Click="SecondaryButton_Click"
+                                Content="Settings"
+                                Style="{StaticResource HudSecondaryButtonStyle}" />
+                        </Grid>
                         <TextBlock
-                            x:Name="ConfirmationDescriptionText"
+                            x:Name="FooterHintText"
+                            Grid.Row="5"
+                            Margin="0,10,0,0"
+                            HorizontalAlignment="Center"
                             FontFamily="Segoe UI Variable"
-                            FontSize="12"
+                            FontSize="11"
                             FontWeight="Normal"
-                            Foreground="{ThemeResource HudPrimaryTextBrush}"
-                            TextWrapping="Wrap" />
+                            Foreground="{ThemeResource HudTextSecondary}"
+                            Text="Esc close · Ctrl+Alt+Space toggle" />
                     </Grid>
-                    <Grid
-                        x:Name="ButtonsRow"
-                        Grid.Row="4"
-                        Margin="0,14,0,0"
-                        ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Button
-                            x:Name="PrimaryButton"
-                            Grid.Column="0"
-                            Click="PrimaryButton_Click"
-                            Content="Send"
-                            Style="{StaticResource HudPrimaryButtonStyle}" />
-                        <Button
-                            x:Name="SecondaryButton"
-                            Grid.Column="1"
-                            Click="SecondaryButton_Click"
-                            Content="Settings"
-                            Style="{StaticResource HudSecondaryButtonStyle}" />
-                    </Grid>
-                    <TextBlock
-                        x:Name="FooterHintText"
-                        Grid.Row="5"
-                        Margin="0,10,0,0"
-                        HorizontalAlignment="Center"
-                        FontFamily="Segoe UI Variable"
-                        FontSize="11"
-                        FontWeight="Normal"
-                        Foreground="{ThemeResource HudSecondaryTextBrush}"
-                        Text="Esc close · Ctrl+Alt+Space toggle" />
                 </Grid>
-            </Grid>
-        </Border>
+            </Border>
+            <Border
+                Height="1"
+                Margin="24,1,24,0"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Top"
+                Background="{ThemeResource HudTopHighlight}"
+                IsHitTestVisible="False" />
+        </Grid>
     </Grid>
 </Window>
