@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: SettleWatcher Core State Machine Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 17/17 passed across 6 test projects)
+- Phase: Screen Mapper Core Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 27/27 passed across 6 test projects)
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -16,6 +16,7 @@
 - S-000: Scaffold solution
 - S-001: Core Contracts
 - S-002: SettleWatcher core state machine
+- S-004: Screen Mapper core
 
 ## Next Task
 - TBD

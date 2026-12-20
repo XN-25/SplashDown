@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SplashDown.Safety")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+df5c1a6df78c5d91d607fdfa91254c1fcecb127e")]
 [assembly: System.Reflection.AssemblyProductAttribute("SplashDown.Safety")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SplashDown.Safety")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
