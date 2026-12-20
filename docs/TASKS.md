@@ -1,0 +1,12 @@
+# SplashDown Tasks
+
+## S-000: Scaffold Solution
+- **Goal:** Create the base .NET solution and project structure.
+- **Allowed:** Creating `SplashDown.sln`, adding empty class libraries and test projects (`SplashDown.Core`, `SplashDown.Safety`, `SplashDown.Screen`, `SplashDown.SettleWatcher`, `SplashDown.Automation`, `SplashDown.Cloud`, `SplashDown.App`), and setting up project references.
+- **Forbidden:** Implementing any actual logic, UI, API keys, or external dependencies.
+- **Done When:** `dotnet build` succeeds on the empty solution.
+
+## S-001: Core Contracts
+- **Goal:** Define the shared interfaces and models (ActionReceipt, PolicyResult, etc.).
+- **Allowed:** Modifying `SplashDown.Core`.
+- **Done When:** All other projects compile against these interfaces.

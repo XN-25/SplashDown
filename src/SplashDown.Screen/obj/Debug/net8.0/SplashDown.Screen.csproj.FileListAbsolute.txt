@@ -1,0 +1,15 @@
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\bin\Debug\net8.0\SplashDown.Screen.deps.json
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\bin\Debug\net8.0\SplashDown.Screen.dll
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\bin\Debug\net8.0\SplashDown.Screen.pdb
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\bin\Debug\net8.0\SplashDown.Core.dll
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\bin\Debug\net8.0\SplashDown.Core.pdb
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.csproj.AssemblyReference.cache
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.AssemblyInfoInputs.cache
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.AssemblyInfo.cs
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.csproj.CoreCompileInputs.cache
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDo.7710A3CE.Up2Date
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.dll
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\refint\SplashDown.Screen.dll
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\SplashDown.Screen.pdb
+C:\Users\SARANG\Documents\Projects\SplashDown\src\SplashDown.Screen\obj\Debug\net8.0\ref\SplashDown.Screen.dll
