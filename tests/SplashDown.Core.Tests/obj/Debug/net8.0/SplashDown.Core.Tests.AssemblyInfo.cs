@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SplashDown.Core.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+9c4d017a3e4a4249b8b88d4daa9db1773ee2cb20")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2a47c361b27e863d5946ae41fadb7aa3b68b9ca2")]
 [assembly: System.Reflection.AssemblyProductAttribute("SplashDown.Core.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SplashDown.Core.Tests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

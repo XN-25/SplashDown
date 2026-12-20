@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Action Executor Core Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 33/33 passed across 6 test projects)
+- Phase: SafetyPolicy Core Engine Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 55/55 passed across 6 test projects)
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -16,6 +16,7 @@
 - S-000: Scaffold solution
 - S-001: Core Contracts
 - S-002: SettleWatcher core state machine
+- S-003: SafetyPolicy core engine
 - S-004: Screen Mapper core
 - S-005: Action Executor core
 

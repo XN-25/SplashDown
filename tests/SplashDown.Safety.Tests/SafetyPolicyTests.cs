@@ -1,0 +1,119 @@
+using SplashDown.Core.Models;
+
+namespace SplashDown.Safety.Tests;
+
+public class SafetyPolicyTests
+{
+    private readonly SafetyPolicy _policy = new();
+
+    [Theory]
+    [InlineData("launch_app", "format c:", "")]
+    [InlineData("click_element", "DISKPART", "")]
+    [InlineData("launch_app", "shutdown /s /t 0", "")]
+    [InlineData("click_element", "ok", "reg delete HKLM\\Software\\Test")]
+    [InlineData("type_text", "sql-box", "DROP DATABASE prod")]
+    [InlineData("type_text", "terminal", "rm -rf /")]
+    public void Evaluate_CatastrophicKeywords_ReturnsBlocked(string actionType, string target, string paramValue)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = actionType,
+            Target = target,
+            Parameters = string.IsNullOrEmpty(paramValue)
+                ? new()
+                : new Dictionary<string, string> { ["cmd"] = paramValue }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+        Assert.False(string.IsNullOrWhiteSpace(result.Reason));
+    }
+
+    [Theory]
+    [InlineData("delete_file", "notes.txt")]
+    [InlineData("click_element", "rmdir temp")]
+    [InlineData("click_element", "taskkill /IM app.exe")]
+    [InlineData("click_element", "regedit")]
+    [InlineData("click_element", "Uninstall App")]
+    [InlineData("type_text", "password field")]
+    public void Evaluate_SensitiveOrDeletionKeywords_ReturnsNeedsConfirmation(string actionType, string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = actionType,
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_SubmitPaymentTarget_ReturnsNeedsConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "Submit Payment"
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Theory]
+    [InlineData(@"C:\scripts\run.ps1")]
+    [InlineData(@"setup.bat")]
+    [InlineData(@"helper.CMD")]
+    [InlineData(@"legacy.vbs")]
+    [InlineData(@"app.exe --silent")]
+    [InlineData(@"""C:\Program Files\App\tool.exe"" /q")]
+    public void Evaluate_ScriptOrExeWithArgsParameter_ReturnsNeedsConfirmation(string paramValue)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "launch_app",
+            Target = "runner",
+            Parameters = new Dictionary<string, string> { ["path"] = paramValue }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_BlockedTakesPrecedenceOverNeedsConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "delete_file",
+            Target = "Submit",
+            Parameters = new Dictionary<string, string> { ["script"] = "format.ps1" }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("launch_app", "notepad.exe")]
+    [InlineData("click_element", "btn-open")]
+    [InlineData("type_text", "search-box")]
+    public void Evaluate_NormalLaunchOrClick_ReturnsAllowed(string actionType, string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = actionType,
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+}

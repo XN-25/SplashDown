@@ -10,3 +10,9 @@
 - **Goal:** Define the shared interfaces and models (ActionReceipt, PolicyResult, etc.).
 - **Allowed:** Modifying `SplashDown.Core`.
 - **Done When:** All other projects compile against these interfaces.
+
+## S-007: Runtime HUD shell
+- Goal: Create compact bottom-left WinUI 3 HUD.
+- Allowed: src/SplashDown.App only.
+- Forbidden: engine modules, cloud logic, safety logic.
+- Done when: HUD positions above taskbar, topmost, DPI-aware, shows status text/color.
