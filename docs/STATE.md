@@ -32,4 +32,4 @@
 - S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes)
 
 ## Next Task
-- TBD
+- S-007g

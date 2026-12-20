@@ -7,9 +7,11 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using WinRT;
 using Windows.Graphics;
 using Windows.System;
@@ -20,13 +22,20 @@ namespace SplashDown.App;
 
 public sealed partial class HudWindow : Window, INotifyPropertyChanged
 {
-    private const int MaxCardWidth = 380;
-    private const int CollapsedMinWidth = 220;
-    private const int BaseMargin = 12;
-    private const double GlowPadding = 24;
-    private const float GlowBlurRadius = 18f;
-    private const double GlowPulseSeconds = 3.5;
+    private const int MaxPillWidth = 600;
+    private const int IdleMinWidth = 180;
+    private const double PillHeight = 46;
     private const double BaseDpi = 96.0;
+
+    // Tweakable placement of the visible pill inside the work area, in DIPs.
+    private const double HudMarginBottom = 8;
+    private const double HudMarginLeft = 12;
+
+    // Transparent margin around the pill so the soft shadow is not clipped.
+    private const double HudShadowPadding = 8;
+    private const double MorphDurationMs = 200;
+    private const double BorderTraceSeconds = 5;
+    private const double BorderTraceThickness = 1.5;
 
     private const int GwlWndProc = -4;
     private const int GwlStyle = -16;
@@ -79,13 +88,17 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private XamlRoot? _xamlRoot;
     private Windows.UI.Composition.Compositor? _compositor;
     private Windows.UI.Composition.CompositionBrush? _transparentWindowBrush;
-    private Microsoft.UI.Composition.Compositor? _glowCompositor;
-    private Microsoft.UI.Composition.SpriteVisual? _glowVisual;
-    private Microsoft.UI.Composition.DropShadow? _glowShadow;
+    private Microsoft.UI.Composition.Compositor? _shadowCompositor;
+    private Microsoft.UI.Composition.SpriteVisual? _shadowVisual;
+    private Microsoft.UI.Composition.DropShadow? _shadowDropShadow;
+    private Storyboard? _borderTraceStoryboard;
+    private Storyboard? _morphStoryboard;
+    private double _borderTracePerimeter = -1;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _isWorking;
     private bool _isShown;
+    private bool _rocketFallbackApplied;
     private string _statusText = "Ready";
     private string _titleText = "SplashDown";
     private Color _statusColor = HudStatusColors.Ready;
@@ -109,10 +122,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
             _progressPercent = clamped;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProgressPercent)));
-            if (TaskProgressBar is not null && Math.Abs(TaskProgressBar.Value - _progressPercent) > 0.001)
-            {
-                TaskProgressBar.Value = _progressPercent;
-            }
         }
     }
 
@@ -155,13 +164,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         _hotkeyToolTip = new ToolTip
         {
-            Content = $"SplashDown \u2014 {_hotkeySettings.DisplayText}",
+            Content = $"{_titleText} \u2014 {_hotkeySettings.DisplayText}",
             Placement = PlacementMode.Top,
         };
         ToolTipService.SetToolTip(PillBorder, _hotkeyToolTip);
         PillBorder.PointerEntered += PillBorder_PointerEntered;
         PillBorder.PointerExited += PillBorder_PointerExited;
-        FooterHintText.Text = $"Esc close \u00b7 {_hotkeySettings.DisplayText} toggle";
 
         RootGrid.Loaded += OnRootGridLoaded;
         RootGrid.ActualThemeChanged += OnRootGridActualThemeChanged;
@@ -179,7 +187,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public void SetTitle(string title)
     {
         _titleText = title ?? string.Empty;
-        TitleTextBlock.Text = _titleText;
+        _hotkeyToolTip.Content = $"{_titleText} \u2014 {_hotkeySettings.DisplayText}";
     }
 
     public void SetStatus(string text, Color color)
@@ -188,7 +196,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _statusColor = color;
         _effectiveStatusColor = color;
         StatusTextBlock.Text = _statusText;
-        CollapsedTextBlock.Text = _statusText;
         ApplyStatusBrush(_effectiveStatusColor);
 
         if (_isShown && State == HudState.Collapsed)
@@ -208,12 +215,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         UpdateActionLabels();
         _effectiveStatusColor = working ? HudStatusColors.Working : _statusColor;
         ApplyStatusBrush(_effectiveStatusColor);
-
-        // The determinate bar is active in the input/working card; confirmation hides it.
-        if (State == HudState.ExpandedInput)
-        {
-            TaskProgressBar.Visibility = Visibility.Visible;
-        }
 
         if (State == HudState.ExpandedInput && working)
         {
@@ -251,6 +252,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         return probe.Background as SolidColorBrush;
+    }
+
+    private void RocketImage_ImageFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        if (_rocketFallbackApplied)
+        {
+            return;
+        }
+
+        _rocketFallbackApplied = true;
+        var path = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "rocket.png");
+        if (System.IO.File.Exists(path))
+        {
+            RocketImage.Source = new BitmapImage(new Uri(path));
+        }
     }
 
     public void ShowWithoutActivation()
@@ -299,13 +315,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (State == HudState.ExpandedConfirm)
         {
             PrimaryButton.Content = "Confirm";
-            SecondaryButton.Content = "Cancel";
+            PrimaryButton.MinWidth = 64;
+            PrimaryButton.Padding = new Thickness(12, 0, 12, 0);
         }
         else
         {
             PrimaryButton.Content = _isWorking ? "Stop" : "Send";
-            SecondaryButton.Content = "Settings";
+            PrimaryButton.MinWidth = 34;
+            PrimaryButton.Padding = new Thickness(10, 0, 10, 0);
         }
+
+        SecondaryButton.Content = "Cancel";
+        PrimaryButton.Width = double.NaN;
+        PrimaryButton.Height = 30;
+        PrimaryButton.CornerRadius = new CornerRadius(15);
+        PrimaryButton.FontSize = 12;
     }
 
     private void TransitionTo(HudState state)
@@ -319,42 +343,25 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ApplyStateVisuals(state);
         UpdateActionLabels();
         ApplyStylesForState(state);
-        PositionWindow(_hwnd);
+        MorphPillToState();
     }
 
     private void ApplyStateVisuals(HudState state)
     {
         var collapsed = state == HudState.Collapsed;
-        CollapsedContent.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
-        ExpandedContent.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        StatusTextBlock.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
         InputPanel.Visibility = state == HudState.ExpandedInput
             ? Visibility.Visible
             : Visibility.Collapsed;
-        ConfirmationPanel.Visibility = state == HudState.ExpandedConfirm
+        ConfirmationDescriptionText.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        TaskProgressBar.Visibility = state == HudState.ExpandedInput
+        PrimaryButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        SecondaryButton.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        ButtonsRow.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        FooterHintText.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-
-        if (collapsed)
-        {
-            PillBorder.Padding = new Thickness(12, 8, 16, 8);
-            PillBorder.CornerRadius = new CornerRadius(29);
-            PillBorder.MinWidth = CollapsedMinWidth;
-            PillBorder.MaxWidth = MaxCardWidth;
-            PillBorder.Width = double.NaN;
-        }
-        else
-        {
-            PillBorder.Padding = new Thickness(18, 16, 18, 16);
-            PillBorder.CornerRadius = new CornerRadius(22);
-            PillBorder.MinWidth = 0;
-            PillBorder.MaxWidth = MaxCardWidth;
-            PillBorder.Width = MaxCardWidth;
-        }
+        CloseButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        SettingsButton.Visibility = Visibility.Visible;
     }
 
     private void FocusActiveInputControl()
@@ -384,8 +391,27 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         if (State == HudState.Collapsed)
         {
+            if (SettingsButton.IsPointerOver)
+            {
+                return;
+            }
+
             e.Handled = true;
             ExpandToInput();
+        }
+        else
+        {
+            // Keep presses inside the pill from bubbling to the root click-away handler.
+            e.Handled = true;
+        }
+    }
+
+    private void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (State != HudState.Collapsed)
+        {
+            e.Handled = true;
+            Collapse();
         }
     }
 
@@ -461,6 +487,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             SettingsRequested?.Invoke();
         }
+    }
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsRequested?.Invoke();
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        Collapse();
     }
 
     private void SubmitPrompt()
@@ -724,38 +760,40 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             _transparentWindowBrush = _compositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
             this.As<ICompositionSupportsSystemBackdrop>().SystemBackdrop = _transparentWindowBrush;
 
-            InitializeGlow();
+            InitializeShadow();
             RefreshThemeVisuals();
         }
 
-        UpdateGlowSize();
+        UpdatePillChrome();
         PositionWindow(_hwnd);
     }
 
-    private void InitializeGlow()
+    private void InitializeShadow()
     {
-        if (_glowVisual is not null)
+        if (_shadowVisual is not null)
         {
             return;
         }
 
-        _glowCompositor = ElementCompositionPreview.GetElementVisual(GlowHost).Compositor;
-        _glowVisual = _glowCompositor.CreateSpriteVisual();
-        _glowVisual.Brush = _glowCompositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
+        _shadowCompositor = ElementCompositionPreview.GetElementVisual(ShadowHost).Compositor;
+        _shadowVisual = _shadowCompositor.CreateSpriteVisual();
+        _shadowVisual.Brush = _shadowCompositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
 
-        _glowShadow = _glowCompositor.CreateDropShadow();
-        _glowShadow.BlurRadius = GlowBlurRadius;
-        _glowShadow.Offset = new System.Numerics.Vector3(0f, 0f, 0f);
-        _glowShadow.SourcePolicy = CompositionDropShadowSourcePolicy.Default;
-        _glowVisual.Shadow = _glowShadow;
+        _shadowDropShadow = _shadowCompositor.CreateDropShadow();
+        _shadowDropShadow.BlurRadius = 12f;
+        _shadowDropShadow.Offset = new System.Numerics.Vector3(0f, 2f, 0f);
+        _shadowDropShadow.SourcePolicy = CompositionDropShadowSourcePolicy.Default;
+        _shadowDropShadow.Color = Color.FromArgb(255, 0, 0, 0);
+        _shadowVisual.Shadow = _shadowDropShadow;
 
-        ElementCompositionPreview.SetElementChildVisual(GlowHost, _glowVisual);
-        UpdateGlowSize();
+        ElementCompositionPreview.SetElementChildVisual(ShadowHost, _shadowVisual);
+        UpdateShadowSize();
+        UpdateShadowAppearance();
     }
 
-    private void UpdateGlowSize()
+    private void UpdateShadowSize()
     {
-        if (_glowVisual is null)
+        if (_shadowVisual is null || _shadowCompositor is null)
         {
             return;
         }
@@ -767,46 +805,38 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        _glowVisual.Size = new System.Numerics.Vector2(width, height);
+        _shadowVisual.Size = new System.Numerics.Vector2(width, height);
+
+        // Clip the shadow source to the same stadium as the pill so the soft shadow
+        // follows the rounded silhouette instead of a rectangular bounding box.
+        var geometry = _shadowCompositor.CreateRoundedRectangleGeometry();
+        geometry.Size = new System.Numerics.Vector2(width, height);
+        geometry.CornerRadius = new System.Numerics.Vector2(height / 2f, height / 2f);
+        _shadowVisual.Clip = _shadowCompositor.CreateGeometricClip(geometry);
     }
 
-    private void UpdateGlowAppearance()
+    private void UpdateShadowAppearance()
     {
-        if (_glowShadow is null || _glowCompositor is null)
+        if (_shadowDropShadow is null || _shadowVisual is null || _shadowCompositor is null)
         {
             return;
         }
 
-        if (GlowColorProbe.Background is not SolidColorBrush glowBrush)
+        if (PillBorder.Background is SolidColorBrush surfaceBrush)
         {
-            return;
+            var surface = surfaceBrush.Color;
+            _shadowVisual.Brush = _shadowCompositor.CreateColorBrush(
+                Color.FromArgb(128, surface.R, surface.G, surface.B));
         }
 
-        _glowShadow.Color = glowBrush.Color;
-        _glowShadow.StopAnimation("Opacity");
-
-        var dark = RootGrid.ActualTheme != ElementTheme.Light;
-        var startOpacity = dark ? 0.16f : 0.12f;
-        var endOpacity = dark ? 0.40f : 0.30f;
-
-        var easing = CompositionEasingFunction.CreateSineEasingFunction(
-            _glowCompositor,
-            CompositionEasingFunctionMode.InOut);
-        var animation = _glowCompositor.CreateScalarKeyFrameAnimation();
-        animation.Duration = TimeSpan.FromSeconds(GlowPulseSeconds);
-        animation.Direction = Microsoft.UI.Composition.AnimationDirection.Alternate;
-        animation.IterationBehavior = AnimationIterationBehavior.Forever;
-        animation.InsertKeyFrame(0.0f, startOpacity, easing);
-        animation.InsertKeyFrame(1.0f, endOpacity, easing);
-
-        _glowShadow.Opacity = startOpacity;
-        _glowShadow.StartAnimation("Opacity", animation);
+        _shadowDropShadow.Color = Color.FromArgb(255, 0, 0, 0);
+        _shadowDropShadow.Opacity = RootGrid.ActualTheme == ElementTheme.Light ? 0.34f : 0.55f;
     }
 
     private void RefreshThemeVisuals()
     {
         ApplyStatusBrush(_effectiveStatusColor);
-        UpdateGlowAppearance();
+        UpdateShadowAppearance();
     }
 
     private void OnRootGridActualThemeChanged(FrameworkElement sender, object args)
@@ -817,7 +847,212 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void OnPillBorderSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateGlowSize();
+        UpdatePillChrome();
+        UpdateShadowSize();
+    }
+
+    private void UpdatePillChrome()
+    {
+        var width = PillBorder.ActualWidth;
+        var height = PillBorder.ActualHeight;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        var radius = height / 2;
+        PillBorder.CornerRadius = new CornerRadius(radius);
+
+        var inset = BorderTraceThickness / 2;
+        var rectWidth = Math.Max(0, width - (2 * inset));
+        var rectHeight = Math.Max(0, height - (2 * inset));
+        var traceRadius = Math.Max(0, radius - inset);
+
+        BorderTracePath.Data = CreateStadiumGeometry(width, height, inset);
+
+        var perimeter = (2 * (rectWidth - (2 * traceRadius))) +
+            (2 * (rectHeight - (2 * traceRadius))) +
+            (2 * Math.PI * traceRadius);
+        if (perimeter <= 0)
+        {
+            return;
+        }
+
+        var arcLength = Math.Clamp(perimeter * 0.14, 28, 90);
+        var dashArray = new DoubleCollection();
+        dashArray.Add(arcLength / BorderTraceThickness);
+        dashArray.Add((perimeter - arcLength) / BorderTraceThickness);
+        BorderTracePath.StrokeDashArray = dashArray;
+
+        if (_morphStoryboard is null && RootGrid.IsLoaded &&
+            (_borderTraceStoryboard is null ||
+             Math.Abs(perimeter - _borderTracePerimeter) > 0.5))
+        {
+            _borderTracePerimeter = perimeter;
+            StartBorderTraceAnimation(perimeter / BorderTraceThickness);
+        }
+    }
+
+    private static PathGeometry CreateStadiumGeometry(double width, double height, double inset)
+    {
+        var left = inset;
+        var top = inset;
+        var right = Math.Max(left, width - inset);
+        var bottom = Math.Max(top, height - inset);
+        var radius = Math.Max(0, (bottom - top) / 2);
+
+        var figure = new PathFigure
+        {
+            StartPoint = new Windows.Foundation.Point(left + radius, top),
+            IsClosed = true,
+            IsFilled = false,
+        };
+
+        figure.Segments.Add(new LineSegment
+        {
+            Point = new Windows.Foundation.Point(right - radius, top),
+        });
+        figure.Segments.Add(new ArcSegment
+        {
+            Point = new Windows.Foundation.Point(right, top + radius),
+            Size = new Windows.Foundation.Size(radius, radius),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        figure.Segments.Add(new LineSegment
+        {
+            Point = new Windows.Foundation.Point(right, bottom - radius),
+        });
+        figure.Segments.Add(new ArcSegment
+        {
+            Point = new Windows.Foundation.Point(right - radius, bottom),
+            Size = new Windows.Foundation.Size(radius, radius),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        figure.Segments.Add(new LineSegment
+        {
+            Point = new Windows.Foundation.Point(left + radius, bottom),
+        });
+        figure.Segments.Add(new ArcSegment
+        {
+            Point = new Windows.Foundation.Point(left, bottom - radius),
+            Size = new Windows.Foundation.Size(radius, radius),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        figure.Segments.Add(new LineSegment
+        {
+            Point = new Windows.Foundation.Point(left, top + radius),
+        });
+        figure.Segments.Add(new ArcSegment
+        {
+            Point = new Windows.Foundation.Point(left + radius, top),
+            Size = new Windows.Foundation.Size(radius, radius),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(figure);
+        return geometry;
+    }
+
+    private void StartBorderTraceAnimation(double offsetEnd)
+    {
+        StopBorderTrace();
+
+        var animation = new DoubleAnimation
+        {
+            From = 0,
+            To = offsetEnd,
+            Duration = new Duration(TimeSpan.FromSeconds(BorderTraceSeconds)),
+            RepeatBehavior = RepeatBehavior.Forever,
+            EnableDependentAnimation = true,
+        };
+        Storyboard.SetTarget(animation, BorderTracePath);
+        Storyboard.SetTargetProperty(animation, "StrokeDashOffset");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        _borderTraceStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void StopBorderTrace()
+    {
+        if (_borderTraceStoryboard is null)
+        {
+            return;
+        }
+
+        _borderTraceStoryboard.Stop();
+        _borderTraceStoryboard = null;
+    }
+
+    private void MorphPillToState()
+    {
+        PillBorder.Width = double.NaN;
+        PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
+        var targetWidth = Math.Max(IdleMinWidth, PillBorder.DesiredSize.Width);
+        var currentWidth = PillBorder.ActualWidth;
+
+        if (!_isShown || !RootGrid.IsLoaded || currentWidth <= 0 ||
+            Math.Abs(targetWidth - currentWidth) < 0.5)
+        {
+            PillBorder.Width = double.NaN;
+            UpdatePillChrome();
+            PositionWindow(_hwnd);
+            return;
+        }
+
+        StopMorph();
+
+        // Pre-grow the window on expansion so the animating pill is never clipped.
+        if (targetWidth > currentWidth)
+        {
+            PillBorder.Width = targetWidth;
+            PositionWindow(_hwnd);
+            PillBorder.Width = currentWidth;
+        }
+
+        var animation = new DoubleAnimation
+        {
+            From = currentWidth,
+            To = targetWidth,
+            Duration = new Duration(TimeSpan.FromMilliseconds(MorphDurationMs)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            EnableDependentAnimation = true,
+        };
+        Storyboard.SetTarget(animation, PillBorder);
+        Storyboard.SetTargetProperty(animation, "Width");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        storyboard.Completed += OnMorphCompleted;
+        _morphStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void OnMorphCompleted(object? sender, object e)
+    {
+        if (_morphStoryboard is not null)
+        {
+            _morphStoryboard.Completed -= OnMorphCompleted;
+            _morphStoryboard = null;
+        }
+
+        PillBorder.Width = double.NaN;
+        UpdatePillChrome();
+        PositionWindow(_hwnd);
+    }
+
+    private void StopMorph()
+    {
+        if (_morphStoryboard is null)
+        {
+            return;
+        }
+
+        _morphStoryboard.Completed -= OnMorphCompleted;
+        _morphStoryboard.Stop();
+        _morphStoryboard = null;
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -843,25 +1078,26 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var workArea = displayArea.WorkArea;
         var scale = GetRasterizationScale(hwnd);
 
-        PillBorder.Measure(new Windows.Foundation.Size(MaxCardWidth, double.PositiveInfinity));
+        PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
         var desired = PillBorder.DesiredSize;
-        var logicalCardWidth = desired.Width > 0 ? desired.Width : MaxCardWidth;
-        var logicalCardHeight = desired.Height > 0
-            ? desired.Height
-            : (State == HudState.Collapsed ? 48.0 : 250.0);
-        var logicalWidth = logicalCardWidth + (GlowPadding * 2);
-        var logicalHeight = logicalCardHeight + (GlowPadding * 2);
+        var logicalWidth = desired.Width > 0 ? desired.Width : IdleMinWidth;
+        var logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
+        var totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
+        var totalLogicalHeight = logicalHeight + (HudShadowPadding * 2);
 
         var width = Math.Max(
             1,
-            Math.Min((int)Math.Ceiling(logicalWidth * scale), workArea.Width));
+            Math.Min((int)Math.Ceiling(totalLogicalWidth * scale), workArea.Width));
         var height = Math.Max(
             1,
-            Math.Min((int)Math.Ceiling(logicalHeight * scale), workArea.Height));
-        var margin = (int)Math.Round(BaseMargin * scale);
+            Math.Min((int)Math.Ceiling(totalLogicalHeight * scale), workArea.Height));
 
-        var clientX = workArea.X + margin;
-        var clientY = workArea.Y + workArea.Height - height - margin;
+        var leftGap = (int)Math.Round(HudMarginLeft * scale);
+        var bottomGap = (int)Math.Round(HudMarginBottom * scale);
+        var shadowPadding = (int)Math.Round(HudShadowPadding * scale);
+
+        var clientX = workArea.X + leftGap - shadowPadding;
+        var clientY = workArea.Y + workArea.Height - bottomGap + shadowPadding - height;
         clientX = Math.Clamp(clientX, workArea.X, workArea.X + workArea.Width - width);
         clientY = Math.Clamp(clientY, workArea.Y, workArea.Y + workArea.Height - height);
 
@@ -934,14 +1170,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         PillBorder.PointerExited -= PillBorder_PointerExited;
         _hotkeyToolTip.IsOpen = false;
 
-        if (_glowShadow is not null)
-        {
-            _glowShadow.StopAnimation("Opacity");
-            _glowShadow = null;
-        }
-
-        _glowVisual = null;
-        _glowCompositor = null;
+        StopBorderTrace();
+        StopMorph();
+        _shadowDropShadow = null;
+        _shadowVisual = null;
+        _shadowCompositor = null;
 
         if (_hotkeyRegistered)
         {
