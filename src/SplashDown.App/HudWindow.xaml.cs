@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Composition;
@@ -16,12 +17,10 @@ using Windows.UI.Core;
 
 namespace SplashDown.App;
 
-public sealed partial class HudWindow : Window
+public sealed partial class HudWindow : Window, INotifyPropertyChanged
 {
-    private const int BaseWidth = 380;
-    private const int BaseHeight = 46;
-    private const int ExpandedWidth = 380;
-    private const int ExpandedHeight = 220;
+    private const int MaxCardWidth = 380;
+    private const int CollapsedMinWidth = 220;
     private const int BaseMargin = 12;
     private const double BaseDpi = 96.0;
 
@@ -50,11 +49,9 @@ public sealed partial class HudWindow : Window
     private const uint SwpFrameChanged = 0x0020;
     private const uint SwpShowWindow = 0x0040;
 
-    private const uint WmActivate = 0x0006;
     private const uint WmEraseBackground = 0x0014;
     private const uint WmKeyDown = 0x0100;
     private const uint WmHotkey = 0x0312;
-    private const int WaInactive = 0;
     private const int VkEscape = 0x1B;
     private const int HotkeyId = 0x5344;
     private const int GclpHbrBackground = -10;
@@ -64,6 +61,7 @@ public sealed partial class HudWindow : Window
     private const uint EventSystemMinimizeEnd = 0x0017;
     private const uint WineventOutOfContext = 0x0000;
     private const int SwShowNoActivate = 4;
+    private const int SwRestore = 9;
     private static readonly IntPtr HwndTopmost = new IntPtr(-1);
 
     private readonly IntPtr _hwnd;
@@ -81,13 +79,39 @@ public sealed partial class HudWindow : Window
     private bool _hotkeyRegistered;
     private bool _isWorking;
     private bool _isShown;
+    private string _statusText = "Ready";
+    private string _titleText = "SplashDown";
+    private Color _statusColor = HudStatusColors.Ready;
+    private double _progressPercent;
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
     public bool IsWorking => _isWorking;
 
+    public double ProgressPercent
+    {
+        get => _progressPercent;
+        set
+        {
+            var clamped = Math.Clamp(value, 0.0, 100.0);
+            if (Math.Abs(_progressPercent - clamped) < 0.001)
+            {
+                return;
+            }
+
+            _progressPercent = clamped;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProgressPercent)));
+            if (TaskProgressBar is not null && Math.Abs(TaskProgressBar.Value - _progressPercent) > 0.001)
+            {
+                TaskProgressBar.Value = _progressPercent;
+            }
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? PromptSubmitted;
     public event Action? StopRequested;
+    public event Action? SettingsRequested;
     public event Action<bool>? ConfirmationDecided;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -120,26 +144,69 @@ public sealed partial class HudWindow : Window
         SubclassWindowProc();
         RegisterGlobalHotkey();
         InstallWinEventHooks();
+
         _hotkeyToolTip = new ToolTip
         {
-            Content = $"SplashDown — {_hotkeySettings.DisplayText}",
+            Content = $"SplashDown \u2014 {_hotkeySettings.DisplayText}",
             Placement = PlacementMode.Top,
         };
         ToolTipService.SetToolTip(PillBorder, _hotkeyToolTip);
         PillBorder.PointerEntered += PillBorder_PointerEntered;
         PillBorder.PointerExited += PillBorder_PointerExited;
-        FooterHintText.Text = $"Esc close · {_hotkeySettings.DisplayText} toggle";
-        RootGrid.Loaded += OnRootGridLoaded;
-        PositionWindow(_hwnd);
-        SetStatus("Ready", HudStatusColors.Ready);
+        FooterHintText.Text = $"Esc close \u00b7 {_hotkeySettings.DisplayText} toggle";
 
+        RootGrid.Loaded += OnRootGridLoaded;
+        Activated += OnWindowActivated;
         Closed += OnWindowClosed;
+
+        SetTitle("SplashDown");
+        SetStatus("Ready", HudStatusColors.Ready);
+        UpdateActionLabels();
+        ApplyStateVisuals(State);
+        PositionWindow(_hwnd);
+    }
+
+    public void SetTitle(string title)
+    {
+        _titleText = title ?? string.Empty;
+        TitleTextBlock.Text = _titleText;
     }
 
     public void SetStatus(string text, Color color)
     {
-        StatusTextBlock.Text = text;
+        _statusText = text ?? string.Empty;
+        _statusColor = color;
+        StatusTextBlock.Text = _statusText;
+        CollapsedTextBlock.Text = _statusText;
         StatusEllipse.Fill = new SolidColorBrush(color);
+
+        if (_isShown && State == HudState.Collapsed)
+        {
+            PositionWindow(_hwnd);
+        }
+    }
+
+    public void SetProgress(double percent)
+    {
+        ProgressPercent = percent;
+    }
+
+    public void SetWorking(bool working)
+    {
+        _isWorking = working;
+        UpdateActionLabels();
+        StatusEllipse.Fill = new SolidColorBrush(working ? HudStatusColors.Working : _statusColor);
+
+        // The determinate bar is active in the input/working card; confirmation hides it.
+        if (State == HudState.ExpandedInput)
+        {
+            TaskProgressBar.Visibility = Visibility.Visible;
+        }
+
+        if (State == HudState.ExpandedInput && working)
+        {
+            PrimaryButton.Focus(FocusState.Programmatic);
+        }
     }
 
     public void ShowWithoutActivation()
@@ -154,10 +221,16 @@ public sealed partial class HudWindow : Window
             0,
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpShowWindow);
         UpdateWindow(_hwnd);
+        PositionWindow(_hwnd);
     }
 
     public void Collapse()
     {
+        if (State == HudState.Collapsed)
+        {
+            return;
+        }
+
         TransitionTo(HudState.Collapsed);
     }
 
@@ -177,14 +250,17 @@ public sealed partial class HudWindow : Window
         FocusActiveInputControl();
     }
 
-    public void SetWorking(bool working)
+    private void UpdateActionLabels()
     {
-        _isWorking = working;
-        SendStopButton.Content = working ? "Stop" : "Send";
-
-        if (working && State == HudState.ExpandedInput)
+        if (State == HudState.ExpandedConfirm)
         {
-            SendStopButton.Focus(FocusState.Programmatic);
+            PrimaryButton.Content = "Confirm";
+            SecondaryButton.Content = "Cancel";
+        }
+        else
+        {
+            PrimaryButton.Content = _isWorking ? "Stop" : "Send";
+            SecondaryButton.Content = "Settings";
         }
     }
 
@@ -196,25 +272,52 @@ public sealed partial class HudWindow : Window
             _hotkeyToolTip.IsOpen = false;
         }
 
+        ApplyStateVisuals(state);
+        UpdateActionLabels();
+        ApplyStylesForState(state);
+        PositionWindow(_hwnd);
+    }
+
+    private void ApplyStateVisuals(HudState state)
+    {
+        var collapsed = state == HudState.Collapsed;
+        CollapsedContent.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        ExpandedContent.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         InputPanel.Visibility = state == HudState.ExpandedInput
             ? Visibility.Visible
             : Visibility.Collapsed;
         ConfirmationPanel.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        FooterHintText.Visibility = state == HudState.Collapsed
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        TaskProgressBar.Visibility = state == HudState.ExpandedInput
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ButtonsRow.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        FooterHintText.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
 
-        ApplyStylesForState(state);
-        PositionWindow(_hwnd);
+        if (collapsed)
+        {
+            PillBorder.Padding = new Thickness(12, 8, 16, 8);
+            PillBorder.CornerRadius = new CornerRadius(29);
+            PillBorder.MinWidth = CollapsedMinWidth;
+            PillBorder.MaxWidth = MaxCardWidth;
+            PillBorder.Width = double.NaN;
+        }
+        else
+        {
+            PillBorder.Padding = new Thickness(18, 16, 18, 16);
+            PillBorder.CornerRadius = new CornerRadius(22);
+            PillBorder.MinWidth = 0;
+            PillBorder.MaxWidth = MaxCardWidth;
+            PillBorder.Width = MaxCardWidth;
+        }
     }
 
     private void FocusActiveInputControl()
     {
         if (State == HudState.ExpandedConfirm)
         {
-            CancelButton.Focus(FocusState.Programmatic);
+            PrimaryButton.Focus(FocusState.Programmatic);
             return;
         }
 
@@ -225,7 +328,7 @@ public sealed partial class HudWindow : Window
 
         if (_isWorking)
         {
-            SendStopButton.Focus(FocusState.Programmatic);
+            PrimaryButton.Focus(FocusState.Programmatic);
         }
         else
         {
@@ -279,8 +382,19 @@ public sealed partial class HudWindow : Window
         return (state & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
     }
 
-    private void SendStopButton_Click(object sender, RoutedEventArgs e)
+    private void PrimaryButton_Click(object sender, RoutedEventArgs e)
     {
+        if (State == HudState.ExpandedConfirm)
+        {
+            ResolveConfirmation(true);
+            return;
+        }
+
+        if (State != HudState.ExpandedInput)
+        {
+            return;
+        }
+
         if (_isWorking)
         {
             StopRequested?.Invoke();
@@ -288,6 +402,20 @@ public sealed partial class HudWindow : Window
         else
         {
             SubmitPrompt();
+        }
+    }
+
+    private void SecondaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (State == HudState.ExpandedConfirm)
+        {
+            ResolveConfirmation(false);
+            return;
+        }
+
+        if (State == HudState.ExpandedInput)
+        {
+            SettingsRequested?.Invoke();
         }
     }
 
@@ -308,16 +436,6 @@ public sealed partial class HudWindow : Window
         {
             Collapse();
         }
-    }
-
-    private void ConfirmButton_Click(object sender, RoutedEventArgs e)
-    {
-        ResolveConfirmation(true);
-    }
-
-    private void CancelButton_Click(object sender, RoutedEventArgs e)
-    {
-        ResolveConfirmation(false);
     }
 
     private void ResolveConfirmation(bool confirmed)
@@ -364,6 +482,15 @@ public sealed partial class HudWindow : Window
             ExpandToInput();
         }
         else
+        {
+            Collapse();
+        }
+    }
+
+    private void OnWindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
+    {
+        if (args.WindowActivationState == WindowActivationState.Deactivated &&
+            State != HudState.Collapsed)
         {
             Collapse();
         }
@@ -522,6 +649,11 @@ public sealed partial class HudWindow : Window
             return;
         }
 
+        if (IsIconic(_hwnd))
+        {
+            _ = ShowWindow(_hwnd, SwRestore);
+        }
+
         _ = SetWindowPos(
             _hwnd,
             HwndTopmost,
@@ -575,10 +707,19 @@ public sealed partial class HudWindow : Window
         var workArea = displayArea.WorkArea;
         var scale = GetRasterizationScale(hwnd);
 
-        var logicalWidth = State == HudState.Collapsed ? BaseWidth : ExpandedWidth;
-        var logicalHeight = State == HudState.Collapsed ? BaseHeight : ExpandedHeight;
-        var width = Math.Max(1, Math.Min((int)Math.Round(logicalWidth * scale), workArea.Width));
-        var height = Math.Max(1, Math.Min((int)Math.Round(logicalHeight * scale), workArea.Height));
+        PillBorder.Measure(new Windows.Foundation.Size(MaxCardWidth, double.PositiveInfinity));
+        var desired = PillBorder.DesiredSize;
+        var logicalWidth = desired.Width > 0 ? desired.Width : MaxCardWidth;
+        var logicalHeight = desired.Height > 0
+            ? desired.Height
+            : (State == HudState.Collapsed ? 58.0 : 250.0);
+
+        var width = Math.Max(
+            1,
+            Math.Min((int)Math.Ceiling(logicalWidth * scale), workArea.Width));
+        var height = Math.Max(
+            1,
+            Math.Min((int)Math.Ceiling(logicalHeight * scale), workArea.Height));
         var margin = (int)Math.Round(BaseMargin * scale);
 
         var clientX = workArea.X + margin;
@@ -622,22 +763,7 @@ public sealed partial class HudWindow : Window
             return IntPtr.Zero;
         }
 
-        var result = CallWindowProc(_originalWndProc, hWnd, msg, wParam, lParam);
-
-        if (msg == WmActivate &&
-            (wParam.ToInt64() & 0xFFFF) == WaInactive &&
-            State != HudState.Collapsed)
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (State != HudState.Collapsed)
-                {
-                    Collapse();
-                }
-            });
-        }
-
-        return result;
+        return CallWindowProc(_originalWndProc, hWnd, msg, wParam, lParam);
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
@@ -663,6 +789,7 @@ public sealed partial class HudWindow : Window
         }
 
         RootGrid.Loaded -= OnRootGridLoaded;
+        Activated -= OnWindowActivated;
         PillBorder.PointerEntered -= PillBorder_PointerEntered;
         PillBorder.PointerExited -= PillBorder_PointerExited;
         _hotkeyToolTip.IsOpen = false;
@@ -802,6 +929,10 @@ public sealed partial class HudWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

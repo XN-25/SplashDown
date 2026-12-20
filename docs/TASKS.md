@@ -26,4 +26,4 @@
 ## S-007d: HUD interactive controls + events
 - **Allowed:** `src/SplashDown.App` only.
 
-S-007e: HUD correctness + interactivity + professional polish (supersedes S-007d placeholder). Allowed: src/SplashDown.App only.
+S-007e: HUD correctness + reference layout + light/dark + interactivity (supersedes S-007d placeholder). Allowed: src/SplashDown.App only.

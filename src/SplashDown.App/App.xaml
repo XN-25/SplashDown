@@ -9,6 +9,126 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="HudSurfaceBrush" Color="#17181C" />
+                    <SolidColorBrush x:Key="HudBorderBrush" Color="#2A2C33" />
+                    <SolidColorBrush x:Key="HudPrimaryTextBrush" Color="#E8E9EC" />
+                    <SolidColorBrush x:Key="HudSecondaryTextBrush" Color="#9AA0A6" />
+                    <SolidColorBrush x:Key="BrandMarkBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudChipBackgroundBrush" Color="#22252C" />
+                    <SolidColorBrush x:Key="HudChipBorderBrush" Color="#333845" />
+                    <SolidColorBrush x:Key="HudProgressTrackBrush" Color="#2F333D" />
+                    <SolidColorBrush x:Key="HudProgressFillBrush" Color="#E8E9EC" />
+                    <SolidColorBrush x:Key="HudAccentBrush" Color="#4A63E0" />
+                    <SolidColorBrush x:Key="HudAccentHoverBrush" Color="#5872EE" />
+                    <SolidColorBrush x:Key="HudAccentPressedBrush" Color="#3E55C7" />
+                    <SolidColorBrush x:Key="HudAccentForegroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundBrush" Color="#23262D" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundPointerOver" Color="#2C3039" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundPressed" Color="#343946" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrush" Color="#363B47" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrushPointerOver" Color="#444A59" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrushPressed" Color="#50586B" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundBrush" Color="#E8E9EC" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundPressed" Color="#D5D9E1" />
+                    <SolidColorBrush x:Key="HudStatusReadyBrush" Color="#34D399" />
+                    <SolidColorBrush x:Key="HudStatusWorkingBrush" Color="#F59E0B" />
+                    <SolidColorBrush x:Key="HudStatusErrorBrush" Color="#EF4444" />
+                    <SolidColorBrush x:Key="HudStatusInfoBrush" Color="#60A5FA" />
+                    <SolidColorBrush x:Key="HudFocusBrush" Color="#8EA0FF" />
+                    <SolidColorBrush x:Key="TextControlBackground" Color="#1D1F25" />
+                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#22252C" />
+                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#1B1E24" />
+                    <SolidColorBrush x:Key="TextControlForeground" Color="#E8E9EC" />
+                    <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#343A46" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#444C5C" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#7E93F5" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#9AA0A6" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#B0B5BD" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#9AA0A6" />
+                    <LinearGradientBrush x:Key="TextControlElevationBorderBrush" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="0.5" Color="#343A46" />
+                            <GradientStop Offset="1.0" Color="#2A2C33" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="TextControlElevationBorderFocusedBrush" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="0.5" Color="#4A63E0" />
+                            <GradientStop Offset="1.0" Color="#4A63E0" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="HudSurfaceBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudBorderBrush" Color="#E2E4E9" />
+                    <SolidColorBrush x:Key="HudPrimaryTextBrush" Color="#16181D" />
+                    <SolidColorBrush x:Key="HudSecondaryTextBrush" Color="#5B616B" />
+                    <SolidColorBrush x:Key="BrandMarkBrush" Color="#000000" />
+                    <SolidColorBrush x:Key="HudChipBackgroundBrush" Color="#EEF1F6" />
+                    <SolidColorBrush x:Key="HudChipBorderBrush" Color="#DCE1E9" />
+                    <SolidColorBrush x:Key="HudProgressTrackBrush" Color="#E2E4E9" />
+                    <SolidColorBrush x:Key="HudProgressFillBrush" Color="#16181D" />
+                    <SolidColorBrush x:Key="HudAccentBrush" Color="#4A63E0" />
+                    <SolidColorBrush x:Key="HudAccentHoverBrush" Color="#5872EE" />
+                    <SolidColorBrush x:Key="HudAccentPressedBrush" Color="#3E55C7" />
+                    <SolidColorBrush x:Key="HudAccentForegroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundBrush" Color="#F3F5F8" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundPointerOver" Color="#E9ECF2" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBackgroundPressed" Color="#DFE3EB" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrush" Color="#DCE0E7" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrushPointerOver" Color="#C9CFD9" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonBorderBrushPressed" Color="#BBC3D0" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundBrush" Color="#16181D" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundPointerOver" Color="#000000" />
+                    <SolidColorBrush x:Key="HudSecondaryButtonForegroundPressed" Color="#16181D" />
+                    <SolidColorBrush x:Key="HudStatusReadyBrush" Color="#34D399" />
+                    <SolidColorBrush x:Key="HudStatusWorkingBrush" Color="#F59E0B" />
+                    <SolidColorBrush x:Key="HudStatusErrorBrush" Color="#EF4444" />
+                    <SolidColorBrush x:Key="HudStatusInfoBrush" Color="#60A5FA" />
+                    <SolidColorBrush x:Key="HudFocusBrush" Color="#4A63E0" />
+                    <SolidColorBrush x:Key="TextControlBackground" Color="#F7F8FA" />
+                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#F2F4F7" />
+                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForeground" Color="#16181D" />
+                    <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#000000" />
+                    <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#000000" />
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#D9DDE5" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#C7CDD8" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#4A63E0" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#5B616B" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#4D535C" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#5B616B" />
+                    <LinearGradientBrush x:Key="TextControlElevationBorderBrush" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="0.5" Color="#C7CDD8" />
+                            <GradientStop Offset="1.0" Color="#D9DDE5" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="TextControlElevationBorderFocusedBrush" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="0.5" Color="#4A63E0" />
+                            <GradientStop Offset="1.0" Color="#4A63E0" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Application.Resources>
 </Application>
