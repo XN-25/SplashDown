@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Cloud Planner / Gemini Client Complete
+- Phase: Runtime HUD Shell Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
 
 ## Locked Decisions
@@ -21,6 +21,7 @@
 - S-004: Screen Mapper core
 - S-005: Action Executor core
 - S-006: Cloud Planner / Gemini Client
+- S-007: Runtime HUD shell
 
 ## Next Task
-- S-007
+- TBD

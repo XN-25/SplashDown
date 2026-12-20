@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="SplashDown.App.HudWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SplashDown HUD">
+    <Border
+        Background="#F21E1E1E"
+        BorderBrush="#40FFFFFF"
+        BorderThickness="1"
+        CornerRadius="28"
+        Padding="16,0">
+        <Grid ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock
+                Grid.Column="0"
+                VerticalAlignment="Center"
+                FontSize="14"
+                FontWeight="SemiBold"
+                Foreground="White"
+                Text="SplashDown" />
+            <Ellipse
+                x:Name="StatusEllipse"
+                Grid.Column="1"
+                Width="10"
+                Height="10"
+                VerticalAlignment="Center"
+                Fill="#FF2ECC71" />
+            <TextBlock
+                x:Name="StatusTextBlock"
+                Grid.Column="2"
+                VerticalAlignment="Center"
+                FontSize="13"
+                Foreground="#DDFFFFFF"
+                Text="Ready"
+                TextTrimming="CharacterEllipsis" />
+        </Grid>
+    </Border>
+</Window>
