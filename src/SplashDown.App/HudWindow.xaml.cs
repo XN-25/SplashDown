@@ -149,7 +149,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public HudWindow()
     {
         InitializeComponent();
-        GearIcon.Glyph = "\uE713";
         CloseIcon.Glyph = "\uE711";
         SendStopIcon.Glyph = "\uE724";
         SystemBackdrop = null;

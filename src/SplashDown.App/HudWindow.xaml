@@ -390,14 +390,43 @@
                             x:Name="SettingsButton"
                             AutomationProperties.Name="Settings"
                             Click="SettingsButton_Click"
-                            Width="28"
-                            Height="28"
+                            Width="32"
+                            Height="32"
                             Style="{StaticResource HudIconButtonStyle}">
-                            <FontIcon
-                                x:Name="GearIcon"
-                                FontFamily="Segoe MDL2 Assets"
-                                Width="16"
-                                Height="16" />
+                            <Grid Width="20" Height="20">
+                                <Rectangle
+                                    Width="8"
+                                    Height="8"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Fill="{ThemeResource HudTextPrimary}"
+                                    RadiusX="1.5"
+                                    RadiusY="1.5" />
+                                <Rectangle
+                                    Width="8"
+                                    Height="8"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Fill="{ThemeResource HudTextPrimary}"
+                                    RadiusX="1.5"
+                                    RadiusY="1.5" />
+                                <Rectangle
+                                    Width="8"
+                                    Height="8"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Bottom"
+                                    Fill="{ThemeResource HudTextPrimary}"
+                                    RadiusX="1.5"
+                                    RadiusY="1.5" />
+                                <Rectangle
+                                    Width="8"
+                                    Height="8"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Bottom"
+                                    Fill="{ThemeResource HudTextPrimary}"
+                                    RadiusX="1.5"
+                                    RadiusY="1.5" />
+                            </Grid>
                         </Button>
                         <Button
                             x:Name="SendStopButton"
