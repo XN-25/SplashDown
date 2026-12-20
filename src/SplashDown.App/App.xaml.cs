@@ -4,7 +4,7 @@ namespace SplashDown.App;
 
 public partial class App : Application
 {
-    private Window? _window;
+    private HudWindow? _window;
 
     public App()
     {
@@ -14,6 +14,6 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _window = new HudWindow();
-        _window.Activate();
+        _window.ShowWithoutActivation();
     }
 }

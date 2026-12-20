@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Runtime HUD Shell Complete
+- Phase: HUD Polish + Non-Activatable Tool Window Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
 
 ## Locked Decisions
@@ -22,6 +22,7 @@
 - S-005: Action Executor core
 - S-006: Cloud Planner / Gemini Client
 - S-007: Runtime HUD shell
+- S-007b: HUD polish + non-activatable tool window
 
 ## Next Task
 - TBD
