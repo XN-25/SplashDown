@@ -32,7 +32,11 @@
 - S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes) [superseded by S-007g/S-007h]
 - S-007g: HUD rebuilt to single-pill reference look (blue tint, traveling border line, inline input, settings gear, REAL rocket.png logo, light+dark)
 - S-007h: HUD visual refinement pass 2 (rocket disc-crop, gear pin-right, remove stray close, icon buttons, larger pill, in-pill running state, white dark-mode text, collapsed-static border line)
-- S-007i: HUD micro-fix (settings drawn 2x2 grid, icon cutoff fix, pure-white primary)
+- S-007i: HUD micro-fix (settings drawn 2x2 grid, icon cutoff fix, pure-white primary) [CANCELLED — superseded by S-007j; the settings control was deleted so the grid/cutoff work was not needed]
+- S-007j: HUD micro-fix — remove settings button from pill (settings move to system tray / main window)
+
+## Planned
+- Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — next infra task before/with the settings window.
 
 ## Next Task
 - TBD

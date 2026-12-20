@@ -132,7 +132,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? PromptSubmitted;
     public event Action? StopRequested;
+    // Retained but no longer raised by the HUD; settings are opened via the system tray / main window in a future task.
+#pragma warning disable CS0067 // Intentionally unused until the tray/main-window settings flow lands.
     public event Action? SettingsRequested;
+#pragma warning restore CS0067
     public event Action<bool>? ConfirmationDecided;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -458,7 +461,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ? Visibility.Visible
             : Visibility.Collapsed;
         CloseButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SettingsButton.Visibility = Visibility.Visible;
     }
 
     private void FocusActiveInputControl()
@@ -488,11 +490,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         if (State == HudState.Collapsed)
         {
-            if (SettingsButton.IsPointerOver)
-            {
-                return;
-            }
-
             e.Handled = true;
             ExpandToInput();
         }
@@ -580,11 +577,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             ResolveConfirmation(false);
         }
-    }
-
-    private void SettingsButton_Click(object sender, RoutedEventArgs e)
-    {
-        SettingsRequested?.Invoke();
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)

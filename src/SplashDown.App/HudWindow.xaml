@@ -387,48 +387,6 @@
                         Orientation="Horizontal"
                         Spacing="4">
                         <Button
-                            x:Name="SettingsButton"
-                            AutomationProperties.Name="Settings"
-                            Click="SettingsButton_Click"
-                            Width="32"
-                            Height="32"
-                            Style="{StaticResource HudIconButtonStyle}">
-                            <Grid Width="20" Height="20">
-                                <Rectangle
-                                    Width="8"
-                                    Height="8"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Top"
-                                    Fill="{ThemeResource HudTextPrimary}"
-                                    RadiusX="1.5"
-                                    RadiusY="1.5" />
-                                <Rectangle
-                                    Width="8"
-                                    Height="8"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Top"
-                                    Fill="{ThemeResource HudTextPrimary}"
-                                    RadiusX="1.5"
-                                    RadiusY="1.5" />
-                                <Rectangle
-                                    Width="8"
-                                    Height="8"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Bottom"
-                                    Fill="{ThemeResource HudTextPrimary}"
-                                    RadiusX="1.5"
-                                    RadiusY="1.5" />
-                                <Rectangle
-                                    Width="8"
-                                    Height="8"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Bottom"
-                                    Fill="{ThemeResource HudTextPrimary}"
-                                    RadiusX="1.5"
-                                    RadiusY="1.5" />
-                            </Grid>
-                        </Button>
-                        <Button
                             x:Name="SendStopButton"
                             AutomationProperties.Name="Send or stop"
                             Click="SendStopButton_Click"

@@ -34,3 +34,5 @@ S-007g: HUD rebuilt to single-pill reference look (blue tint, traveling border l
 S-007h: HUD visual refinement pass 2 (rocket disc-crop, gear pin-right, remove stray close, icon buttons, larger pill, in-pill running state, white dark-mode text, collapsed-static border line). Allowed: src/SplashDown.App only.
 
 S-007i: HUD micro-fix (settings drawn 2x2 grid, icon cutoff fix, pure-white primary). Allowed: src/SplashDown.App only.
+
+S-007j: HUD micro-fix — remove settings button from pill (supersedes/cancels S-007i). Settings access relocated to a future system-tray + main-window task. Allowed: src/SplashDown.App only.
