@@ -11,6 +11,9 @@
 - **Allowed:** Modifying `SplashDown.Core`.
 - **Done When:** All other projects compile against these interfaces.
 
+## S-006: Cloud Planner / Gemini Client
+- **Allowed:** `src/SplashDown.Cloud`, `tests/SplashDown.Cloud.Tests`
+
 ## S-007: Runtime HUD shell
 - Goal: Create compact bottom-left WinUI 3 HUD.
 - Allowed: src/SplashDown.App only.

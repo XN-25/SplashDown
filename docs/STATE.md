@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: UIElement BoundingBox Patch Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 55/55 passed across 6 test projects)
+- Phase: Cloud Planner / Gemini Client Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -20,6 +20,7 @@
 - S-003: SafetyPolicy core engine
 - S-004: Screen Mapper core
 - S-005: Action Executor core
+- S-006: Cloud Planner / Gemini Client
 
 ## Next Task
-- TBD
+- S-007
