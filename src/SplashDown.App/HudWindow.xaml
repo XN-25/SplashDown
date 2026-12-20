@@ -6,17 +6,47 @@
     Title="SplashDown HUD">
     <Grid
         x:Name="RootGrid"
-        Background="Transparent">
+        Background="Transparent"
+        PreviewKeyDown="RootGrid_PreviewKeyDown">
+        <Grid.Resources>
+            <SolidColorBrush x:Key="ButtonBackground" Color="#202228" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#2A2D35" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#323640" />
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#1B1D22" />
+            <SolidColorBrush x:Key="ButtonForeground" Color="#E8E9EC" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C9CDD3" />
+            <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#6B7078" />
+            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#2A2C33" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#3D414B" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#4A4F5B" />
+            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#24262C" />
+            <SolidColorBrush x:Key="TextControlBackground" Color="#1D1F24" />
+            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#21242A" />
+            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#1B1D22" />
+            <SolidColorBrush x:Key="TextControlForeground" Color="#E8E9EC" />
+            <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#E8E9EC" />
+            <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#E8E9EC" />
+            <SolidColorBrush x:Key="TextControlBorderBrush" Color="#2A2C33" />
+            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#3D414B" />
+            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#60A5FA" />
+            <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#9AA0A6" />
+            <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#9AA0A6" />
+            <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#9AA0A6" />
+        </Grid.Resources>
         <Border
+            x:Name="PillBorder"
             Padding="16,12"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="#17181C"
+            BorderBrush="#2A2C33"
             BorderThickness="1"
-            CornerRadius="28">
+            CornerRadius="28"
+            PointerPressed="PillBorder_PointerPressed">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid
                     Grid.Row="0"
@@ -33,14 +63,14 @@
                         Width="8"
                         Height="8"
                         VerticalAlignment="Center"
-                        Fill="#FF2ECC71" />
+                        Fill="#34D399" />
                     <TextBlock
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         FontFamily="Segoe UI Variable"
                         FontSize="13"
                         FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Foreground="#E8E9EC"
                         Text="SplashDown" />
                     <TextBlock
                         x:Name="StatusTextBlock"
@@ -49,19 +79,21 @@
                         FontFamily="Segoe UI Variable"
                         FontSize="12"
                         FontWeight="Normal"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Foreground="#9AA0A6"
                         Text="Ready"
                         TextTrimming="CharacterEllipsis" />
                     <Border
                         Grid.Column="3"
                         Padding="7,2"
                         VerticalAlignment="Center"
-                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        Background="#23252B"
+                        BorderBrush="#2A2C33"
+                        BorderThickness="1"
                         CornerRadius="9">
                         <TextBlock
                             FontFamily="Segoe UI Variable"
                             FontSize="11"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Foreground="#9AA0A6"
                             Text="Auto" />
                     </Border>
                 </Grid>
@@ -80,14 +112,10 @@
                         Grid.Column="0"
                         Padding="10,8"
                         AcceptsReturn="True"
-                        Background="{ThemeResource ControlFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1"
                         CornerRadius="12"
                         FontFamily="Segoe UI Variable"
                         FontSize="12"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                        PlaceholderForeground="{ThemeResource TextFillColorTertiaryBrush}"
                         PlaceholderText="Ask SplashDown…"
                         PreviewKeyDown="PromptTextBox_PreviewKeyDown"
                         ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -99,16 +127,12 @@
                         MinWidth="62"
                         Padding="12,6"
                         VerticalAlignment="Bottom"
-                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
                         Click="SendStopButton_Click"
                         Content="Send"
                         CornerRadius="10"
                         FontFamily="Segoe UI Variable"
                         FontSize="12"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        FontWeight="SemiBold" />
                 </Grid>
                 <Grid
                     x:Name="ConfirmationPanel"
@@ -125,7 +149,7 @@
                         VerticalAlignment="Top"
                         FontFamily="Segoe UI Variable"
                         FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Foreground="#9AA0A6"
                         TextWrapping="Wrap" />
                     <StackPanel
                         Grid.Row="1"
@@ -136,31 +160,33 @@
                             x:Name="CancelButton"
                             MinWidth="72"
                             Padding="12,6"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
                             Click="CancelButton_Click"
                             Content="Cancel"
                             CornerRadius="10"
                             FontFamily="Segoe UI Variable"
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            FontSize="12" />
                         <Button
                             x:Name="ConfirmButton"
                             MinWidth="72"
                             Padding="12,6"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
                             Click="ConfirmButton_Click"
                             Content="Confirm"
                             CornerRadius="10"
                             FontFamily="Segoe UI Variable"
                             FontSize="12"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            FontWeight="SemiBold" />
                     </StackPanel>
                 </Grid>
+                <TextBlock
+                    x:Name="FooterHintText"
+                    Grid.Row="2"
+                    Margin="0,8,0,0"
+                    HorizontalAlignment="Left"
+                    FontFamily="Segoe UI Variable"
+                    FontSize="11"
+                    Foreground="#9AA0A6"
+                    Text="Esc close · Ctrl+Alt+Space toggle"
+                    Visibility="Collapsed" />
             </Grid>
         </Border>
     </Grid>

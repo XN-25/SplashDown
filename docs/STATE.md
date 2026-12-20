@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: HUD Interactive Controls + Events Complete
+- Phase: HUD Correctness + Interactivity + Professional Polish Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
 - HUD mode: two-mode (collapsed standby + expanded interactive). S-007b's "non-interactive by design" stance is SUPERSEDED.
 
@@ -26,6 +26,7 @@
 - S-007b: HUD polish + non-activatable tool window
 - S-007c: HUD window behavior state machine + global hotkey
 - S-007d: HUD interactive controls + events
+- S-007e: HUD correctness + interactivity + professional polish
 
 ## Next Task
 - TBD

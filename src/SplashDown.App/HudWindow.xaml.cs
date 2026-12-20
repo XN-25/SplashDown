@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using WinRT;
 using Windows.Graphics;
 using Windows.System;
 using Windows.UI;
@@ -22,12 +26,18 @@ public sealed partial class HudWindow : Window
     private const double BaseDpi = 96.0;
 
     private const int GwlWndProc = -4;
+    private const int GwlStyle = -16;
     private const int GwlExStyle = -20;
+    private const long WsCaption = 0x00C00000L;
+    private const long WsBorder = 0x00800000L;
+    private const long WsDlgFrame = 0x00400000L;
+    private const long WsThickFrame = 0x00040000L;
+    private const long WsExWindowEdge = 0x00000100L;
     private const long WsExToolWindow = 0x00000080L;
     private const long WsExNoActivate = 0x08000000L;
 
     private const int DwmwaNcRenderingPolicy = 2;
-    private const int DwmNcrpDisabled = 1;
+    private const int DwmNcrpDisabled = 2; // DWMNCRP_DISABLED (0 = window style, 1 = enabled)
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmWindowCornerDoNotRound = 1;
     private const int DwmwaBorderColor = 34;
@@ -37,21 +47,40 @@ public sealed partial class HudWindow : Window
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
     private const uint SwpShowWindow = 0x0040;
 
     private const uint WmActivate = 0x0006;
+    private const uint WmEraseBackground = 0x0014;
     private const uint WmKeyDown = 0x0100;
     private const uint WmHotkey = 0x0312;
     private const int WaInactive = 0;
     private const int VkEscape = 0x1B;
     private const int HotkeyId = 0x5344;
+    private const int GclpHbrBackground = -10;
+    private const int NullBrush = 5;
+
+    private const uint EventSystemForeground = 0x0003;
+    private const uint EventSystemMinimizeEnd = 0x0017;
+    private const uint WineventOutOfContext = 0x0000;
+    private const int SwShowNoActivate = 4;
+    private static readonly IntPtr HwndTopmost = new IntPtr(-1);
 
     private readonly IntPtr _hwnd;
     private readonly HotkeySettings _hotkeySettings;
+    private readonly ToolTip _hotkeyToolTip;
     private readonly WndProcDelegate _wndProcDelegate;
+    private readonly WinEventDelegate _winEventDelegate;
     private IntPtr _originalWndProc;
+    private IntPtr _foregroundHook;
+    private IntPtr _minimizeEndHook;
+    private XamlRoot? _xamlRoot;
+    private Windows.UI.Composition.Compositor? _compositor;
+    private Windows.UI.Composition.CompositionBrush? _transparentWindowBrush;
+    private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _isWorking;
+    private bool _isShown;
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
@@ -63,22 +92,46 @@ public sealed partial class HudWindow : Window
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    private delegate void WinEventDelegate(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime);
+
     public HudWindow()
     {
         InitializeComponent();
         SystemBackdrop = null;
+        ExtendsContentIntoTitleBar = true;
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _hotkeySettings = new HotkeySettings();
         _wndProcDelegate = HudWndProc;
+        _winEventDelegate = OnWinEvent;
 
         ConfigureWindow();
         ApplyDwmAttributes(_hwnd);
         ApplyStylesForState(State);
+        RefreshNonClientFrame();
+        RemoveWindowBackgroundBrush();
         SubclassWindowProc();
         RegisterGlobalHotkey();
+        InstallWinEventHooks();
+        _hotkeyToolTip = new ToolTip
+        {
+            Content = $"SplashDown — {_hotkeySettings.DisplayText}",
+            Placement = PlacementMode.Top,
+        };
+        ToolTipService.SetToolTip(PillBorder, _hotkeyToolTip);
+        PillBorder.PointerEntered += PillBorder_PointerEntered;
+        PillBorder.PointerExited += PillBorder_PointerExited;
+        FooterHintText.Text = $"Esc close · {_hotkeySettings.DisplayText} toggle";
+        RootGrid.Loaded += OnRootGridLoaded;
         PositionWindow(_hwnd);
-        SetStatus("Ready", Color.FromArgb(255, 46, 204, 113));
+        SetStatus("Ready", HudStatusColors.Ready);
 
         Closed += OnWindowClosed;
     }
@@ -91,6 +144,7 @@ public sealed partial class HudWindow : Window
 
     public void ShowWithoutActivation()
     {
+        _isShown = true;
         SetWindowPos(
             _hwnd,
             IntPtr.Zero,
@@ -120,6 +174,7 @@ public sealed partial class HudWindow : Window
         ConfirmationDescriptionText.Text = ConfirmationDescription;
         TransitionTo(HudState.ExpandedConfirm);
         FocusWindow();
+        FocusActiveInputControl();
     }
 
     public void SetWorking(bool working)
@@ -136,12 +191,20 @@ public sealed partial class HudWindow : Window
     private void TransitionTo(HudState state)
     {
         State = state;
+        if (state != HudState.Collapsed)
+        {
+            _hotkeyToolTip.IsOpen = false;
+        }
+
         InputPanel.Visibility = state == HudState.ExpandedInput
             ? Visibility.Visible
             : Visibility.Collapsed;
         ConfirmationPanel.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
+        FooterHintText.Visibility = state == HudState.Collapsed
+            ? Visibility.Collapsed
+            : Visibility.Visible;
 
         ApplyStylesForState(state);
         PositionWindow(_hwnd);
@@ -149,6 +212,12 @@ public sealed partial class HudWindow : Window
 
     private void FocusActiveInputControl()
     {
+        if (State == HudState.ExpandedConfirm)
+        {
+            CancelButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
         if (State != HudState.ExpandedInput)
         {
             return;
@@ -164,12 +233,43 @@ public sealed partial class HudWindow : Window
         }
     }
 
+    private void PillBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (State == HudState.Collapsed)
+        {
+            e.Handled = true;
+            ExpandToInput();
+        }
+    }
+
+    private void PillBorder_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (State == HudState.Collapsed)
+        {
+            _hotkeyToolTip.IsOpen = true;
+        }
+    }
+
+    private void PillBorder_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _hotkeyToolTip.IsOpen = false;
+    }
+
     private void PromptTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter && !IsShiftDown())
         {
             e.Handled = true;
             SubmitPrompt();
+        }
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && State != HudState.Collapsed)
+        {
+            e.Handled = true;
+            Collapse();
         }
     }
 
@@ -200,8 +300,14 @@ public sealed partial class HudWindow : Window
         }
 
         PromptTextBox.Text = string.Empty;
-        PromptSubmitted?.Invoke(prompt);
-        Collapse();
+        try
+        {
+            PromptSubmitted?.Invoke(prompt);
+        }
+        finally
+        {
+            Collapse();
+        }
     }
 
     private void ConfirmButton_Click(object sender, RoutedEventArgs e)
@@ -216,14 +322,21 @@ public sealed partial class HudWindow : Window
 
     private void ResolveConfirmation(bool confirmed)
     {
-        ConfirmationDecided?.Invoke(confirmed);
-        Collapse();
+        try
+        {
+            ConfirmationDecided?.Invoke(confirmed);
+        }
+        finally
+        {
+            Collapse();
+        }
     }
 
     private void ApplyStylesForState(HudState state)
     {
         var extendedStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
         extendedStyle |= WsExToolWindow;
+        extendedStyle &= ~WsExWindowEdge;
 
         if (state == HudState.Collapsed)
         {
@@ -292,6 +405,44 @@ public sealed partial class HudWindow : Window
             sizeof(int));
     }
 
+    private void RefreshNonClientFrame()
+    {
+        var style = GetWindowLongPtr(_hwnd, GwlStyle).ToInt64();
+        style &= ~(WsCaption | WsBorder | WsDlgFrame | WsThickFrame);
+        SetWindowLongPtr(_hwnd, GwlStyle, new IntPtr(style));
+
+        _ = SetWindowPos(
+            _hwnd,
+            IntPtr.Zero,
+            0,
+            0,
+            0,
+            0,
+            SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+    }
+
+    private void RemoveWindowBackgroundBrush()
+    {
+        _ = SetClassLongPtr(_hwnd, GclpHbrBackground, GetStockObject(NullBrush));
+    }
+
+    private static void EnsureWindowsDispatcherQueue()
+    {
+        if (Windows.System.DispatcherQueue.GetForCurrentThread() is not null ||
+            _dispatcherQueueController != IntPtr.Zero)
+        {
+            return;
+        }
+
+        var options = new DispatcherQueueOptions
+        {
+            Size = Marshal.SizeOf<DispatcherQueueOptions>(),
+            ThreadType = 2,
+            ApartmentType = 2,
+        };
+        _ = CreateDispatcherQueueController(options, out _dispatcherQueueController);
+    }
+
     private void SubclassWindowProc()
     {
         var newWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate);
@@ -313,30 +464,152 @@ public sealed partial class HudWindow : Window
         }
     }
 
+    private void InstallWinEventHooks()
+    {
+        _foregroundHook = SetWinEventHook(
+            EventSystemForeground,
+            EventSystemForeground,
+            IntPtr.Zero,
+            _winEventDelegate,
+            0,
+            0,
+            WineventOutOfContext);
+
+        _minimizeEndHook = SetWinEventHook(
+            EventSystemMinimizeEnd,
+            EventSystemMinimizeEnd,
+            IntPtr.Zero,
+            _winEventDelegate,
+            0,
+            0,
+            WineventOutOfContext);
+
+        if (_foregroundHook == IntPtr.Zero || _minimizeEndHook == IntPtr.Zero)
+        {
+            Debug.WriteLine(
+                $"SplashDown failed to install WinEvent hooks (Win32 error {Marshal.GetLastWin32Error()}).");
+        }
+    }
+
+    private void OnWinEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (!_isShown || (eventType != EventSystemForeground && eventType != EventSystemMinimizeEnd))
+        {
+            return;
+        }
+
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            ReassertTopMost();
+        }
+        else
+        {
+            DispatcherQueue.TryEnqueue(ReassertTopMost);
+        }
+    }
+
+    private void ReassertTopMost()
+    {
+        if (!_isShown || !IsWindow(_hwnd))
+        {
+            return;
+        }
+
+        _ = SetWindowPos(
+            _hwnd,
+            HwndTopmost,
+            0,
+            0,
+            0,
+            0,
+            SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+
+        _ = ShowWindow(_hwnd, SwShowNoActivate);
+    }
+
+    private void OnRootGridLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_xamlRoot is null && RootGrid.XamlRoot is { } xamlRoot)
+        {
+            _xamlRoot = xamlRoot;
+            _xamlRoot.Changed += OnXamlRootChanged;
+
+            // Window.SystemBackdrop stays null; this transparent composition brush removes
+            // the WinUI island's opaque black background so the rounded Border shows through.
+            EnsureWindowsDispatcherQueue();
+            _compositor = new Windows.UI.Composition.Compositor();
+            _transparentWindowBrush = _compositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
+            this.As<ICompositionSupportsSystemBackdrop>().SystemBackdrop = _transparentWindowBrush;
+        }
+
+        PositionWindow(_hwnd);
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        PositionWindow(_hwnd);
+    }
+
+    private double GetRasterizationScale(IntPtr hwnd)
+    {
+        var xamlRoot = RootGrid.XamlRoot;
+        if (xamlRoot is not null && xamlRoot.RasterizationScale > 0)
+        {
+            return xamlRoot.RasterizationScale;
+        }
+
+        var dpi = GetDpiForWindow(hwnd);
+        return dpi > 0 ? dpi / BaseDpi : 1.0;
+    }
+
     private void PositionWindow(IntPtr hwnd)
     {
         var displayArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
         var workArea = displayArea.WorkArea;
-        var dpi = GetDpiForWindow(hwnd);
-        var scale = dpi > 0 ? dpi / BaseDpi : 1.0;
+        var scale = GetRasterizationScale(hwnd);
 
         var logicalWidth = State == HudState.Collapsed ? BaseWidth : ExpandedWidth;
         var logicalHeight = State == HudState.Collapsed ? BaseHeight : ExpandedHeight;
-        var width = Math.Min((int)Math.Round(logicalWidth * scale), workArea.Width);
-        var height = Math.Min((int)Math.Round(logicalHeight * scale), workArea.Height);
+        var width = Math.Max(1, Math.Min((int)Math.Round(logicalWidth * scale), workArea.Width));
+        var height = Math.Max(1, Math.Min((int)Math.Round(logicalHeight * scale), workArea.Height));
         var margin = (int)Math.Round(BaseMargin * scale);
 
-        var x = workArea.X + margin;
-        var y = workArea.Y + workArea.Height - height - margin;
+        var clientX = workArea.X + margin;
+        var clientY = workArea.Y + workArea.Height - height - margin;
+        clientX = Math.Clamp(clientX, workArea.X, workArea.X + workArea.Width - width);
+        clientY = Math.Clamp(clientY, workArea.Y, workArea.Y + workArea.Height - height);
 
-        x = Math.Clamp(x, workArea.X, workArea.X + workArea.Width - width);
-        y = Math.Clamp(y, workArea.Y, workArea.Y + workArea.Height - height);
+        AppWindow.ResizeClient(new SizeInt32(width, height));
 
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        var outerX = clientX;
+        var outerY = clientY;
+        if (GetWindowRect(hwnd, out var windowRect))
+        {
+            var clientOrigin = new NativePoint();
+            if (ClientToScreen(hwnd, ref clientOrigin))
+            {
+                outerX -= clientOrigin.X - windowRect.Left;
+                outerY -= clientOrigin.Y - windowRect.Top;
+            }
+        }
+
+        AppWindow.Move(new PointInt32(outerX, outerY));
     }
 
     private IntPtr HudWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
+        if (msg == WmEraseBackground)
+        {
+            return new IntPtr(1); // Prevent the Win32 background from painting over rounded corners.
+        }
+
         if (msg == WmHotkey && wParam.ToInt64() == HotkeyId)
         {
             ToggleExpandedInput();
@@ -369,6 +642,31 @@ public sealed partial class HudWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        _isShown = false;
+
+        if (_foregroundHook != IntPtr.Zero)
+        {
+            _ = UnhookWinEvent(_foregroundHook);
+            _foregroundHook = IntPtr.Zero;
+        }
+
+        if (_minimizeEndHook != IntPtr.Zero)
+        {
+            _ = UnhookWinEvent(_minimizeEndHook);
+            _minimizeEndHook = IntPtr.Zero;
+        }
+
+        if (_xamlRoot is not null)
+        {
+            _xamlRoot.Changed -= OnXamlRootChanged;
+            _xamlRoot = null;
+        }
+
+        RootGrid.Loaded -= OnRootGridLoaded;
+        PillBorder.PointerEntered -= PillBorder_PointerEntered;
+        PillBorder.PointerExited -= PillBorder_PointerExited;
+        _hotkeyToolTip.IsOpen = false;
+
         if (_hotkeyRegistered)
         {
             _ = UnregisterHotKey(_hwnd, HotkeyId);
@@ -396,6 +694,30 @@ public sealed partial class HudWindow : Window
         return IntPtr.Size == 8
             ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong)
             : new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DispatcherQueueOptions
+    {
+        public int Size;
+        public int ThreadType;
+        public int ApartmentType;
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
@@ -457,4 +779,45 @@ public sealed partial class HudWindow : Window
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref NativePoint lpPoint);
+
+    [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetClassLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr GetStockObject(int fnObject);
+
+    [DllImport("CoreMessaging.dll")]
+    private static extern int CreateDispatcherQueueController(
+        DispatcherQueueOptions options,
+        out IntPtr dispatcherQueueController);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWinEventHook(
+        uint eventMin,
+        uint eventMax,
+        IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc,
+        uint idProcess,
+        uint idThread,
+        uint dwFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 }
