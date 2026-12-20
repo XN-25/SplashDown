@@ -32,7 +32,8 @@ public class CoreContractsTests
         {
             Id = "btn-submit",
             Name = "Submit",
-            ControlType = "Button"
+            ControlType = "Button",
+            BoundingBox = new BoundingBox { X = 12, Y = 34, Width = 120, Height = 40 }
         };
 
         var intent = new ActionIntent
@@ -60,6 +61,10 @@ public class CoreContractsTests
         Assert.Equal("btn-submit", element.Id);
         Assert.Equal("Submit", element.Name);
         Assert.Equal("Button", element.ControlType);
+        Assert.Equal(12, element.BoundingBox.X);
+        Assert.Equal(34, element.BoundingBox.Y);
+        Assert.Equal(120, element.BoundingBox.Width);
+        Assert.Equal(40, element.BoundingBox.Height);
 
         Assert.NotNull(intent);
         Assert.Equal("Click", intent.ActionType);

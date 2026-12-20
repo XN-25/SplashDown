@@ -32,10 +32,18 @@ public class ScreenMapperTests
         Assert.Equal("SUBMIT", elements[0].Name);
         Assert.Equal("Button", elements[0].ControlType);
         Assert.False(string.IsNullOrWhiteSpace(elements[0].Id));
+        Assert.Equal(10, elements[0].BoundingBox.X);
+        Assert.Equal(20, elements[0].BoundingBox.Y);
+        Assert.Equal(100, elements[0].BoundingBox.Width);
+        Assert.Equal(32, elements[0].BoundingBox.Height);
 
         Assert.Equal("Welcome to SplashDown", elements[1].Name);
         Assert.Equal("TextBlock", elements[1].ControlType);
         Assert.False(string.IsNullOrWhiteSpace(elements[1].Id));
+        Assert.Equal(10, elements[1].BoundingBox.X);
+        Assert.Equal(80, elements[1].BoundingBox.Y);
+        Assert.Equal(300, elements[1].BoundingBox.Width);
+        Assert.Equal(24, elements[1].BoundingBox.Height);
     }
 
     [Fact]

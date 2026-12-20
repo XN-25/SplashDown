@@ -31,7 +31,14 @@ public class ScreenMapper : IScreenMapper
             {
                 Id = GenerateStableId(result),
                 Name = result.Text,
-                ControlType = GuessControlType(result.Text)
+                ControlType = GuessControlType(result.Text),
+                BoundingBox = new BoundingBox
+                {
+                    X = result.BoundingBox.X,
+                    Y = result.BoundingBox.Y,
+                    Width = result.BoundingBox.Width,
+                    Height = result.BoundingBox.Height
+                }
             });
         }
 

@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: SafetyPolicy Core Engine Complete
+- Phase: UIElement BoundingBox Patch Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 55/55 passed across 6 test projects)
 
 ## Locked Decisions
@@ -15,6 +15,7 @@
 ## Completed Tasks
 - S-000: Scaffold solution
 - S-001: Core Contracts
+- S-001b: UIElement BoundingBox patch
 - S-002: SettleWatcher core state machine
 - S-003: SafetyPolicy core engine
 - S-004: Screen Mapper core
