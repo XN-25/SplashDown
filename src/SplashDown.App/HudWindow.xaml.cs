@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
+using Windows.System;
 using Windows.UI;
+using Windows.UI.Core;
 
 namespace SplashDown.App;
 
@@ -47,9 +51,15 @@ public sealed partial class HudWindow : Window
     private readonly WndProcDelegate _wndProcDelegate;
     private IntPtr _originalWndProc;
     private bool _hotkeyRegistered;
+    private bool _isWorking;
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
+    public bool IsWorking => _isWorking;
+
+    public event Action<string>? PromptSubmitted;
+    public event Action? StopRequested;
+    public event Action<bool>? ConfirmationDecided;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -101,20 +111,113 @@ public sealed partial class HudWindow : Window
     {
         TransitionTo(HudState.ExpandedInput);
         FocusWindow();
+        FocusActiveInputControl();
     }
 
     public void ShowConfirmation(string description)
     {
         ConfirmationDescription = description ?? string.Empty;
+        ConfirmationDescriptionText.Text = ConfirmationDescription;
         TransitionTo(HudState.ExpandedConfirm);
         FocusWindow();
+    }
+
+    public void SetWorking(bool working)
+    {
+        _isWorking = working;
+        SendStopButton.Content = working ? "Stop" : "Send";
+
+        if (working && State == HudState.ExpandedInput)
+        {
+            SendStopButton.Focus(FocusState.Programmatic);
+        }
     }
 
     private void TransitionTo(HudState state)
     {
         State = state;
+        InputPanel.Visibility = state == HudState.ExpandedInput
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ConfirmationPanel.Visibility = state == HudState.ExpandedConfirm
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
         ApplyStylesForState(state);
         PositionWindow(_hwnd);
+    }
+
+    private void FocusActiveInputControl()
+    {
+        if (State != HudState.ExpandedInput)
+        {
+            return;
+        }
+
+        if (_isWorking)
+        {
+            SendStopButton.Focus(FocusState.Programmatic);
+        }
+        else
+        {
+            PromptTextBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void PromptTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter && !IsShiftDown())
+        {
+            e.Handled = true;
+            SubmitPrompt();
+        }
+    }
+
+    private static bool IsShiftDown()
+    {
+        var state = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+        return (state & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+    }
+
+    private void SendStopButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isWorking)
+        {
+            StopRequested?.Invoke();
+        }
+        else
+        {
+            SubmitPrompt();
+        }
+    }
+
+    private void SubmitPrompt()
+    {
+        var prompt = PromptTextBox.Text.Trim();
+        if (prompt.Length == 0)
+        {
+            return;
+        }
+
+        PromptTextBox.Text = string.Empty;
+        PromptSubmitted?.Invoke(prompt);
+        Collapse();
+    }
+
+    private void ConfirmButton_Click(object sender, RoutedEventArgs e)
+    {
+        ResolveConfirmation(true);
+    }
+
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        ResolveConfirmation(false);
+    }
+
+    private void ResolveConfirmation(bool confirmed)
+    {
+        ConfirmationDecided?.Invoke(confirmed);
+        Collapse();
     }
 
     private void ApplyStylesForState(HudState state)

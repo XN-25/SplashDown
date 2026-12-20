@@ -13,52 +13,154 @@
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             CornerRadius="28">
-            <Grid
-                VerticalAlignment="Top"
-                ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Ellipse
-                    x:Name="StatusEllipse"
-                    Grid.Column="0"
-                    Width="8"
-                    Height="8"
-                    VerticalAlignment="Center"
-                    Fill="#FF2ECC71" />
-                <TextBlock
-                    Grid.Column="1"
-                    VerticalAlignment="Center"
-                    FontFamily="Segoe UI Variable"
-                    FontSize="13"
-                    FontWeight="SemiBold"
-                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                    Text="SplashDown" />
-                <TextBlock
-                    x:Name="StatusTextBlock"
-                    Grid.Column="2"
-                    VerticalAlignment="Center"
-                    FontFamily="Segoe UI Variable"
-                    FontSize="12"
-                    FontWeight="Normal"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Ready"
-                    TextTrimming="CharacterEllipsis" />
-                <Border
-                    Grid.Column="3"
-                    Padding="7,2"
-                    VerticalAlignment="Center"
-                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                    CornerRadius="9">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid
+                    Grid.Row="0"
+                    ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse
+                        x:Name="StatusEllipse"
+                        Grid.Column="0"
+                        Width="8"
+                        Height="8"
+                        VerticalAlignment="Center"
+                        Fill="#FF2ECC71" />
                     <TextBlock
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
                         FontFamily="Segoe UI Variable"
-                        FontSize="11"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        Text="SplashDown" />
+                    <TextBlock
+                        x:Name="StatusTextBlock"
+                        Grid.Column="2"
+                        VerticalAlignment="Center"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="12"
+                        FontWeight="Normal"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="Auto" />
-                </Border>
+                        Text="Ready"
+                        TextTrimming="CharacterEllipsis" />
+                    <Border
+                        Grid.Column="3"
+                        Padding="7,2"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        CornerRadius="9">
+                        <TextBlock
+                            FontFamily="Segoe UI Variable"
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Auto" />
+                    </Border>
+                </Grid>
+                <Grid
+                    x:Name="InputPanel"
+                    Grid.Row="1"
+                    Margin="0,10,0,0"
+                    ColumnSpacing="8"
+                    Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox
+                        x:Name="PromptTextBox"
+                        Grid.Column="0"
+                        Padding="10,8"
+                        AcceptsReturn="True"
+                        Background="{ThemeResource ControlFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                        PlaceholderForeground="{ThemeResource TextFillColorTertiaryBrush}"
+                        PlaceholderText="Ask SplashDown…"
+                        PreviewKeyDown="PromptTextBox_PreviewKeyDown"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto"
+                        TextWrapping="Wrap"
+                        VerticalContentAlignment="Top" />
+                    <Button
+                        x:Name="SendStopButton"
+                        Grid.Column="1"
+                        MinWidth="62"
+                        Padding="12,6"
+                        VerticalAlignment="Bottom"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        Click="SendStopButton_Click"
+                        Content="Send"
+                        CornerRadius="10"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                </Grid>
+                <Grid
+                    x:Name="ConfirmationPanel"
+                    Grid.Row="1"
+                    Margin="0,10,0,0"
+                    Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock
+                        x:Name="ConfirmationDescriptionText"
+                        Grid.Row="0"
+                        VerticalAlignment="Top"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+                    <StackPanel
+                        Grid.Row="1"
+                        HorizontalAlignment="Right"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <Button
+                            x:Name="CancelButton"
+                            MinWidth="72"
+                            Padding="12,6"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            Click="CancelButton_Click"
+                            Content="Cancel"
+                            CornerRadius="10"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <Button
+                            x:Name="ConfirmButton"
+                            MinWidth="72"
+                            Padding="12,6"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            Click="ConfirmButton_Click"
+                            Content="Confirm"
+                            CornerRadius="10"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                    </StackPanel>
+                </Grid>
             </Grid>
         </Border>
     </Grid>
