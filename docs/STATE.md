@@ -2,8 +2,9 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: HUD Polish + Non-Activatable Tool Window Complete
+- Phase: HUD State Machine + Global Hotkey Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
+- HUD mode: two-mode (collapsed standby + expanded interactive). S-007b's "non-interactive by design" stance is SUPERSEDED.
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -23,6 +24,7 @@
 - S-006: Cloud Planner / Gemini Client
 - S-007: Runtime HUD shell
 - S-007b: HUD polish + non-activatable tool window
+- S-007c: HUD window behavior state machine + global hotkey
 
 ## Next Task
-- TBD
+- S-007d

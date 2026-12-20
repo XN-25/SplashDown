@@ -19,3 +19,9 @@
 - Allowed: src/SplashDown.App only.
 - Forbidden: engine modules, cloud logic, safety logic.
 - Done when: HUD positions above taskbar, topmost, DPI-aware, shows status text/color.
+
+## S-007c: HUD window behavior state machine + global hotkey
+- **Allowed:** `src/SplashDown.App` only.
+
+## S-007d: HUD interactive controls + events
+- **Allowed:** `src/SplashDown.App` only.

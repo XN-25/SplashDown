@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -11,9 +12,12 @@ public sealed partial class HudWindow : Window
 {
     private const int BaseWidth = 380;
     private const int BaseHeight = 46;
+    private const int ExpandedWidth = 380;
+    private const int ExpandedHeight = 220;
     private const int BaseMargin = 12;
     private const double BaseDpi = 96.0;
 
+    private const int GwlWndProc = -4;
     private const int GwlExStyle = -20;
     private const long WsExToolWindow = 0x00000080L;
     private const long WsExNoActivate = 0x08000000L;
@@ -31,16 +35,42 @@ public sealed partial class HudWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpShowWindow = 0x0040;
 
+    private const uint WmActivate = 0x0006;
+    private const uint WmKeyDown = 0x0100;
+    private const uint WmHotkey = 0x0312;
+    private const int WaInactive = 0;
+    private const int VkEscape = 0x1B;
+    private const int HotkeyId = 0x5344;
+
+    private readonly IntPtr _hwnd;
+    private readonly HotkeySettings _hotkeySettings;
+    private readonly WndProcDelegate _wndProcDelegate;
+    private IntPtr _originalWndProc;
+    private bool _hotkeyRegistered;
+
+    public HudState State { get; private set; } = HudState.Collapsed;
+    public string ConfirmationDescription { get; private set; } = string.Empty;
+
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     public HudWindow()
     {
         InitializeComponent();
         SystemBackdrop = null;
 
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        _hotkeySettings = new HotkeySettings();
+        _wndProcDelegate = HudWndProc;
+
         ConfigureWindow();
-        ConfigureHudWindow(hwnd);
-        PositionWindow(hwnd);
+        ApplyDwmAttributes(_hwnd);
+        ApplyStylesForState(State);
+        SubclassWindowProc();
+        RegisterGlobalHotkey();
+        PositionWindow(_hwnd);
         SetStatus("Ready", Color.FromArgb(255, 46, 204, 113));
+
+        Closed += OnWindowClosed;
     }
 
     public void SetStatus(string text, Color color)
@@ -51,16 +81,76 @@ public sealed partial class HudWindow : Window
 
     public void ShowWithoutActivation()
     {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         SetWindowPos(
-            hwnd,
+            _hwnd,
             IntPtr.Zero,
             0,
             0,
             0,
             0,
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpShowWindow);
-        UpdateWindow(hwnd);
+        UpdateWindow(_hwnd);
+    }
+
+    public void Collapse()
+    {
+        TransitionTo(HudState.Collapsed);
+    }
+
+    public void ExpandToInput()
+    {
+        TransitionTo(HudState.ExpandedInput);
+        FocusWindow();
+    }
+
+    public void ShowConfirmation(string description)
+    {
+        ConfirmationDescription = description ?? string.Empty;
+        TransitionTo(HudState.ExpandedConfirm);
+        FocusWindow();
+    }
+
+    private void TransitionTo(HudState state)
+    {
+        State = state;
+        ApplyStylesForState(state);
+        PositionWindow(_hwnd);
+    }
+
+    private void ApplyStylesForState(HudState state)
+    {
+        var extendedStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
+        extendedStyle |= WsExToolWindow;
+
+        if (state == HudState.Collapsed)
+        {
+            extendedStyle |= WsExNoActivate;
+        }
+        else
+        {
+            extendedStyle &= ~WsExNoActivate;
+        }
+
+        SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(extendedStyle));
+    }
+
+    private void FocusWindow()
+    {
+        Activate();
+        _ = SetForegroundWindow(_hwnd);
+        _ = SetFocus(_hwnd);
+    }
+
+    private void ToggleExpandedInput()
+    {
+        if (State == HudState.Collapsed)
+        {
+            ExpandToInput();
+        }
+        else
+        {
+            Collapse();
+        }
     }
 
     private void ConfigureWindow()
@@ -75,12 +165,8 @@ public sealed partial class HudWindow : Window
         }
     }
 
-    private static void ConfigureHudWindow(IntPtr hwnd)
+    private static void ApplyDwmAttributes(IntPtr hwnd)
     {
-        var extendedStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-        extendedStyle |= WsExToolWindow | WsExNoActivate;
-        SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(extendedStyle));
-
         var ncRenderingPolicy = DwmNcrpDisabled;
         _ = DwmSetWindowAttribute(
             hwnd,
@@ -103,6 +189,27 @@ public sealed partial class HudWindow : Window
             sizeof(int));
     }
 
+    private void SubclassWindowProc()
+    {
+        var newWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate);
+        _originalWndProc = SetWindowLongPtr(_hwnd, GwlWndProc, newWndProc);
+    }
+
+    private void RegisterGlobalHotkey()
+    {
+        _hotkeyRegistered = RegisterHotKey(
+            _hwnd,
+            HotkeyId,
+            (uint)_hotkeySettings.Modifiers,
+            _hotkeySettings.VirtualKey);
+
+        if (!_hotkeyRegistered)
+        {
+            Debug.WriteLine(
+                $"SplashDown failed to register the global hotkey (Win32 error {Marshal.GetLastWin32Error()}).");
+        }
+    }
+
     private void PositionWindow(IntPtr hwnd)
     {
         var displayArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
@@ -110,13 +217,68 @@ public sealed partial class HudWindow : Window
         var dpi = GetDpiForWindow(hwnd);
         var scale = dpi > 0 ? dpi / BaseDpi : 1.0;
 
-        var hudWidth = (int)Math.Round(BaseWidth * scale);
-        var hudHeight = (int)Math.Round(BaseHeight * scale);
+        var logicalWidth = State == HudState.Collapsed ? BaseWidth : ExpandedWidth;
+        var logicalHeight = State == HudState.Collapsed ? BaseHeight : ExpandedHeight;
+        var width = Math.Min((int)Math.Round(logicalWidth * scale), workArea.Width);
+        var height = Math.Min((int)Math.Round(logicalHeight * scale), workArea.Height);
         var margin = (int)Math.Round(BaseMargin * scale);
-        var x = workArea.X + margin;
-        var y = workArea.Y + workArea.Height - hudHeight - margin;
 
-        AppWindow.MoveAndResize(new RectInt32(x, y, hudWidth, hudHeight));
+        var x = workArea.X + margin;
+        var y = workArea.Y + workArea.Height - height - margin;
+
+        x = Math.Clamp(x, workArea.X, workArea.X + workArea.Width - width);
+        y = Math.Clamp(y, workArea.Y, workArea.Y + workArea.Height - height);
+
+        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+    }
+
+    private IntPtr HudWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WmHotkey && wParam.ToInt64() == HotkeyId)
+        {
+            ToggleExpandedInput();
+            return IntPtr.Zero;
+        }
+
+        if (msg == WmKeyDown && wParam.ToInt32() == VkEscape && State != HudState.Collapsed)
+        {
+            Collapse();
+            return IntPtr.Zero;
+        }
+
+        var result = CallWindowProc(_originalWndProc, hWnd, msg, wParam, lParam);
+
+        if (msg == WmActivate &&
+            (wParam.ToInt64() & 0xFFFF) == WaInactive &&
+            State != HudState.Collapsed)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (State != HudState.Collapsed)
+                {
+                    Collapse();
+                }
+            });
+        }
+
+        return result;
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        if (_hotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, HotkeyId);
+            _hotkeyRegistered = false;
+        }
+
+        if (_originalWndProc != IntPtr.Zero)
+        {
+            _ = SetWindowLongPtr(_hwnd, GwlWndProc, _originalWndProc);
+            _originalWndProc = IntPtr.Zero;
+        }
+
+        Closed -= OnWindowClosed;
     }
 
     private static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
@@ -145,6 +307,14 @@ public sealed partial class HudWindow : Window
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
     private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
 
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    private static extern IntPtr CallWindowProc(
+        IntPtr lpPrevWndFunc,
+        IntPtr hWnd,
+        uint msg,
+        IntPtr wParam,
+        IntPtr lParam);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(
         IntPtr hwnd,
@@ -169,4 +339,19 @@ public sealed partial class HudWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
 }
