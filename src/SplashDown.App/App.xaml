@@ -10,15 +10,12 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- Fixed, non-theme medallion so the white rocket art always has contrast. -->
-            <SolidColorBrush x:Key="HudLogoMedallion" Color="#1B2230" />
-
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="HudSurface" Color="#EB0E1218" />
                     <SolidColorBrush x:Key="HudHairline" Color="#1FFFFFFF" />
-                    <SolidColorBrush x:Key="HudTextPrimary" Color="#E8E9EC" />
-                    <SolidColorBrush x:Key="HudTextSecondary" Color="#8A93A0" />
+                    <SolidColorBrush x:Key="HudTextPrimary" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HudTextSecondary" Color="#B0B8C4" />
                     <SolidColorBrush x:Key="HudAccentBlue" Color="#3B82F6" />
                     <SolidColorBrush x:Key="HudAmber" Color="#F59E0B" />
                     <SolidColorBrush x:Key="HudRed" Color="#F87171" />

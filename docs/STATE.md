@@ -2,11 +2,11 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: HUD Visual Refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes) Complete
+- Phase: HUD Visual Refinement Pass (S-007g + S-007h) Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 66/66 passed across 6 test projects)
-- HUD mode: three-state (collapsed pill + expanded input + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
-- Brand mark: monochrome upright solid ROCKET silhouette with porthole drawn in XAML inside a circular chip; the full detailed B&W logo is DEFERRED to packaging (S-008+) and will be derived from this locked mark. Do NOT generate raster assets now.
-- HUD surface: translucent glass with hairline border, subtle top inner highlight, and a slow animated purple glow bloom (no status dot; status conveyed by text color only).
+- HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
+- Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
+- HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
 
 ## Locked Decisions
 - Stack: WinUI 3 + .NET 8
@@ -29,7 +29,9 @@
 - S-007c: HUD window behavior state machine + global hotkey
 - S-007d: HUD interactive controls + events
 - S-007e: HUD correctness + reference layout + light/dark + interactivity
-- S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes)
+- S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes) [superseded by S-007g/S-007h]
+- S-007g: HUD rebuilt to single-pill reference look (blue tint, traveling border line, inline input, settings gear, REAL rocket.png logo, light+dark)
+- S-007h: HUD visual refinement pass 2 (rocket disc-crop, gear pin-right, remove stray close, icon buttons, larger pill, in-pill running state, white dark-mode text, collapsed-static border line)
 
 ## Next Task
-- S-007g
+- TBD

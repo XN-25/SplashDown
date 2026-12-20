@@ -23,8 +23,7 @@ namespace SplashDown.App;
 public sealed partial class HudWindow : Window, INotifyPropertyChanged
 {
     private const int MaxPillWidth = 600;
-    private const int IdleMinWidth = 180;
-    private const double PillHeight = 46;
+    private const double PillHeight = 56;
     private const double BaseDpi = 96.0;
 
     // Tweakable placement of the visible pill inside the work area, in DIPs.
@@ -36,6 +35,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double MorphDurationMs = 200;
     private const double BorderTraceSeconds = 5;
     private const double BorderTraceThickness = 1.5;
+    private const double RunningProgressBarDefaultWidth = 160;
 
     private const int GwlWndProc = -4;
     private const int GwlStyle = -16;
@@ -104,6 +104,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private Color _statusColor = HudStatusColors.Ready;
     private Color _effectiveStatusColor = HudStatusColors.Ready;
     private double _progressPercent;
+    private bool _isRunning;
+    private string? _runningStep;
+    private double? _runningProgress;
+    private Storyboard? _runningProgressStoryboard;
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
@@ -145,6 +149,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public HudWindow()
     {
         InitializeComponent();
+        GearIcon.Glyph = "\uE713";
+        CloseIcon.Glyph = "\uE711";
+        SendStopIcon.Glyph = "\uE724";
         SystemBackdrop = null;
         ExtendsContentIntoTitleBar = true;
 
@@ -209,6 +216,87 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ProgressPercent = percent;
     }
 
+    public void SetRunning(string step, double? progress = null)
+    {
+        _isRunning = true;
+        _runningStep = step ?? string.Empty;
+        _runningProgress = progress;
+        if (RunningStepText != null)
+        {
+            RunningStepText.Text = _runningStep;
+        }
+        UpdateRunningVisual();
+        // While running, the send/stop control becomes "stop".
+        _isWorking = true;
+        UpdateActionLabels();
+    }
+
+    public void SetProgress(double? progress)
+    {
+        _runningProgress = progress;
+        UpdateRunningVisual();
+    }
+
+    private void UpdateRunningVisual()
+    {
+        RunningPanel.Visibility = _isRunning ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!_isRunning)
+        {
+            StopRunningProgressAnimation();
+            return;
+        }
+
+        if (_runningProgress.HasValue && _runningProgress.Value >= 0 && _runningProgress.Value <= 1)
+        {
+            var width = RunningProgressBarDefaultWidth * _runningProgress.Value;
+            RunningProgressBar.Width = Math.Max(0, width);
+        }
+        else
+        {
+            StartRunningProgressAnimation();
+        }
+    }
+
+    private void StartRunningProgressAnimation()
+    {
+        StopRunningProgressAnimation();
+        var animation = new DoubleAnimation
+        {
+            From = 0,
+            To = RunningProgressBarDefaultWidth,
+            Duration = new Duration(TimeSpan.FromSeconds(1.0)),
+            RepeatBehavior = RepeatBehavior.Forever,
+            EnableDependentAnimation = true,
+        };
+        Storyboard.SetTarget(animation, RunningProgressBar);
+        Storyboard.SetTargetProperty(animation, "Width");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        _runningProgressStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void StopRunningProgressAnimation()
+    {
+        if (_runningProgressStoryboard is not null)
+        {
+            _runningProgressStoryboard.Stop();
+            _runningProgressStoryboard = null;
+        }
+    }
+
+    private void ClearRunning()
+    {
+        _isRunning = false;
+        _runningStep = null;
+        _runningProgress = null;
+        StopRunningProgressAnimation();
+        RunningPanel.Visibility = Visibility.Collapsed;
+        RunningStepText.Text = string.Empty;
+        RunningProgressBar.Width = RunningProgressBarDefaultWidth;
+    }
+
     public void SetWorking(bool working)
     {
         _isWorking = working;
@@ -218,7 +306,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         if (State == HudState.ExpandedInput && working)
         {
-            PrimaryButton.Focus(FocusState.Programmatic);
+            SendStopButton.Focus(FocusState.Programmatic);
         }
     }
 
@@ -312,24 +400,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void UpdateActionLabels()
     {
-        if (State == HudState.ExpandedConfirm)
-        {
-            PrimaryButton.Content = "Confirm";
-            PrimaryButton.MinWidth = 64;
-            PrimaryButton.Padding = new Thickness(12, 0, 12, 0);
-        }
-        else
-        {
-            PrimaryButton.Content = _isWorking ? "Stop" : "Send";
-            PrimaryButton.MinWidth = 34;
-            PrimaryButton.Padding = new Thickness(10, 0, 10, 0);
-        }
+        SendStopButton.Visibility = State == HudState.ExpandedInput
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ConfirmButton.Visibility = State == HudState.ExpandedConfirm
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CancelButton.Visibility = State == HudState.ExpandedConfirm
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
-        SecondaryButton.Content = "Cancel";
-        PrimaryButton.Width = double.NaN;
-        PrimaryButton.Height = 30;
-        PrimaryButton.CornerRadius = new CornerRadius(15);
-        PrimaryButton.FontSize = 12;
+        ConfirmButton.Content = "Confirm";
+        CancelButton.Content = "Cancel";
+
+        // The send/stop button is icon-only; the glyph follows SetWorking.
+        SendStopIcon.Glyph = _isWorking ? "\uE71A" : "\uE724";
     }
 
     private void TransitionTo(HudState state)
@@ -338,6 +423,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (state != HudState.Collapsed)
         {
             _hotkeyToolTip.IsOpen = false;
+            BorderTracePath.Opacity = 1;
+        }
+        else
+        {
+            StopBorderTrace();
+            BorderTracePath.Opacity = 0;
+            ClearRunning();
         }
 
         ApplyStateVisuals(state);
@@ -350,14 +442,20 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         var collapsed = state == HudState.Collapsed;
         StatusTextBlock.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
-        InputPanel.Visibility = state == HudState.ExpandedInput
+        InputPanel.Visibility = (state == HudState.ExpandedInput && !_isRunning)
             ? Visibility.Visible
             : Visibility.Collapsed;
+        RunningPanel.Visibility = _isRunning ? Visibility.Visible : Visibility.Collapsed;
         ConfirmationDescriptionText.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        PrimaryButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
-        SecondaryButton.Visibility = state == HudState.ExpandedConfirm
+        SendStopButton.Visibility = state == HudState.ExpandedInput
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ConfirmButton.Visibility = state == HudState.ExpandedConfirm
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CancelButton.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
         CloseButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -368,7 +466,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         if (State == HudState.ExpandedConfirm)
         {
-            PrimaryButton.Focus(FocusState.Programmatic);
+            ConfirmButton.Focus(FocusState.Programmatic);
             return;
         }
 
@@ -377,9 +475,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        if (_isWorking)
+        if (_isWorking || _isRunning)
         {
-            PrimaryButton.Focus(FocusState.Programmatic);
+            SendStopButton.Focus(FocusState.Programmatic);
         }
         else
         {
@@ -452,14 +550,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         return (state & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
     }
 
-    private void PrimaryButton_Click(object sender, RoutedEventArgs e)
+    private void SendStopButton_Click(object sender, RoutedEventArgs e)
     {
-        if (State == HudState.ExpandedConfirm)
-        {
-            ResolveConfirmation(true);
-            return;
-        }
-
         if (State != HudState.ExpandedInput)
         {
             return;
@@ -475,17 +567,19 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void SecondaryButton_Click(object sender, RoutedEventArgs e)
+    private void ConfirmButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (State == HudState.ExpandedConfirm)
+        {
+            ResolveConfirmation(true);
+        }
+    }
+
+    private void CancelButton_Click(object sender, RoutedEventArgs e)
     {
         if (State == HudState.ExpandedConfirm)
         {
             ResolveConfirmation(false);
-            return;
-        }
-
-        if (State == HudState.ExpandedInput)
-        {
-            SettingsRequested?.Invoke();
         }
     }
 
@@ -884,7 +978,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         dashArray.Add((perimeter - arcLength) / BorderTraceThickness);
         BorderTracePath.StrokeDashArray = dashArray;
 
-        if (_morphStoryboard is null && RootGrid.IsLoaded &&
+        if (State != HudState.Collapsed && _morphStoryboard is null && RootGrid.IsLoaded &&
             (_borderTraceStoryboard is null ||
              Math.Abs(perimeter - _borderTracePerimeter) > 0.5))
         {
@@ -990,7 +1084,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         PillBorder.Width = double.NaN;
         PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
-        var targetWidth = Math.Max(IdleMinWidth, PillBorder.DesiredSize.Width);
+        var targetWidth = PillBorder.DesiredSize.Width > 0 ? PillBorder.DesiredSize.Width : 0;
         var currentWidth = PillBorder.ActualWidth;
 
         if (!_isShown || !RootGrid.IsLoaded || currentWidth <= 0 ||
@@ -1080,7 +1174,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
         var desired = PillBorder.DesiredSize;
-        var logicalWidth = desired.Width > 0 ? desired.Width : IdleMinWidth;
+        var logicalWidth = desired.Width > 0 ? desired.Width : 0;
         var logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
         var totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
         var totalLogicalHeight = logicalHeight + (HudShadowPadding * 2);

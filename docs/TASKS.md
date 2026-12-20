@@ -31,3 +31,4 @@ S-007e: HUD correctness + reference layout + light/dark + interactivity (superse
 S-007f: HUD visual refinement (logo, remove status dot, glass translucency, purple glow animation, light+dark themes). Allowed: src/SplashDown.App only.
 
 S-007g: HUD rebuilt to single-pill reference look (blue tint, traveling border line, inline input, settings gear, REAL rocket.png logo, light+dark). Supersedes S-007f glow/glass and the separate expanded card and the vector-rocket seed. Allowed: src/SplashDown.App only.
+S-007h: HUD visual refinement pass 2 (rocket disc-crop, gear pin-right, remove stray close, icon buttons, larger pill, in-pill running state, white dark-mode text, collapsed-static border line). Allowed: src/SplashDown.App only.

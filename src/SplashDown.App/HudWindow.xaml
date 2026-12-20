@@ -11,12 +11,12 @@
         PreviewKeyDown="RootGrid_PreviewKeyDown">
         <Grid.Resources>
             <Style x:Key="HudIconButtonStyle" TargetType="Button">
-                <Setter Property="Width" Value="30" />
-                <Setter Property="Height" Value="30" />
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
                 <Setter Property="Padding" Value="0" />
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="CornerRadius" Value="15" />
+                <Setter Property="CornerRadius" Value="16" />
                 <Setter Property="Foreground" Value="{ThemeResource HudTextSecondary}" />
                 <Setter Property="HorizontalAlignment" Value="Center" />
                 <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -122,8 +122,8 @@
 
             <Style x:Key="HudAccentButtonStyle" TargetType="Button">
                 <Setter Property="Height" Value="30" />
-                <Setter Property="MinWidth" Value="34" />
-                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="MinWidth" Value="64" />
+                <Setter Property="Padding" Value="12,0" />
                 <Setter Property="Background" Value="{ThemeResource HudAccentBlue}" />
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="CornerRadius" Value="15" />
@@ -176,13 +176,66 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+
+            <Style x:Key="HudSendStopIconStyle" TargetType="Button">
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Background" Value="{ThemeResource HudAccentBlue}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="FocusVisualMargin" Value="-2" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid
+                                x:Name="Root"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBlueHover}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBluePressed}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter
+                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </Grid.Resources>
 
         <!-- Theme-resource probes used to color the status text. -->
         <Border
             x:Name="ReadyBrushProbe"
             Visibility="Collapsed"
-            Background="{ThemeResource HudTextSecondary}" />
+            Background="{ThemeResource HudTextPrimary}" />
         <Border
             x:Name="WorkingBrushProbe"
             Visibility="Collapsed"
@@ -206,18 +259,16 @@
                 IsHitTestVisible="False" />
             <Border
                 x:Name="PillBorder"
-                Height="46"
-                MinWidth="180"
-                MaxWidth="600"
-                Padding="10,0"
+                Height="56"
+                Padding="14,10"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Background="{ThemeResource HudSurface}"
                 BorderBrush="{ThemeResource HudHairline}"
                 BorderThickness="1"
-                CornerRadius="23"
+                CornerRadius="28"
                 PointerPressed="PillBorder_PointerPressed">
-                <Grid ColumnSpacing="10">
+                <Grid ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
@@ -225,25 +276,23 @@
                     </Grid.ColumnDefinitions>
 
                     <Border
+                        x:Name="RocketDisc"
                         Grid.Column="0"
-                        Width="28"
-                        Height="28"
-                        Padding="4"
+                        Width="36"
+                        Height="36"
                         VerticalAlignment="Center"
-                        Background="{ThemeResource HudLogoMedallion}"
-                        BorderBrush="{ThemeResource HudHairline}"
-                        BorderThickness="1"
-                        CornerRadius="14">
+                        Background="#000000"
+                        CornerRadius="18">
                         <Image
                             x:Name="RocketImage"
-                            Width="18"
-                            Height="18"
+                            Width="26"
+                            Height="26"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"
+                            Stretch="Uniform"
                             AutomationProperties.Name="SplashDown"
                             ImageFailed="RocketImage_ImageFailed"
-                            Source="ms-appx:///Assets/rocket.png"
-                            Stretch="Uniform" />
+                            Source="ms-appx:///Assets/rocket.png" />
                     </Border>
 
                     <Grid
@@ -253,9 +302,9 @@
                             x:Name="StatusTextBlock"
                             VerticalAlignment="Center"
                             FontFamily="Segoe UI Variable"
-                            FontSize="13"
+                            FontSize="14"
                             FontWeight="SemiBold"
-                            Foreground="{ThemeResource HudTextSecondary}"
+                            Foreground="{ThemeResource HudTextPrimary}"
                             MaxLines="1"
                             Text="Ready"
                             TextTrimming="CharacterEllipsis"
@@ -274,7 +323,7 @@
                                 BorderThickness="0"
                                 CornerRadius="8"
                                 FontFamily="Segoe UI Variable"
-                                FontSize="12"
+                                FontSize="14"
                                 Foreground="{ThemeResource HudTextPrimary}"
                                 PlaceholderForeground="{ThemeResource HudTextSecondary}"
                                 PlaceholderText="Ask SplashDown…"
@@ -294,6 +343,30 @@
                                 </TextBox.Resources>
                             </TextBox>
                         </Grid>
+                        <StackPanel
+                            x:Name="RunningPanel"
+                            Orientation="Vertical"
+                            VerticalAlignment="Center"
+                            Visibility="Collapsed">
+                            <TextBlock
+                                x:Name="RunningStepText"
+                                VerticalAlignment="Center"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="14"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource HudTextPrimary}"
+                                MaxLines="1"
+                                Text="Working"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap" />
+                            <Rectangle
+                                x:Name="RunningProgressBar"
+                                Height="3"
+                                Width="160"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top"
+                                Fill="{ThemeResource HudAccentBlue}" />
+                        </StackPanel>
                         <TextBlock
                             x:Name="ConfirmationDescriptionText"
                             MaxWidth="240"
@@ -317,20 +390,38 @@
                             x:Name="SettingsButton"
                             AutomationProperties.Name="Settings"
                             Click="SettingsButton_Click"
+                            Width="28"
+                            Height="28"
                             Style="{StaticResource HudIconButtonStyle}">
-                            <SymbolIcon Symbol="Setting" />
+                            <FontIcon
+                                x:Name="GearIcon"
+                                FontFamily="Segoe MDL2 Assets"
+                                Width="16"
+                                Height="16" />
                         </Button>
                         <Button
-                            x:Name="PrimaryButton"
+                            x:Name="SendStopButton"
                             AutomationProperties.Name="Send or stop"
-                            Click="PrimaryButton_Click"
-                            Content="Send"
+                            Click="SendStopButton_Click"
+                            Style="{StaticResource HudSendStopIconStyle}"
+                            Visibility="Collapsed">
+                            <FontIcon
+                                x:Name="SendStopIcon"
+                                FontFamily="Segoe MDL2 Assets"
+                                Width="16"
+                                Height="16" />
+                        </Button>
+                        <Button
+                            x:Name="ConfirmButton"
+                            AutomationProperties.Name="Confirm"
+                            Click="ConfirmButton_Click"
+                            Content="Confirm"
                             Style="{StaticResource HudAccentButtonStyle}"
                             Visibility="Collapsed" />
                         <Button
-                            x:Name="SecondaryButton"
+                            x:Name="CancelButton"
                             AutomationProperties.Name="Cancel"
-                            Click="SecondaryButton_Click"
+                            Click="CancelButton_Click"
                             Content="Cancel"
                             Style="{StaticResource HudGhostButtonStyle}"
                             Visibility="Collapsed" />
@@ -340,7 +431,11 @@
                             Click="CloseButton_Click"
                             Style="{StaticResource HudIconButtonStyle}"
                             Visibility="Collapsed">
-                            <SymbolIcon Symbol="Cancel" />
+                            <FontIcon
+                                x:Name="CloseIcon"
+                                FontFamily="Segoe MDL2 Assets"
+                                Width="16"
+                                Height="16" />
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -356,8 +451,8 @@
                 StrokeDashCap="Round"
                 StrokeLineJoin="Round"
                 StrokeThickness="1.5"
-                Stretch="None" />
-
+                Stretch="None"
+                Opacity="0" />
             <Border
                 Height="1"
                 Margin="18,1,18,0"
