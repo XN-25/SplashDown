@@ -309,6 +309,18 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
+                if (planned.FailurePhase is { } failurePhase)
+                {
+                    // Empty plan: the model replied but produced no action.
+                    // Non-retryable by design.
+                    terminalHandled = true;
+                    _runLog?.Log("result", $"status=empty-intents phase={failurePhase}");
+                    var emptyCopy = StatusNarrator.For(failurePhase);
+                    RaiseStatus(emptyCopy);
+                    _hudAdapter.SetIdle(emptyCopy);
+                    return;
+                }
+
                 if (planned.Intents.Count == 0)
                 {
                     // Natural-language answer: surface it, never treat it as a
@@ -720,7 +732,15 @@ public sealed class Orchestrator : IOrchestrator
                     return outcome;
                 }
 
-                if (outcome.Intents.Count > 0 && !IsPlannerFallbackNoop(outcome.Intents))
+                if (outcome.Intents.Count == 0)
+                {
+                    // Valid reply with zero actions and no answer: stop now
+                    // instead of retrying an empty plan.
+                    _runLog?.Log("plan", $"attempt={attempt} reason=empty-intents");
+                    return outcome with { FailurePhase = StatusPhase.EmptyPlan };
+                }
+
+                if (!IsPlannerFallbackNoop(outcome.Intents))
                 {
                     _runLog?.Log(
                         "plan",
@@ -830,7 +850,10 @@ public sealed class Orchestrator : IOrchestrator
             null);
     }
 
-    private sealed record PlanOutcome(IReadOnlyList<ActionIntent> Intents, string? RawText)
+    private sealed record PlanOutcome(
+        IReadOnlyList<ActionIntent> Intents,
+        string? RawText,
+        StatusPhase? FailurePhase = null)
     {
         /// <summary>Natural-language answer text, or null for plans and JSON.</summary>
         public string? AnswerText =>

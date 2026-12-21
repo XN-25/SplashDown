@@ -21,7 +21,8 @@ public enum StatusPhase
     Confirmation,
     Stopped,
     Settings,
-    CannotSeeWindow
+    CannotSeeWindow,
+    EmptyPlan
 }
 
 /// <summary>
@@ -48,6 +49,7 @@ public static class StatusNarrator
             StatusPhase.Stopped => "Stopped.",
             StatusPhase.Settings => "Settings will be available soon.",
             StatusPhase.CannotSeeWindow => "I can't see a window to work with.",
+            StatusPhase.EmptyPlan => "I couldn't work out how to do that on this screen.",
             _ => "Ready"
         };
     }

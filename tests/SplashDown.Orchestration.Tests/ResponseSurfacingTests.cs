@@ -154,8 +154,8 @@ public class ResponseSurfacingTests
             rawText: raw,
             intents: Array.Empty<ActionIntent>());
         var harness = new Harness(planner);
-        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
-        var failed = NextTerminalAsync(harness.Hud, transient);
+        var emptyPlan = StatusNarrator.For(StatusPhase.EmptyPlan);
+        var failed = NextTerminalAsync(harness.Hud, emptyPlan);
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
@@ -164,7 +164,31 @@ public class ResponseSurfacingTests
 
         Assert.Empty(harness.Hud.Results);
         Assert.Null(harness.Hud.LastAnswer);
-        Assert.Equal(2, planner.Calls);
+        Assert.Equal(1, planner.Calls);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == emptyPlan);
+        Assert.DoesNotContain(
+            harness.Hud.IdleStatuses,
+            status => status == StatusNarrator.For(StatusPhase.TransientFailure));
+    }
+
+    [Fact]
+    public async Task EmptyPlan_IsNonRetryable_WithDistinctFriendlyTerminal()
+    {
+        var planner = new FakeDetailedPlanner(
+            rawText: null,
+            intents: Array.Empty<ActionIntent>());
+        var harness = new Harness(planner);
+        var emptyPlan = StatusNarrator.For(StatusPhase.EmptyPlan);
+        var failed = NextTerminalAsync(harness.Hud, emptyPlan);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, planner.Calls);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == emptyPlan);
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("reason=empty-intents", StringComparison.Ordinal));
     }
 
     [Fact]

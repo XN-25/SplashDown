@@ -159,7 +159,7 @@ public class ProviderRouterTests
     }
 
     [Fact]
-    public async Task PlanDetailedAsync_JsonWithNoIntents_FallsBackToNextProvider()
+    public async Task PlanDetailedAsync_JsonWithNoIntents_ReturnsEmptyPlanWithoutFallback()
     {
         var first = FakeProviderAdapter.Capture(
             "gemini",
@@ -174,9 +174,10 @@ public class ProviderRouterTests
             TestSupport.Request(),
             CancellationToken.None);
 
-        Assert.Single(response.Intents);
+        Assert.Empty(response.Intents);
+        Assert.False(response.IsAnswer);
         Assert.Equal(1, first.CallCount);
-        Assert.Equal(1, second.CallCount);
+        Assert.Equal(0, second.CallCount);
     }
 
     [Fact]

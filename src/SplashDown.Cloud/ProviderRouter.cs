@@ -118,7 +118,13 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                     return response;
                 }
 
-                _runLog?.Log("router", $"provider={adapter.ProviderId} returned no intents");
+                // A valid 200 reply with zero intents is an empty plan, not a
+                // transport failure: return it immediately so the orchestrator
+                // can stop without burning another provider call.
+                _runLog?.Log(
+                    "router",
+                    $"provider={adapter.ProviderId} empty-intents (no fallback)");
+                return response;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

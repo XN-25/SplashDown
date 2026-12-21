@@ -563,6 +563,18 @@
                         Spacing="2"
                         Visibility="Collapsed">
                         <TextBlock
+                            x:Name="ExpandedOutcomeTextBlock"
+                            AutomationProperties.Name="Outcome"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource HudTextPrimary}"
+                            MaxLines="3"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap"
+                            Text=""
+                            Visibility="Collapsed" />
+                        <TextBlock
                             x:Name="ResultTextBlock"
                             FontFamily="Segoe UI Variable"
                             FontSize="12"

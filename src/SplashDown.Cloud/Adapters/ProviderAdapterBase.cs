@@ -11,11 +11,14 @@ namespace SplashDown.Cloud.Adapters;
 public abstract class ProviderAdapterBase : IProviderAdapter
 {
     protected const string SystemInstructions =
-        "You are SplashDown's cloud planner. " +
-        "Choose one or more actions from the UI element map. " +
-        "The target must be an element Id from the UI element map. " +
-        "Never return raw screen coordinates. Never return shell commands or shell text. " +
-        "Use only structured action intents.";
+        "You are SplashDown, a computer-use agent that operates the user's desktop through structured action intents. " +
+        "You receive the user's command, a UI element map (id, name, control type, bounding box) and a screenshot of the target window. " +
+        "For an actionable command you MUST return at least one concrete intent in the \"intents\" array that makes progress toward the goal; never return an empty intents array for an actionable command. " +
+        "If the command cannot be acted on from this screen, return a short natural-language answer instead of an empty plan. " +
+        "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. Never return raw screen coordinates. " +
+        "Never return shell commands or shell text; use only structured action intents. " +
+        "Example: command \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
+        "{\"intents\":[{\"actionType\":\"click_element\",\"target\":\"btn-save\",\"parameters\":[]}]}.";
 
     protected ProviderAdapterBase(
         string providerId,
@@ -150,6 +153,26 @@ public abstract class ProviderAdapterBase : IProviderAdapter
 
         var elementMapJson = SafeJson.Serialize(elementMap);
         return $"User command: {request.UserCommand}\nUI element map: {elementMapJson}";
+    }
+
+    /// <summary>
+    /// Logs the outgoing planner request shape for diagnostics. Screenshot
+    /// bytes and API keys are never included.
+    /// </summary>
+    protected void LogOutgoingRequest(PlannerRequest request, string schemaShape)
+    {
+        var command = request.UserCommand ?? string.Empty;
+        if (command.Length > 200)
+        {
+            command = command[..200] + "…";
+        }
+
+        RunLog?.Log(
+            $"request:{ProviderId}",
+            $"provider={ProviderId} model={Endpoint.Model} " +
+            $"command=\"{command}\" grounding={request.Grounding.Count} " +
+            $"screenshots={request.Screenshots.Count} screenshot=attached-bytes-omitted " +
+            $"schema={schemaShape} system=\"{SystemInstructions}\"");
     }
 
     protected PlannerResponse ParsePlannerResponse(

@@ -255,4 +255,68 @@ public class PlannerParsingTests
         var intent = Assert.Single(response.Intents);
         Assert.Equal("hello", intent.Parameters["text"]);
     }
+
+    [Fact]
+    public async Task OutgoingRequest_IsLogged_WithoutApiKey_AndSystemInstructionRequiresActionableIntent()
+    {
+        const string key = "sk-never-logged-request-key";
+        var runLog = new RecordingRunLog();
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+        var adapter = new GeminiProviderAdapter(
+            transport,
+            TestSupport.GeminiEndpoint,
+            new FakeSecretStore(key),
+            runLog);
+
+        await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        var line = Assert.Single(
+            runLog.Lines,
+            entry => entry.Contains("[request:gemini]", StringComparison.Ordinal));
+        Assert.Contains("Click the submit button", line, StringComparison.Ordinal);
+        Assert.Contains("grounding=1", line, StringComparison.Ordinal);
+        Assert.Contains("schema=intents[actionType,target,parameters]", line, StringComparison.Ordinal);
+        Assert.Contains("MUST return at least one concrete intent", line, StringComparison.Ordinal);
+        Assert.Contains("screenshot=attached-bytes-omitted", line, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, line, StringComparison.Ordinal);
+
+        Assert.Contains(
+            "MUST return at least one concrete intent",
+            transport.LastRequestBody!,
+            StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingRunLog : IRunLogSink
+    {
+        public List<string> Lines { get; } = [];
+
+        public string? LastRawResponse => null;
+
+        public string? LastError => null;
+
+        public void RegisterSecret(string? secret)
+        {
+        }
+
+        public void Log(string phase, string message)
+        {
+            Lines.Add($"[{phase}] {message}");
+        }
+
+        public void LogException(string phase, Exception exception, string? context = null)
+        {
+            Lines.Add($"[{phase}] exception: {exception.GetType().Name}: {exception.Message} ({context})");
+        }
+
+        public void LogRawResponse(string provider, string model, string? rawText)
+        {
+            Lines.Add($"[response] provider={provider} model={model} raw={rawText}");
+        }
+
+        public string ReadTail(int maxLines = 50)
+        {
+            var start = Math.Max(0, Lines.Count - maxLines);
+            return string.Join(Environment.NewLine, Lines.Skip(start));
+        }
+    }
 }

@@ -6,6 +6,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Hosting;
@@ -114,6 +115,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private bool _isShown;
     private bool _rocketFallbackApplied;
     private string _statusText = "Ready";
+    private string? _expandedOutcome;
     private string _titleText = "SplashDown";
     private Color _statusColor = HudStatusColors.Ready;
     private Color _effectiveStatusColor = HudStatusColors.Ready;
@@ -320,6 +322,23 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var hasError = _statusColor.Equals(HudStatusColors.Error) &&
                        !string.IsNullOrWhiteSpace(lastError);
 
+        // Terminal outcomes must stay readable while the pill is expanded,
+        // not only in the collapsed status row.
+        var outcome = HudOutcome.ForExpanded(
+            _expandedOutcome,
+            _isRunning,
+            State != HudState.Collapsed);
+        if (ExpandedOutcomeTextBlock is not null)
+        {
+            ExpandedOutcomeTextBlock.Text = outcome ?? string.Empty;
+            AutomationProperties.SetName(
+                ExpandedOutcomeTextBlock,
+                HudOutcome.AutomationName(outcome));
+            ExpandedOutcomeTextBlock.Visibility = outcome is null
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+        }
+
         DetailsButton.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
         if (!hasError)
         {
@@ -334,7 +353,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ErrorDetailsText.Visibility = Visibility.Visible;
         }
 
-        ResultPanel.Visibility = (!_isRunning && (hasAnswer || hasError))
+        ResultPanel.Visibility = (!_isRunning && (hasAnswer || hasError || outcome is not null))
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -364,6 +383,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public void SetIdle(string text, Color color)
     {
         ClearRunning();
+        _expandedOutcome = text;
         SetStatus(text, color);
         if (_isShown)
         {
@@ -380,6 +400,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         var wasRunning = _isRunning;
         _isRunning = true;
+        _expandedOutcome = null;
         _runningStep = step ?? string.Empty;
         _runningProgress = progress;
         RunningStepText.Text = _runningStep;
@@ -506,6 +527,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         RunningProgressHighlight.Visibility = Visibility.Collapsed;
         RunningProgressScale.ScaleX = 0;
         ExitRunningLayout();
+
+        // Re-apply visuals for the current state: after a run the pill is
+        // usually collapsed, and the terminal status row must become visible
+        // again instead of leaving an empty pill.
+        ApplyStateVisuals(State);
     }
 
     public void SetWorking(bool working)

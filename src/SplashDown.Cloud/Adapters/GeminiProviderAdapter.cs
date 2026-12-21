@@ -49,6 +49,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
             var video = SelectVideo(request);
             var body = SafeJson.Serialize(BuildRequestBody(SafeJson.Sanitize(request), video));
+            LogOutgoingRequest(request, "intents[actionType,target,parameters]");
 
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (apiKey is not null)
