@@ -1,95 +1,341 @@
+using System.Drawing;
 using SplashDown.Core.Models;
 
 namespace SplashDown.Automation.Tests;
 
 public class ActionExecutorTests
 {
-    [Fact]
-    public async Task ExecuteAsync_LaunchApp_CallsLauncherAndReturnsSuccess()
+    [Theory]
+    [InlineData("run_shell")]
+    [InlineData("shell")]
+    [InlineData("powershell")]
+    [InlineData("cmd")]
+    [InlineData("execute_command")]
+    [InlineData("totally_unknown_action")]
+    public async Task ExecuteAsync_BlockedOrUnknownIntent_ReturnsFailedReceipt_WithoutInvokingAnything(string actionType)
     {
-        var launcher = new FakeProcessLauncher(shouldSucceed: true);
-        var executor = new ActionExecutor(launcher);
+        var invokers = AllFakes();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(ApiOrComAvailable: true, Win32MessageAvailable: true),
+            invokers);
+        var executor = new ActionExecutor(resolver);
         var intent = new ActionIntent
         {
-            ActionType = "launch_app",
-            Target = "notepad.exe"
+            ActionType = actionType,
+            Target = "calc.exe"
         };
 
         var receipt = await executor.ExecuteAsync(intent);
 
-        Assert.Equal("notepad.exe", launcher.LastLaunchedApp);
-        Assert.Equal(1, launcher.CallCount);
-        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Blocked", receipt.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Mechanism=None", receipt.Message);
+        Assert.All(invokers, invoker => Assert.Equal(0, invoker.CallCount));
     }
 
     [Fact]
-    public async Task ExecuteAsync_LaunchApp_WhenLauncherReturnsFalse_ReturnsFailed()
+    public async Task ExecuteAsync_UnsafeLaunchArgument_IsBlockedWithoutInvoking()
+    {
+        var invokers = AllFakes();
+        var launcher = new FakeProcessLauncher();
+        invokers.Add(new FakeMechanismInvoker(Mechanism.VettedLaunch));
+        var resolver = new MechanismResolver(new FakeUiaProbe(false), new ExecutionCapabilities(), invokers);
+        var executor = new ActionExecutor(
+            resolver,
+            elementLookup: null);
+        var intent = TestData.Intent(
+            "launch_app",
+            "notepad.exe",
+            new Dictionary<string, string> { ["args"] = "file.txt; calc.exe" });
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Blocked", receipt.Message);
+        Assert.Equal(0, launcher.CallCount);
+        Assert.All(invokers, invoker => Assert.Equal(0, invoker.CallCount));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ElementClick_WithUiaAvailable_RecordsUiaMechanismAndSucceeds()
+    {
+        var target = TestData.Button();
+        var uiaInvoker = new FakeMechanismInvoker(Mechanism.Uia);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                uiaInvoker,
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                new FakeMechanismInvoker(Mechanism.SynthesizedInput),
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+        var intent = TestData.Intent("click_element", "btn-submit");
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=Uia", receipt.Message);
+        Assert.Contains("ok:Uia", receipt.Message);
+        Assert.Equal(1, uiaInvoker.CallCount);
+        Assert.Same(target, uiaInvoker.Targets[0]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ApiOrComAvailable_RecordsApiOrComMechanism()
+    {
+        var target = TestData.Button();
+        var apiInvoker = new FakeMechanismInvoker(Mechanism.ApiOrCom);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(ApiOrComAvailable: true),
+            new IMechanismInvoker[]
+            {
+                apiInvoker,
+                new FakeMechanismInvoker(Mechanism.Uia)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=ApiOrCom", receipt.Message);
+        Assert.Equal(1, apiInvoker.CallCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ElementWithoutUia_FallsBackToSynthesizedInput()
+    {
+        var target = TestData.Button();
+        var input = new FakeInputSimulator();
+        var synthInvoker = new SynthesizedInputInvoker(input);
+        var uiaInvoker = new FakeMechanismInvoker(Mechanism.Uia);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                uiaInvoker,
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                synthInvoker,
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=SynthesizedInput", receipt.Message);
+        Assert.Equal(0, uiaInvoker.CallCount);
+        // Element bounds: X=10,Y=20,W=100,H=30 -> center logical (60,35), DPI 1.
+        Assert.Equal(new Point(60, 35), Assert.Single(input.Clicks));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CanvasClickWithNoElement_RecordsVisionCoordsAndMapsCenter()
+    {
+        var input = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 400, 200);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                new FakeMechanismInvoker(Mechanism.Uia),
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas),
+                new VisionCoordsInvoker(input, canvas, dpiScale: 2.0)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new NullElementLookup());
+        var intent = TestData.Intent(
+            "click_coords",
+            string.Empty,
+            new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.5" });
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VisionCoords", receipt.Message);
+        Assert.Equal(new Point(400, 200), Assert.Single(input.Clicks));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LaunchApp_InvokesVettedLaunchWithArgsAndRecordsMechanism()
+    {
+        var launcher = new FakeProcessLauncher(shouldSucceed: true);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new VettedLaunchInvoker(launcher),
+                new FakeMechanismInvoker(Mechanism.Uia),
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                new FakeMechanismInvoker(Mechanism.SynthesizedInput),
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver);
+        var intent = TestData.Intent(
+            "launch_app",
+            "notepad.exe",
+            new Dictionary<string, string> { ["args"] = "--new-window file.txt" });
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VettedLaunch", receipt.Message);
+        Assert.Equal("notepad.exe", launcher.LastLaunchedApp);
+        Assert.Equal(new[] { "--new-window", "file.txt" }, launcher.LaunchedArgLists[^1]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LaunchFailure_ReturnsFailedReceiptWithMechanism()
     {
         var launcher = new FakeProcessLauncher(shouldSucceed: false);
-        var executor = new ActionExecutor(launcher);
-        var intent = new ActionIntent
-        {
-            ActionType = "launch_app",
-            Target = "missing-app.exe"
-        };
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new VettedLaunchInvoker(launcher)
+            });
+        // Resolver needs all needed invokers; only launch is selected here.
+        var executor = new ActionExecutor(resolver);
 
-        var receipt = await executor.ExecuteAsync(intent);
+        var receipt = await executor.ExecuteAsync(TestData.Intent("launch_app", "notepad.exe"));
 
-        Assert.Equal("missing-app.exe", launcher.LastLaunchedApp);
         Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Mechanism=VettedLaunch", receipt.Message);
+        Assert.Contains("Failed to launch", receipt.Message);
     }
 
-    [Theory]
-    [InlineData("click_element")]
-    [InlineData("type_text")]
-    public async Task ExecuteAsync_UiAutomationStubs_ReturnSuccessWithStubMessage(string actionType)
+    [Fact]
+    public async Task ExecuteAsync_InvokerFailure_ReturnsFailedReceiptNotException()
+    {
+        var target = TestData.Button();
+        var failing = new FakeMechanismInvoker(Mechanism.Uia, success: false);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                failing,
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                new FakeMechanismInvoker(Mechanism.SynthesizedInput),
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Mechanism=Uia", receipt.Message);
+        Assert.Equal(1, failing.CallCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WebSearch_UsesVettedLaunchWithEncodedQuery()
     {
         var launcher = new FakeProcessLauncher(shouldSucceed: true);
-        var executor = new ActionExecutor(launcher);
-        var intent = new ActionIntent
-        {
-            ActionType = actionType,
-            Target = "btn-ok"
-        };
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new VettedLaunchInvoker(launcher) });
+        var executor = new ActionExecutor(resolver);
 
-        var receipt = await executor.ExecuteAsync(intent);
+        var receipt = await executor.ExecuteAsync(TestData.Intent("web_search", "splash down docs"));
 
-        Assert.Equal(0, launcher.CallCount);
         Assert.Equal(ActionStatus.Success, receipt.Status);
-        Assert.Equal("UI automation stub - real OS hooks pending", receipt.Message);
+        Assert.Contains("Mechanism=VettedLaunch", receipt.Message);
+        Assert.Equal("https://www.google.com/search?q=splash%20down%20docs", launcher.LastLaunchedApp);
     }
 
-    [Theory]
-    [InlineData("delete_file")]
-    [InlineData("run_shell")]
-    [InlineData("")]
-    public async Task ExecuteAsync_UnsupportedActionType_ReturnsFailed(string actionType)
+    [Fact]
+    public async Task ExecuteAsync_OpenUrlWithUnsafeScheme_ReturnsFailedReceiptAndNoLaunch()
     {
-        var launcher = new FakeProcessLauncher(shouldSucceed: true);
-        var executor = new ActionExecutor(launcher);
-        var intent = new ActionIntent
-        {
-            ActionType = actionType,
-            Target = "anything"
-        };
+        var launcher = new FakeProcessLauncher();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new VettedLaunchInvoker(launcher) });
+        var executor = new ActionExecutor(resolver);
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("open_url", "javascript:alert(1)"));
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Mechanism=None", receipt.Message);
+        Assert.Equal(0, launcher.CallCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DragWithCanvas_MapsEndpointsAndMovesInMultipleSteps()
+    {
+        var input = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 200, 100);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas),
+                new VisionCoordsInvoker(input, canvas, dpiScale: 1.0)
+            });
+        var executor = new ActionExecutor(resolver);
+        var intent = TestData.Intent(
+            "drag",
+            string.Empty,
+            new Dictionary<string, string>
+            {
+                ["fromX"] = "0",
+                ["fromY"] = "0",
+                ["toX"] = "1",
+                ["toY"] = "0",
+                ["steps"] = "5"
+            });
 
         var receipt = await executor.ExecuteAsync(intent);
 
-        Assert.Equal(0, launcher.CallCount);
-        Assert.Equal(ActionStatus.Failed, receipt.Status);
-        Assert.Equal("Unsupported action type", receipt.Message);
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VisionCoords", receipt.Message);
+        Assert.Equal(new Point(0, 0), input.PointerMoves[0]);
+        Assert.Equal(new Point(200, 0), input.PointerMoves[^1]);
+        Assert.Equal(6, input.PointerMoves.Count);
+        Assert.True(input.PointerMoves.Count > 2);
     }
 
-    private sealed class FakeProcessLauncher(bool shouldSucceed) : IProcessLauncher
+    [Fact]
+    public void Receipt_RecordsMechanismFailureAndElapsed()
     {
-        public string? LastLaunchedApp { get; private set; }
-        public int CallCount { get; private set; }
-
-        public Task<bool> LaunchAsync(string appName)
+        // Compile-time guard: ActionReceipt still exposes the fields the
+        // executor populates for every outcome.
+        var receipt = new ActionReceipt
         {
-            LastLaunchedApp = appName;
-            CallCount++;
-            return Task.FromResult(shouldSucceed);
-        }
+            Status = ActionStatus.Failed,
+            Message = "Mechanism=None; Blocked",
+            ElapsedMs = 1
+        };
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Mechanism=None", receipt.Message);
+        Assert.True(receipt.ElapsedMs >= 0);
+    }
+
+    private static List<FakeMechanismInvoker> AllFakes()
+    {
+        return Enum.GetValues<Mechanism>()
+            .Select(mechanism => new FakeMechanismInvoker(mechanism))
+            .ToList();
     }
 }

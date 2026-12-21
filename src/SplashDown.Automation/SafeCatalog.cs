@@ -1,0 +1,590 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using SplashDown.Core.Models;
+
+namespace SplashDown.Automation;
+
+public enum SafeCommandKind
+{
+    LaunchApp,
+    OpenUrl,
+    WebSearch,
+    DocInsert,
+    FileOp,
+    UiClick,
+    UiType,
+    Scroll,
+    Drag,
+    KeyCombo
+}
+
+/// <summary>
+/// A fully validated, structured command. Every field is data only: no field
+/// holds a shell string and no execution path concatenates one.
+/// </summary>
+public sealed record SafeCommand
+{
+    public SafeCommandKind Kind { get; init; }
+
+    // LaunchApp
+    public string App { get; init; } = string.Empty;
+    public IReadOnlyList<string> Args { get; init; } = Array.Empty<string>();
+
+    // OpenUrl / WebSearch
+    public string Url { get; init; } = string.Empty;
+    public string Query { get; init; } = string.Empty;
+
+    // DocInsert / UiType
+    public string Text { get; init; } = string.Empty;
+
+    // FileOp
+    public string FileOperation { get; init; } = string.Empty;
+    public string FilePath { get; init; } = string.Empty;
+    public string Destination { get; init; } = string.Empty;
+
+    // UiClick
+    public string ElementId { get; init; } = string.Empty;
+    public bool HasCanvasCoords { get; init; }
+    public double X { get; init; }
+    public double Y { get; init; }
+
+    // Scroll
+    public string Direction { get; init; } = string.Empty;
+    public int Amount { get; init; }
+
+    // Drag (canvas-normalized 0..1)
+    public double FromX { get; init; }
+    public double FromY { get; init; }
+    public double ToX { get; init; }
+    public double ToY { get; init; }
+    public int Steps { get; init; }
+
+    // KeyCombo
+    public IReadOnlyList<string> Keys { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>
+/// The only route from an <see cref="ActionIntent"/> to an executable
+/// <see cref="SafeCommand"/>. Unknown, dangerous or malformed intents fail
+/// closed. The catalog never builds shell text; enforcement uses fixed
+/// templates, argument arrays and allowlists.
+/// </summary>
+public sealed class SafeCatalog
+{
+    private static readonly HashSet<string> FileOperations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "delete",
+        "mkdir",
+        "copy",
+        "move",
+        "rename"
+    };
+
+    private static readonly HashSet<string> ScrollDirections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "up",
+        "down",
+        "left",
+        "right"
+    };
+
+    private static readonly HashSet<string> AllowedKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ctrl", "control", "alt", "shift", "win",
+        "enter", "return", "tab", "esc", "escape", "space", "backspace", "delete", "insert",
+        "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+    };
+
+    private static readonly Regex ShellMetacharacters = new(@"[;&|<>^`$(){}\[\]\\]", RegexOptions.Compiled);
+    private static readonly Regex ControlCharacters = new(@"[\x00-\x1F\x7F]", RegexOptions.Compiled);
+    private static readonly Regex AppPathPattern = new(@"^[A-Za-z0-9 ._:\-/\\]+$", RegexOptions.Compiled);
+    private static readonly Regex PathForbiddenCharacters = new(@"[;&|<>^`$%!*?\x00-\x1F\x7F]", RegexOptions.Compiled);
+
+    public bool TryResolve(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        if (intent is null || string.IsNullOrWhiteSpace(intent.ActionType))
+        {
+            return false;
+        }
+
+        var actionType = intent.ActionType.Trim().ToLowerInvariant();
+
+        switch (actionType)
+        {
+            case "launch_app":
+                return TryResolveLaunch(intent, out command);
+            case "open_url":
+                return TryResolveOpenUrl(intent, out command);
+            case "web_search":
+                return TryResolveWebSearch(intent, out command);
+            case "doc_insert":
+                return TryResolveDocInsert(intent, out command);
+            case "file_op":
+                return TryResolveFileOp(intent, out command);
+            case "click_element":
+                return TryResolveClickElement(intent, out command);
+            case "click_coords":
+            case "vision_click":
+                return TryResolveVisionClick(intent, out command);
+            case "type_text":
+                return TryResolveTypeText(intent, out command);
+            case "scroll":
+                return TryResolveScroll(intent, out command);
+            case "drag":
+                return TryResolveDrag(intent, out command);
+            case "key_combo":
+                return TryResolveKeyCombo(intent, out command);
+            default:
+                // run_shell / shell / powershell / cmd / terminal / anything
+                // unknown fails closed.
+                return false;
+        }
+    }
+
+    private static bool TryResolveLaunch(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var app = (GetParam(intent, "app") ?? intent.Target ?? string.Empty).Trim();
+        if (!IsValidAppName(app))
+        {
+            return false;
+        }
+
+        var args = new List<string>();
+        var rawArgs = GetParam(intent, "args");
+        if (!string.IsNullOrWhiteSpace(rawArgs))
+        {
+            var tokens = rawArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (tokens.Length > 32)
+            {
+                return false;
+            }
+
+            foreach (var token in tokens)
+            {
+                if (!IsValidArgument(token))
+                {
+                    return false;
+                }
+
+                args.Add(token);
+            }
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.LaunchApp,
+            App = app,
+            Args = args
+        };
+        return true;
+    }
+
+    private static bool TryResolveOpenUrl(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var url = (GetParam(intent, "url") ?? intent.Target ?? string.Empty).Trim();
+        if (url.Length == 0 || url.Length > 2048)
+        {
+            return false;
+        }
+
+        if (ControlCharacters.IsMatch(url) || url.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.OpenUrl,
+            Url = uri.AbsoluteUri
+        };
+        return true;
+    }
+
+    private static bool TryResolveWebSearch(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var query = (GetParam(intent, "query") ?? intent.Target ?? string.Empty).Trim();
+        if (query.Length == 0 || query.Length > 500 || ControlCharacters.IsMatch(query))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.WebSearch,
+            Query = query
+        };
+        return true;
+    }
+
+    private static bool TryResolveDocInsert(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var text = GetParam(intent, "text") ?? intent.Target ?? string.Empty;
+        if (text.Length == 0 || text.Length > 8000 || text.Contains('\0'))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.DocInsert,
+            Text = text
+        };
+        return true;
+    }
+
+    private static bool TryResolveFileOp(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var op = (GetParam(intent, "op") ?? string.Empty).Trim();
+        if (!FileOperations.Contains(op))
+        {
+            return false;
+        }
+
+        var path = (GetParam(intent, "path") ?? intent.Target ?? string.Empty).Trim();
+        if (!IsValidFilePath(path))
+        {
+            return false;
+        }
+
+        var destination = (GetParam(intent, "destination") ?? string.Empty).Trim();
+        var needsDestination = op.Equals("copy", StringComparison.OrdinalIgnoreCase) ||
+                               op.Equals("move", StringComparison.OrdinalIgnoreCase) ||
+                               op.Equals("rename", StringComparison.OrdinalIgnoreCase);
+        if (needsDestination && !IsValidFilePath(destination))
+        {
+            return false;
+        }
+
+        if (!needsDestination && destination.Length > 0 && !IsValidFilePath(destination))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.FileOp,
+            FileOperation = op.ToLowerInvariant(),
+            FilePath = path,
+            Destination = destination
+        };
+        return true;
+    }
+
+    private static bool TryResolveClickElement(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var elementId = (intent.Target ?? string.Empty).Trim();
+        if (elementId.Length > 0 && !IsValidElementId(elementId))
+        {
+            return false;
+        }
+
+        var hasCoords = TryReadNormalizedPoint(intent, "x", "y", out var x, out var y);
+        if (elementId.Length == 0 && !hasCoords)
+        {
+            return false;
+        }
+
+        if ((GetParam(intent, "x") is not null || GetParam(intent, "y") is not null) && !hasCoords)
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiClick,
+            ElementId = elementId,
+            HasCanvasCoords = hasCoords,
+            X = hasCoords ? x : 0,
+            Y = hasCoords ? y : 0
+        };
+        return true;
+    }
+
+    private static bool TryResolveVisionClick(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        if (!TryReadNormalizedPoint(intent, "x", "y", out var x, out var y))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiClick,
+            HasCanvasCoords = true,
+            X = x,
+            Y = y
+        };
+        return true;
+    }
+
+    private static bool TryResolveTypeText(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var text = GetParam(intent, "text") ?? intent.Target ?? string.Empty;
+        if (text.Length == 0 || text.Length > 8000 || text.Contains('\0'))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiType,
+            Text = text
+        };
+        return true;
+    }
+
+    private static bool TryResolveScroll(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var direction = (GetParam(intent, "direction") ?? intent.Target ?? string.Empty).Trim();
+        if (!ScrollDirections.Contains(direction))
+        {
+            return false;
+        }
+
+        var amount = 3;
+        var rawAmount = GetParam(intent, "amount");
+        if (!string.IsNullOrWhiteSpace(rawAmount))
+        {
+            if (!int.TryParse(rawAmount, NumberStyles.Integer, CultureInfo.InvariantCulture, out amount))
+            {
+                return false;
+            }
+        }
+
+        if (amount < 1 || amount > 1000)
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.Scroll,
+            Direction = direction.ToLowerInvariant(),
+            Amount = amount
+        };
+        return true;
+    }
+
+    private static bool TryResolveDrag(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        if (!TryParseNormalized(GetParam(intent, "fromX"), out var fromX) ||
+            !TryParseNormalized(GetParam(intent, "fromY"), out var fromY) ||
+            !TryParseNormalized(GetParam(intent, "toX"), out var toX) ||
+            !TryParseNormalized(GetParam(intent, "toY"), out var toY))
+        {
+            return false;
+        }
+
+        var steps = 8;
+        var rawSteps = GetParam(intent, "steps");
+        if (!string.IsNullOrWhiteSpace(rawSteps))
+        {
+            if (!int.TryParse(rawSteps, NumberStyles.Integer, CultureInfo.InvariantCulture, out steps))
+            {
+                return false;
+            }
+        }
+
+        if (steps < 2 || steps > 128)
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.Drag,
+            FromX = fromX,
+            FromY = fromY,
+            ToX = toX,
+            ToY = toY,
+            Steps = steps
+        };
+        return true;
+    }
+
+    private static bool TryResolveKeyCombo(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var raw = (GetParam(intent, "keys") ?? intent.Target ?? string.Empty).Trim();
+        if (raw.Length == 0)
+        {
+            return false;
+        }
+
+        var keys = raw
+            .Split(['+', ',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        if (keys.Count == 0 || keys.Count > 5)
+        {
+            return false;
+        }
+
+        foreach (var key in keys)
+        {
+            if (!AllowedKeys.Contains(key))
+            {
+                return false;
+            }
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.KeyCombo,
+            Keys = keys
+        };
+        return true;
+    }
+
+    private static bool IsValidAppName(string app)
+    {
+        if (app.Length == 0 || app.Length > 260)
+        {
+            return false;
+        }
+
+        if (app.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Bare executable names must not contain whitespace ("cmd /c ...");
+        // spaces are only accepted inside a rooted path such as
+        // "C:\Program Files\App\app.exe".
+        var hasWhitespace = app.Any(char.IsWhiteSpace);
+        if (hasWhitespace && !Path.IsPathFullyQualified(app))
+        {
+            return false;
+        }
+
+        return AppPathPattern.IsMatch(app);
+    }
+
+    private static bool IsValidArgument(string argument)
+    {
+        return argument.Length > 0 &&
+               argument.Length <= 512 &&
+               !ControlCharacters.IsMatch(argument) &&
+               !ShellMetacharacters.IsMatch(argument);
+    }
+
+    private static bool IsValidFilePath(string path)
+    {
+        if (path.Length == 0 || path.Length > 260)
+        {
+            return false;
+        }
+
+        if (PathForbiddenCharacters.IsMatch(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Path.IsPathFullyQualified(path);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidElementId(string elementId)
+    {
+        return elementId.Length <= 128 &&
+               !ControlCharacters.IsMatch(elementId) &&
+               !ShellMetacharacters.IsMatch(elementId);
+    }
+
+    private static bool TryReadNormalizedPoint(
+        ActionIntent intent,
+        string xParam,
+        string yParam,
+        out double x,
+        out double y)
+    {
+        x = 0;
+        y = 0;
+
+        var rawX = GetParam(intent, xParam);
+        var rawY = GetParam(intent, yParam);
+        if (rawX is null || rawY is null)
+        {
+            return false;
+        }
+
+        return TryParseNormalized(rawX, out x) && TryParseNormalized(rawY, out y);
+    }
+
+    private static bool TryParseNormalized(string? raw, out double value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        if (!double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+        {
+            return false;
+        }
+
+        return value >= 0 && value <= 1;
+    }
+
+    private static string? GetParam(ActionIntent intent, string name)
+    {
+        if (intent.Parameters is null)
+        {
+            return null;
+        }
+
+        foreach (var pair in intent.Parameters)
+        {
+            if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+}

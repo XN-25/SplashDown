@@ -1,0 +1,192 @@
+using System.Drawing;
+
+namespace SplashDown.Automation.Tests;
+
+public class InputSimulatorTests
+{
+    [Fact]
+    public void Drag_ProducesIntermediateMoves_NotSingleJump()
+    {
+        var simulator = new FakeInputSimulator();
+        var from = new Point(0, 0);
+        var to = new Point(100, 50);
+
+        simulator.Drag(from, to, steps: 8);
+
+        Assert.Equal(from, simulator.PointerMoves[0]);
+        Assert.Equal(to, simulator.PointerMoves[^1]);
+        Assert.True(simulator.PointerMoves.Count > 2);
+        Assert.Equal(9, simulator.PointerMoves.Count);
+        Assert.Equal(1, simulator.MouseDownCount);
+        Assert.Equal(1, simulator.MouseUpCount);
+
+        // Strictly intermediate points exist between start and end.
+        var intermediate = simulator.PointerMoves.Skip(1).SkipLast(1).ToList();
+        Assert.NotEmpty(intermediate);
+        Assert.All(intermediate, point =>
+        {
+            Assert.InRange(point.X, from.X, to.X);
+            Assert.InRange(point.Y, from.Y, to.Y);
+        });
+        Assert.Contains(simulator.PointerMoves, point => point != from && point != to);
+    }
+
+    [Fact]
+    public void Drag_ClampsStepsToMinimumAndStillMovesSmoothly()
+    {
+        var simulator = new FakeInputSimulator();
+
+        simulator.Drag(new Point(0, 0), new Point(10, 10), steps: 1);
+
+        // Minimum steps is 4, so there are 5 pointer positions (start, 3 mid, end).
+        Assert.Equal(DragPath.MinimumSteps + 1, simulator.PointerMoves.Count);
+        Assert.True(simulator.PointerMoves.Count - 2 >= 2);
+    }
+
+    [Fact]
+    public void DragPath_InterpolatesLinearlyBetweenEndpoints()
+    {
+        var points = DragPath.Build(new Point(0, 0), new Point(100, 50), steps: 4);
+
+        Assert.Equal(5, points.Count);
+        Assert.Equal(new Point(0, 0), points[0]);
+        Assert.Equal(new Point(25, 13), points[1]);
+        Assert.Equal(new Point(50, 25), points[2]);
+        Assert.Equal(new Point(75, 38), points[3]);
+        Assert.Equal(new Point(100, 50), points[4]);
+    }
+
+    [Fact]
+    public void Paste_SetsClipboardSendsCtrlV_AndRestoresPreviousClipboard()
+    {
+        var clipboard = new FakeClipboard("original clipboard");
+        var simulator = new FakeInputSimulator(clipboard);
+
+        simulator.Paste("new text");
+
+        Assert.Equal("original clipboard", clipboard.GetText());
+        Assert.Equal(new[] { "new text", "original clipboard" }, clipboard.Sets);
+        var combo = Assert.Single(simulator.KeyCombos);
+        Assert.Equal(new[] { "Ctrl", "V" }, combo);
+    }
+
+    [Fact]
+    public void Paste_WhenClipboardWasEmpty_RestoresEmptyClipboard()
+    {
+        var clipboard = new FakeClipboard(initial: null);
+        var simulator = new FakeInputSimulator(clipboard);
+
+        simulator.Paste("temporary");
+
+        Assert.Equal(string.Empty, clipboard.GetText());
+    }
+
+    [Fact]
+    public void Paste_RestoresClipboardEvenWhenKeyComboThrows()
+    {
+        var clipboard = new FakeClipboard("keep me");
+        var simulator = new ThrowingKeyComboSimulator(clipboard);
+
+        Assert.Throws<InvalidOperationException>(() => simulator.Paste("boom"));
+
+        Assert.Equal("keep me", clipboard.GetText());
+    }
+
+    [Fact]
+    public void CanvasRect_NormalizedCenter_MapsToRectCenterAfterDpiScale()
+    {
+        var rect = new CanvasRect(Left: 100, Top: 50, Width: 400, Height: 300);
+
+        var logicalCenter = rect.MapNormalized(0.5, 0.5, dpiScale: 1.0);
+        var physicalCenter = rect.MapNormalized(0.5, 0.5, dpiScale: 2.0);
+
+        Assert.Equal(new Point(300, 200), logicalCenter);
+        Assert.Equal(new Point(600, 400), physicalCenter);
+    }
+
+    [Fact]
+    public void CanvasRect_CornerNormalizedPoints_MapToRectBoundsWithDpi()
+    {
+        var rect = new CanvasRect(10, 20, 100, 200);
+
+        Assert.Equal(new Point(10, 20), rect.MapNormalized(0, 0, dpiScale: 1.0));
+        Assert.Equal(new Point(110, 220), rect.MapNormalized(1, 1, dpiScale: 1.0));
+
+        // 1.25x DPI: logical (10, 20) -> (12.5 -> 13, 25) and
+        // logical (110, 220) -> (137.5 -> 138, 275).
+        Assert.Equal(new Point(13, 25), rect.MapNormalized(0, 0, dpiScale: 1.25));
+        Assert.Equal(new Point(138, 275), rect.MapNormalized(1, 1, dpiScale: 1.25));
+    }
+
+    [Theory]
+    [InlineData(-0.01, 0.5)]
+    [InlineData(0.5, 1.01)]
+    [InlineData(double.NaN, 0.5)]
+    public void CanvasRect_RejectsOutOfRangeNormalizedCoordinates(double x, double y)
+    {
+        var rect = new CanvasRect(0, 0, 100, 100);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => rect.MapNormalized(x, y));
+    }
+
+    [Fact]
+    public void DpiScaling_ToPhysical_ScalesAndRounds()
+    {
+        Assert.Equal(new Point(200, 150), DpiScaling.ToPhysical(new Point(100, 75), 2.0));
+        Assert.Equal(new Point(125, 250), DpiScaling.ToPhysical(new Point(100, 200), 1.25));
+    }
+
+    [Fact]
+    public async Task RecenterCanvasCoordinates_MapsToPhysicalPointAndClicks()
+    {
+        var simulator = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 800, 600);
+        var invoker = new VisionCoordsInvoker(simulator, canvas, dpiScale: 2.0);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiClick,
+            HasCanvasCoords = true,
+            X = 0.5,
+            Y = 0.5
+        };
+
+        var result = await invoker.InvokeAsync(command, target: null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(new Point(800, 600), Assert.Single(simulator.Clicks));
+    }
+
+    private sealed class ThrowingKeyComboSimulator : InputSimulatorBase
+    {
+        public ThrowingKeyComboSimulator(IClipboard clipboard)
+            : base(clipboard)
+        {
+        }
+
+        public override void Click(Point point)
+        {
+        }
+
+        public override void Wheel(int delta, Point? at)
+        {
+        }
+
+        public override void SendKeys(string keys)
+        {
+        }
+
+        public override void KeyCombo(string[] keys) => throw new InvalidOperationException("simulated input failure");
+
+        protected override void MovePointer(Point point)
+        {
+        }
+
+        protected override void MouseButtonDown()
+        {
+        }
+
+        protected override void MouseButtonUp()
+        {
+        }
+    }
+}

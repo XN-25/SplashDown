@@ -1,0 +1,376 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+
+namespace SplashDown.Automation;
+
+/// <summary>
+/// Win32 synthesized input via SendInput and clipboard. Pointer positions are
+/// physical screen pixels; callers apply DPI/canvas mapping first.
+/// </summary>
+public sealed class Win32InputSimulator : InputSimulatorBase
+{
+    private const uint InputMouse = 0;
+    private const uint InputKeyboard = 1;
+    private const uint MouseEventLeftDown = 0x0002;
+    private const uint MouseEventLeftUp = 0x0004;
+    private const uint MouseEventWheel = 0x0800;
+    private const uint KeyEventKeyUp = 0x0002;
+    private const uint KeyEventUnicode = 0x0004;
+
+    private static readonly IReadOnlyDictionary<string, ushort> VirtualKeys = BuildVirtualKeyMap();
+
+    public Win32InputSimulator()
+        : base(new Win32Clipboard())
+    {
+    }
+
+    public Win32InputSimulator(IClipboard clipboard)
+        : base(clipboard)
+    {
+    }
+
+    public override void Click(Point point)
+    {
+        MovePointer(point);
+        MouseButtonDown();
+        MouseButtonUp();
+    }
+
+    public override void Wheel(int delta, Point? at)
+    {
+        if (at is not null)
+        {
+            MovePointer(at.Value);
+        }
+
+        SendMouseInput(MouseEventWheel, unchecked((uint)delta));
+    }
+
+    public override void SendKeys(string keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+
+        foreach (var ch in keys)
+        {
+            SendUnicodeCharacter(ch, KeyEventUnicode);
+            SendUnicodeCharacter(ch, KeyEventUnicode | KeyEventKeyUp);
+        }
+    }
+
+    public override void KeyCombo(string[] keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+
+        var pressed = new List<ushort>(keys.Length);
+        foreach (var key in keys)
+        {
+            if (string.IsNullOrWhiteSpace(key) || !VirtualKeys.TryGetValue(key.Trim(), out var virtualKey))
+            {
+                continue;
+            }
+
+            SendKeyboardInput(virtualKey, 0);
+            pressed.Add(virtualKey);
+        }
+
+        for (var i = pressed.Count - 1; i >= 0; i--)
+        {
+            SendKeyboardInput(pressed[i], KeyEventKeyUp);
+        }
+    }
+
+    protected override void MovePointer(Point point)
+    {
+        SetCursorPos(point.X, point.Y);
+    }
+
+    protected override void MouseButtonDown()
+    {
+        SendMouseInput(MouseEventLeftDown, 0);
+    }
+
+    protected override void MouseButtonUp()
+    {
+        SendMouseInput(MouseEventLeftUp, 0);
+    }
+
+    private static void SendMouseInput(uint flags, uint mouseData)
+    {
+        var input = new INPUT
+        {
+            Type = InputMouse,
+            Union = new InputUnion
+            {
+                Mouse = new MOUSEINPUT
+                {
+                    Flags = flags,
+                    MouseData = mouseData
+                }
+            }
+        };
+
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    private static void SendKeyboardInput(ushort virtualKey, uint flags)
+    {
+        var input = new INPUT
+        {
+            Type = InputKeyboard,
+            Union = new InputUnion
+            {
+                Keyboard = new KEYBDINPUT
+                {
+                    VirtualKey = virtualKey,
+                    Flags = flags
+                }
+            }
+        };
+
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    private static void SendUnicodeCharacter(char character, uint flags)
+    {
+        var input = new INPUT
+        {
+            Type = InputKeyboard,
+            Union = new InputUnion
+            {
+                Keyboard = new KEYBDINPUT
+                {
+                    ScanCode = character,
+                    Flags = flags
+                }
+            }
+        };
+
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    private static IReadOnlyDictionary<string, ushort> BuildVirtualKeyMap()
+    {
+        var map = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ctrl"] = 0x11,
+            ["control"] = 0x11,
+            ["alt"] = 0x12,
+            ["shift"] = 0x10,
+            ["win"] = 0x5B,
+            ["enter"] = 0x0D,
+            ["return"] = 0x0D,
+            ["tab"] = 0x09,
+            ["esc"] = 0x1B,
+            ["escape"] = 0x1B,
+            ["space"] = 0x20,
+            ["backspace"] = 0x08,
+            ["delete"] = 0x2E,
+            ["insert"] = 0x2D,
+            ["up"] = 0x26,
+            ["down"] = 0x28,
+            ["left"] = 0x25,
+            ["right"] = 0x27,
+            ["home"] = 0x24,
+            ["end"] = 0x23,
+            ["pageup"] = 0x21,
+            ["pagedown"] = 0x22
+        };
+
+        for (var c = 'A'; c <= 'Z'; c++)
+        {
+            map[c.ToString()] = c;
+        }
+
+        for (var c = '0'; c <= '9'; c++)
+        {
+            map[c.ToString()] = c;
+        }
+
+        for (var i = 1; i <= 12; i++)
+        {
+            map[$"f{i}"] = (ushort)(0x6F + i);
+        }
+
+        return map;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint Type;
+        public InputUnion Union;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)]
+        public MOUSEINPUT Mouse;
+
+        [FieldOffset(0)]
+        public KEYBDINPUT Keyboard;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int Dx;
+        public int Dy;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort VirtualKey;
+        public ushort ScanCode;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    /// <summary>Win32 clipboard (CF_UNICODETEXT) so paste can save and restore it.</summary>
+    private sealed class Win32Clipboard : IClipboard
+    {
+        private const uint CfUnicodeText = 13;
+        private const uint GlobalMemMoveable = 0x0002;
+
+        public string? GetText()
+        {
+            if (!OpenClipboard(IntPtr.Zero))
+            {
+                return null;
+            }
+
+            try
+            {
+                if (!IsClipboardFormatAvailable(CfUnicodeText))
+                {
+                    return null;
+                }
+
+                var handle = GetClipboardData(CfUnicodeText);
+                if (handle == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var pointer = GlobalLock(handle);
+                if (pointer == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                try
+                {
+                    return Marshal.PtrToStringUni(pointer);
+                }
+                finally
+                {
+                    GlobalUnlock(handle);
+                }
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+
+        public void SetText(string text)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+
+            if (!OpenClipboard(IntPtr.Zero))
+            {
+                return;
+            }
+
+            try
+            {
+                EmptyClipboard();
+
+                var byteCount = (uint)((text.Length + 1) * sizeof(char));
+                var global = GlobalAlloc(GlobalMemMoveable, (UIntPtr)byteCount);
+                if (global == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                var pointer = GlobalLock(global);
+                if (pointer == IntPtr.Zero)
+                {
+                    GlobalFree(global);
+                    return;
+                }
+
+                try
+                {
+                    if (text.Length > 0)
+                    {
+                        Marshal.Copy(text.ToCharArray(), 0, pointer, text.Length);
+                    }
+
+                    Marshal.WriteInt16(pointer, text.Length * sizeof(char), 0);
+                }
+                finally
+                {
+                    GlobalUnlock(global);
+                }
+
+                if (SetClipboardData(CfUnicodeText, global) == IntPtr.Zero)
+                {
+                    GlobalFree(global);
+                }
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr GetClipboardData(uint uFormat);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsClipboardFormatAvailable(uint format);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalUnlock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GlobalFree(IntPtr hMem);
+    }
+}

@@ -46,3 +46,5 @@ S-007m: HUD micro-fix — vertical-align input TextBox content internally (one pro
 S-007n: HUD micro-fix — custom minimal TextBox template so placeholder/typed text center vertically (default template top-aligns presenters). Allowed: src/SplashDown.App only.
 
 S-008 provider adapters+capability flags (NOW); S-008b hybrid executor; S-008c real capture+grounding; S-009 orchestrator; S-010 settings+tray (deferred). Prior S-008/S-009 settings/tray placeholders are superseded by S-010.
+
+S-008b: hybrid executor complete (SafeCatalog structured intents, direct-first mechanism ladder API/COM -> vetted launch -> UIA -> Win32 -> synthesized input/clipboard -> vision coords, DPI/canvas-relative mapping, multi-step drag); next S-008c real capture+grounding. Allowed: src/SplashDown.Automation + tests/SplashDown.Automation.Tests only.

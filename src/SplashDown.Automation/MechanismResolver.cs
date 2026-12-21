@@ -1,0 +1,169 @@
+using SplashDown.Core.Models;
+
+namespace SplashDown.Automation;
+
+public enum Mechanism
+{
+    ApiOrCom,
+    VettedLaunch,
+    Uia,
+    Win32Message,
+    SynthesizedInput,
+    VisionCoords
+}
+
+/// <summary>
+/// What the host currently offers. Defaults are deliberately conservative:
+/// no API/COM bridge and no Win32 message sender until one is injected.
+/// </summary>
+public sealed record ExecutionCapabilities(
+    bool ApiOrComAvailable = false,
+    bool VettedLaunchAvailable = true,
+    bool Win32MessageAvailable = false,
+    bool SynthesizedInputAvailable = true,
+    bool VisionCoordsAvailable = true);
+
+/// <summary>Injectable UIA availability probe (faked in tests).</summary>
+public interface IUiaProbe
+{
+    bool IsUiaAvailable(UIElement? target);
+}
+
+public sealed class NoUiaProbe : IUiaProbe
+{
+    public bool IsUiaAvailable(UIElement? target) => false;
+}
+
+public sealed record InvocationResult(bool Success, string Detail);
+
+public interface IMechanismInvoker
+{
+    Mechanism Mechanism { get; }
+
+    Task<InvocationResult> InvokeAsync(SafeCommand command, UIElement? target, CancellationToken ct);
+}
+
+public sealed record MechanismDecision(Mechanism Mechanism, IMechanismInvoker Invoker);
+
+/// <summary>
+/// Direct-first mechanism ladder:
+/// ApiOrCom &gt; VettedLaunch &gt; Uia &gt; Win32Message &gt; SynthesizedInput &gt; VisionCoords.
+/// Vision coordinates are only ever selected when no UIElement is available.
+/// </summary>
+public sealed class MechanismResolver
+{
+    private readonly IUiaProbe _uiaProbe;
+    private readonly ExecutionCapabilities _capabilities;
+    private readonly IReadOnlyDictionary<Mechanism, IMechanismInvoker> _invokers;
+
+    public MechanismResolver(
+        IUiaProbe uiaProbe,
+        ExecutionCapabilities? capabilities,
+        IEnumerable<IMechanismInvoker> invokers)
+    {
+        _uiaProbe = uiaProbe ?? throw new ArgumentNullException(nameof(uiaProbe));
+        _capabilities = capabilities ?? new ExecutionCapabilities();
+        ArgumentNullException.ThrowIfNull(invokers);
+
+        var map = new Dictionary<Mechanism, IMechanismInvoker>();
+        foreach (var invoker in invokers)
+        {
+            if (invoker is null)
+            {
+                throw new ArgumentException("Invokers must not be null.", nameof(invokers));
+            }
+
+            map[invoker.Mechanism] = invoker;
+        }
+
+        _invokers = map;
+    }
+
+    public ExecutionCapabilities Capabilities => _capabilities;
+
+    public MechanismDecision Resolve(SafeCommand command, UIElement? target)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var mechanism = SelectMechanism(command, target);
+        if (!_invokers.TryGetValue(mechanism, out var invoker))
+        {
+            throw new InvalidOperationException($"No invoker registered for mechanism '{mechanism}'.");
+        }
+
+        return new MechanismDecision(mechanism, invoker);
+    }
+
+    public Mechanism SelectMechanism(SafeCommand command, UIElement? target)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        // 1. Direct API / COM path.
+        if (_capabilities.ApiOrComAvailable)
+        {
+            return Mechanism.ApiOrCom;
+        }
+
+        // 2. Vetted parameterized launch or fixed URL template.
+        if (IsDirectLaunch(command.Kind) && _capabilities.VettedLaunchAvailable)
+        {
+            return Mechanism.VettedLaunch;
+        }
+
+        // 3-5. Element-targeted interaction.
+        if (target is not null)
+        {
+            if (SupportsUia(command.Kind) && _uiaProbe.IsUiaAvailable(target))
+            {
+                return Mechanism.Uia;
+            }
+
+            if (_capabilities.Win32MessageAvailable && SupportsWin32Message(command.Kind))
+            {
+                return Mechanism.Win32Message;
+            }
+
+            // Synthesized input (SendInput / clipboard). Vision coordinates are
+            // never used when an element is available.
+            return Mechanism.SynthesizedInput;
+        }
+
+        // 6. Vision coordinates only when no element exists and the command is
+        // coordinate-based (3D/WebGL canvases).
+        if ((command.Kind == SafeCommandKind.UiClick || command.Kind == SafeCommandKind.Drag) &&
+            _capabilities.VisionCoordsAvailable)
+        {
+            return Mechanism.VisionCoords;
+        }
+
+        if (_capabilities.SynthesizedInputAvailable)
+        {
+            return Mechanism.SynthesizedInput;
+        }
+
+        return Mechanism.SynthesizedInput;
+    }
+
+    private static bool IsDirectLaunch(SafeCommandKind kind)
+    {
+        return kind is SafeCommandKind.LaunchApp
+            or SafeCommandKind.OpenUrl
+            or SafeCommandKind.WebSearch;
+    }
+
+    private static bool SupportsUia(SafeCommandKind kind)
+    {
+        return kind is SafeCommandKind.UiClick
+            or SafeCommandKind.UiType
+            or SafeCommandKind.Scroll
+            or SafeCommandKind.Drag
+            or SafeCommandKind.KeyCombo;
+    }
+
+    private static bool SupportsWin32Message(SafeCommandKind kind)
+    {
+        return kind is SafeCommandKind.UiClick
+            or SafeCommandKind.UiType
+            or SafeCommandKind.Scroll;
+    }
+}
