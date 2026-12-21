@@ -112,13 +112,14 @@ public class OrchestratorFlowTests
                 "capture", "ground", "plan", "safety", "execute", "settle", "capture", "verify"
             },
             harness.Log);
-        Assert.Contains(statusEvents, status => status.Contains("verified=True", StringComparison.Ordinal));
-        Assert.Contains(statusEvents, status => status.Contains("Test", StringComparison.Ordinal));
-        Assert.Contains(harness.Hud.Statuses, status => status.Contains("verified=True", StringComparison.Ordinal));
-        Assert.Contains("Capturing target window", harness.Hud.RunningSteps);
-        Assert.Contains("Planning action", harness.Hud.RunningSteps);
-        Assert.Contains(harness.Hud.RunningSteps, step => step.StartsWith("Waiting for screen to settle"));
-        Assert.Contains(harness.Hud.RunningSteps, step => step.StartsWith("Verifying outcome"));
+        Assert.Contains(statusEvents, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(StatusNarrator.For(StatusPhase.Capture), harness.Hud.RunningSteps);
+        Assert.Contains(StatusNarrator.For(StatusPhase.Ground), harness.Hud.RunningSteps);
+        Assert.Contains(StatusNarrator.For(StatusPhase.Plan), harness.Hud.RunningSteps);
+        Assert.Contains(StatusNarrator.For(StatusPhase.Execute), harness.Hud.RunningSteps);
+        Assert.Contains(StatusNarrator.For(StatusPhase.Settle), harness.Hud.RunningSteps);
+        Assert.Contains(StatusNarrator.For(StatusPhase.Verify), harness.Hud.RunningSteps);
         Assert.Single(harness.Orchestrator.Receipts);
     }
 
@@ -150,6 +151,8 @@ public class OrchestratorFlowTests
         Assert.Empty(harness.Hud.Confirmations);
         Assert.DoesNotContain("execute", harness.Log);
         Assert.Equal(intent, Assert.Single(harness.Safety.Evaluated));
+        Assert.True(receipt.Blocked);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Blocked));
     }
 
     [Fact]
@@ -251,7 +254,7 @@ public class OrchestratorFlowTests
         Assert.Contains("Cancelled", cancelled.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, harness.Settle.Calls);
         Assert.Empty(harness.Verification.Calls);
-        Assert.Contains(statusEvents, status => status.Contains("Stop requested", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(statusEvents, status => status == StatusNarrator.For(StatusPhase.Stopped));
     }
 
     [Fact]
@@ -359,7 +362,7 @@ public class OrchestratorFlowTests
         harness.Orchestrator.StatusChanged += status =>
         {
             statusEvents.Add(status);
-            if (status.Contains("No capturable", StringComparison.OrdinalIgnoreCase))
+            if (status == StatusNarrator.For(StatusPhase.CannotSeeWindow))
             {
                 noTarget.TrySetResult(status);
             }

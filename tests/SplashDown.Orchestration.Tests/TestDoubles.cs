@@ -50,9 +50,12 @@ internal sealed class FakeHud : IHud
     public event Action? SettingsRequested;
 
     public List<string> Statuses { get; } = [];
+    public List<string> IdleStatuses { get; } = [];
     public List<string> RunningSteps { get; } = [];
     public List<double> ProgressValues { get; } = [];
     public List<string> Confirmations { get; } = [];
+
+    public event Action<string>? IdleStatusSet;
 
     public TaskCompletionSource<string> ConfirmationShown { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -72,6 +75,12 @@ internal sealed class FakeHud : IHud
     }
 
     public void SetStatus(string text) => Statuses.Add(text);
+
+    public void SetIdle(string text)
+    {
+        IdleStatuses.Add(text);
+        IdleStatusSet?.Invoke(text);
+    }
 
     public void SetRunning(string step, double? progress = null)
     {
@@ -142,25 +151,41 @@ internal sealed class FakeGrounding : IGroundingService
     }
 }
 
-internal sealed class FakePlanner : ICloudPlanner
+internal sealed class FakePlanner : ICloudPlanner, IPlannerAvailability
 {
     private readonly List<string>? _log;
 
-    public FakePlanner(ActionIntent intent, List<string>? log = null)
+    public FakePlanner(
+        ActionIntent intent,
+        List<string>? log = null,
+        bool isAvailable = true,
+        Func<string, List<UIElement>, Task<ActionIntent>>? handler = null)
     {
         Intent = intent;
         _log = log;
+        IsAvailable = isAvailable;
+        Handler = handler;
     }
 
     public ActionIntent Intent { get; set; }
+    public bool IsAvailable { get; set; }
+    public Func<string, List<UIElement>, Task<ActionIntent>>? Handler { get; set; }
     public List<string> Commands { get; } = [];
+    public int Calls { get; private set; }
     public List<UIElement>? LastContext { get; private set; }
 
     public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
     {
         _log?.Add("plan");
+        Calls++;
         Commands.Add(userCommand);
         LastContext = context;
+
+        if (Handler is not null)
+        {
+            return Handler(userCommand, context);
+        }
+
         return Task.FromResult(Intent);
     }
 }

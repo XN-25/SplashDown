@@ -163,8 +163,10 @@ public static class OrchestratorBootstrapper
     /// still runs its mandatory safety gate; SafeCatalog rejects the unknown
     /// noop action safely without executing anything.
     /// </summary>
-    private sealed class NoApiKeyPlanner : ICloudPlanner
+    private sealed class NoApiKeyPlanner : ICloudPlanner, IPlannerAvailability
     {
+        public bool IsAvailable => false;
+
         public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
         {
             Debug.WriteLine(

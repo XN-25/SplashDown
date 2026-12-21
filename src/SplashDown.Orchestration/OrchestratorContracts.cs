@@ -17,7 +17,20 @@ public sealed record ExecutionReceipt(
     ActionStatus Status,
     string? Mechanism,
     string? Error,
-    bool Verified);
+    bool Verified)
+{
+    public bool Blocked { get; init; }
+}
+
+/// <summary>
+/// Optional capability exposed by a planner that may be unable to run at all
+/// (for example no API key configured yet). The orchestrator fails fast with
+/// friendly copy instead of invoking or retrying an unavailable planner.
+/// </summary>
+public interface IPlannerAvailability
+{
+    bool IsAvailable { get; }
+}
 
 public interface IVerificationService
 {

@@ -21,6 +21,8 @@ public interface IHud
 
     void SetStatus(string text);
 
+    void SetIdle(string text);
+
     void SetRunning(string step, double? progress = null);
 
     void SetProgress(double progress);
@@ -56,6 +58,18 @@ public sealed class HudAdapter
         try
         {
             _hud.SetStatus(text);
+        }
+        catch
+        {
+            // UI errors must not break orchestration.
+        }
+    }
+
+    public void SetIdle(string text)
+    {
+        try
+        {
+            _hud.SetIdle(text);
         }
         catch
         {

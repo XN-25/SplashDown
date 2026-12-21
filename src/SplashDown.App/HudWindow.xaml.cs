@@ -37,7 +37,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double BorderTraceThickness = 1.5;
     private const double PillRadius = 28;
     private const double SettingsPanelMaxHeight = 180;
-    private const double RunningProgressBarDefaultWidth = 160;
+    private const double RunningPillWidth = 340;
+    private const double RunningProgressTrackWidth = 160;
+    private const double RunningProgressHighlightWidth = 56;
 
     private const int GwlWndProc = -4;
     private const int GwlStyle = -16;
@@ -111,10 +113,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private string? _runningStep;
     private double? _runningProgress;
     private Storyboard? _runningProgressStoryboard;
+    private bool _runningLayoutApplied;
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
     public bool IsWorking => _isWorking;
+    public bool IsRunning => _isRunning;
 
     public double ProgressPercent
     {
@@ -214,7 +218,23 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         StatusTextBlock.Text = _statusText;
         ApplyStatusBrush(_effectiveStatusColor);
 
-        if (_isShown && State == HudState.Collapsed)
+        // While running the pill size is fixed and the status text is hidden;
+        // do not resize the window on transient phase/status updates.
+        if (_isShown && State == HudState.Collapsed && !_isRunning)
+        {
+            PositionWindow(_hwnd);
+        }
+    }
+
+    /// <summary>
+    /// Terminal/idle HUD update: clears any running feedback (and its fixed
+    /// layout) before showing a single idle status message.
+    /// </summary>
+    public void SetIdle(string text, Color color)
+    {
+        ClearRunning();
+        SetStatus(text, color);
+        if (_isShown)
         {
             PositionWindow(_hwnd);
         }
@@ -227,12 +247,18 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public void SetRunning(string step, double? progress = null)
     {
+        var wasRunning = _isRunning;
         _isRunning = true;
         _runningStep = step ?? string.Empty;
         _runningProgress = progress;
         RunningStepText.Text = _runningStep;
-        UpdateRunningVisual();
         ApplyStateVisuals(State);
+        if (!wasRunning)
+        {
+            EnterRunningLayout();
+        }
+
+        UpdateRunningVisual();
     }
 
     public void SetProgress(double? progress)
@@ -243,7 +269,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void UpdateRunningVisual()
     {
-        RunningPanel.Visibility = _isRunning ? Visibility.Visible : Visibility.Collapsed;
+        RunningPanel.Visibility = (_isRunning && State != HudState.ExpandedConfirm)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         if (!_isRunning)
         {
@@ -253,8 +281,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         if (_runningProgress.HasValue && _runningProgress.Value >= 0 && _runningProgress.Value <= 1)
         {
-            var width = RunningProgressBarDefaultWidth * _runningProgress.Value;
-            RunningProgressBar.Width = Math.Max(0, width);
+            ShowDeterminateProgress(_runningProgress.Value);
         }
         else
         {
@@ -262,19 +289,32 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private void ShowDeterminateProgress(double progress)
+    {
+        StopRunningProgressAnimation();
+        RunningProgressFill.Visibility = Visibility.Visible;
+        RunningProgressHighlight.Visibility = Visibility.Collapsed;
+        RunningProgressScale.ScaleX = Math.Clamp(progress, 0d, 1d);
+    }
+
     private void StartRunningProgressAnimation()
     {
         StopRunningProgressAnimation();
+        RunningProgressFill.Visibility = Visibility.Collapsed;
+        RunningProgressHighlight.Visibility = Visibility.Visible;
+        RunningProgressTranslate.X = -RunningProgressHighlightWidth;
+
+        // Render-transform animation only: no Width/Height/Margin/Size changes
+        // so the pill and track never trigger a layout pass or resize the window.
         var animation = new DoubleAnimation
         {
-            From = 0,
-            To = RunningProgressBarDefaultWidth,
+            From = -RunningProgressHighlightWidth,
+            To = RunningProgressTrackWidth,
             Duration = new Duration(TimeSpan.FromSeconds(1.0)),
             RepeatBehavior = RepeatBehavior.Forever,
-            EnableDependentAnimation = true,
         };
-        Storyboard.SetTarget(animation, RunningProgressBar);
-        Storyboard.SetTargetProperty(animation, "Width");
+        Storyboard.SetTarget(animation, RunningProgressTranslate);
+        Storyboard.SetTargetProperty(animation, "X");
         var storyboard = new Storyboard();
         storyboard.Children.Add(animation);
         _runningProgressStoryboard = storyboard;
@@ -288,6 +328,39 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             _runningProgressStoryboard.Stop();
             _runningProgressStoryboard = null;
         }
+
+        RunningProgressTranslate.X = -RunningProgressHighlightWidth;
+    }
+
+    private void EnterRunningLayout()
+    {
+        if (_runningLayoutApplied)
+        {
+            return;
+        }
+
+        _runningLayoutApplied = true;
+        StopMorph();
+
+        // Compute the running pill size once, then hold it for the whole run.
+        PillBorder.Width = RunningPillWidth;
+        UpdatePillChrome();
+        if (_isShown)
+        {
+            PositionWindow(_hwnd);
+        }
+    }
+
+    private void ExitRunningLayout()
+    {
+        if (!_runningLayoutApplied)
+        {
+            return;
+        }
+
+        _runningLayoutApplied = false;
+        PillBorder.Width = double.NaN;
+        UpdatePillChrome();
     }
 
     private void ClearRunning()
@@ -298,7 +371,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         StopRunningProgressAnimation();
         RunningPanel.Visibility = Visibility.Collapsed;
         RunningStepText.Text = string.Empty;
-        RunningProgressBar.Width = RunningProgressBarDefaultWidth;
+        RunningProgressFill.Visibility = Visibility.Collapsed;
+        RunningProgressHighlight.Visibility = Visibility.Collapsed;
+        RunningProgressScale.ScaleX = 0;
+        ExitRunningLayout();
     }
 
     public void SetWorking(bool working)
@@ -426,11 +502,15 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void ApplyStateVisuals(HudState state)
     {
         var collapsed = state == HudState.Collapsed;
-        StatusTextBlock.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        StatusTextBlock.Visibility = (collapsed && !_isRunning)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         InputPanel.Visibility = (state == HudState.ExpandedInput && !_isRunning)
             ? Visibility.Visible
             : Visibility.Collapsed;
-        RunningPanel.Visibility = _isRunning ? Visibility.Visible : Visibility.Collapsed;
+        RunningPanel.Visibility = (_isRunning && state != HudState.ExpandedConfirm)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         ConfirmationDescriptionText.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;

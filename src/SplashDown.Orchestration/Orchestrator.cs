@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Core.Interfaces;
@@ -25,6 +26,9 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IVerificationService _verification;
     private readonly IWindowProvider _windowProvider;
     private readonly ExclusionList _exclusion;
+    private readonly ILocalIntentRouter _localRouter;
+
+    private const int MaxPlannerAttempts = 2;
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
@@ -47,7 +51,8 @@ public sealed class Orchestrator : IOrchestrator
         ISettleWatcher settleWatcher,
         IVerificationService verification,
         IWindowProvider windowProvider,
-        ExclusionList? exclusionList = null)
+        ExclusionList? exclusionList = null,
+        ILocalIntentRouter? localRouter = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -59,7 +64,11 @@ public sealed class Orchestrator : IOrchestrator
         _verification = verification ?? throw new ArgumentNullException(nameof(verification));
         _windowProvider = windowProvider ?? throw new ArgumentNullException(nameof(windowProvider));
         _exclusion = exclusionList ?? new ExclusionList();
+        _localRouter = localRouter ?? new LocalIntentRouter();
     }
+
+    private bool IsPlannerAvailable =>
+        _planner is not IPlannerAvailability availability || availability.IsAvailable;
 
     public event Action<string>? StatusChanged;
 
@@ -97,7 +106,13 @@ public sealed class Orchestrator : IOrchestrator
         _hud.SettingsRequested += OnSettingsRequested;
 
         _loopTask = Task.Run(() => RunLoopAsync(_runCts.Token));
-        RaiseStatus("Orchestrator started.");
+
+        // First-run/idle nudge: if no key is configured, say so plainly once.
+        var idle = IsPlannerAvailable
+            ? StatusNarrator.For(StatusPhase.Ready)
+            : StatusNarrator.For(StatusPhase.ReadyNoKey);
+        RaiseStatus(idle);
+        _hudAdapter.SetIdle(idle);
         return Task.CompletedTask;
     }
 
@@ -150,7 +165,7 @@ public sealed class Orchestrator : IOrchestrator
 
         _loopTask = null;
         runCts?.Dispose();
-        RaiseStatus("Orchestrator stopped.");
+        RaiseStatus(StatusNarrator.For(StatusPhase.Stopped));
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
@@ -187,33 +202,93 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var ct = executionCts.Token;
+        var terminalHandled = false;
 
         try
         {
             ct.ThrowIfCancellationRequested();
 
-            _hudAdapter.SetRunning("Capturing target window");
+            IReadOnlyList<ActionIntent> intents;
+            CapturedFrame before;
+            var targetHwnd = IntPtr.Zero;
 
-            var (before, targetHwnd) = CaptureTargetWindow(IntPtr.Zero);
-            if (before is null)
+            if (_localRouter.TryRoute(command, out var localIntents) && localIntents.Count > 0)
             {
-                RaiseStatus("No capturable, non-excluded target window was found.");
-                return;
+                // Local-first: a known simple directive never calls the cloud
+                // planner, so it works offline. It still goes through the
+                // mandatory SafetyPolicy gate and execute/settle/verify pipeline.
+                intents = localIntents;
+
+                // Best-effort baseline capture for verification; local commands
+                // must not be blocked by a missing target window.
+                var (captured, hwnd) = CaptureTargetWindow(IntPtr.Zero);
+                before = captured ?? EmptyFrame();
+                targetHwnd = hwnd;
+
+                var working = StatusNarrator.For(StatusPhase.Execute);
+                _hudAdapter.SetRunning(working);
+                RaiseStatus(working);
             }
+            else
+            {
+                if (!IsPlannerAvailable)
+                {
+                    // Fail fast: missing key is terminal for this command, not a
+                    // retry loop. The pill stays usable for later commands.
+                    terminalHandled = true;
+                    var noKey = StatusNarrator.For(StatusPhase.NoKey);
+                    RaiseStatus(noKey);
+                    _hudAdapter.SetIdle(noKey);
+                    return;
+                }
 
-            ct.ThrowIfCancellationRequested();
+                var looking = StatusNarrator.For(StatusPhase.Capture);
+                _hudAdapter.SetRunning(looking);
+                RaiseStatus(looking);
 
-            _hudAdapter.SetStatus("Grounding target window...");
-            var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
+                var (captured, hwnd) = CaptureTargetWindow(IntPtr.Zero);
+                if (captured is null)
+                {
+                    terminalHandled = true;
+                    var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                    RaiseStatus(cannotSee);
+                    _hudAdapter.SetIdle(cannotSee);
+                    return;
+                }
 
-            _hudAdapter.SetRunning("Planning action");
-            var intents = await PlanAsync(command, groundings, before, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
+                before = captured;
+                targetHwnd = hwnd;
+                ct.ThrowIfCancellationRequested();
+
+                var ground = StatusNarrator.For(StatusPhase.Ground);
+                _hudAdapter.SetRunning(ground);
+                RaiseStatus(ground);
+                var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+
+                var thinking = StatusNarrator.For(StatusPhase.Plan);
+                _hudAdapter.SetRunning(thinking);
+                RaiseStatus(thinking);
+                var planned = await PlanWithBoundedRetryAsync(command, groundings, before, ct)
+                    .ConfigureAwait(false);
+                if (planned is null)
+                {
+                    terminalHandled = true;
+                    var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                    RaiseStatus(transient);
+                    _hudAdapter.SetIdle(transient);
+                    return;
+                }
+
+                intents = planned;
+            }
 
             if (intents.Count == 0)
             {
-                RaiseStatus("Planner returned no intents.");
+                terminalHandled = true;
+                var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                RaiseStatus(transient);
+                _hudAdapter.SetIdle(transient);
                 return;
             }
 
@@ -228,6 +303,10 @@ public sealed class Orchestrator : IOrchestrator
                 var receipt = await ProcessIntentAsync(intent, before, targetHwnd, ct).ConfigureAwait(false);
                 if (receipt is null)
                 {
+                    terminalHandled = true;
+                    var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                    RaiseStatus(transient);
+                    _hudAdapter.SetIdle(transient);
                     return;
                 }
 
@@ -235,17 +314,38 @@ public sealed class Orchestrator : IOrchestrator
 
                 if (receipt.Status != ActionStatus.Success || !receipt.Verified)
                 {
+                    terminalHandled = true;
+                    var friendly = receipt.Blocked
+                        ? StatusNarrator.For(StatusPhase.Blocked)
+                        : IsCancellation(receipt)
+                            ? StatusNarrator.For(StatusPhase.Stopped)
+                            : StatusNarrator.For(StatusPhase.TransientFailure);
+                    RaiseStatus(friendly);
+                    _hudAdapter.SetIdle(friendly);
                     return;
                 }
             }
+
+            terminalHandled = true;
+            var done = StatusNarrator.For(StatusPhase.Success);
+            RaiseStatus(done);
+            _hudAdapter.SetIdle(done);
         }
         catch (OperationCanceledException) when (executionCts.IsCancellationRequested)
         {
-            RaiseStatus("Execution cancelled.");
+            terminalHandled = true;
+            var stopped = StatusNarrator.For(StatusPhase.Stopped);
+            RaiseStatus(stopped);
+            _hudAdapter.SetIdle(stopped);
         }
         catch (Exception ex)
         {
-            RaiseStatus($"Orchestration failed: {ex.Message}");
+            // Keep details in the local debug log; never surface them to the HUD.
+            Debug.WriteLine($"SplashDown orchestration failed: {ex}");
+            terminalHandled = true;
+            var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+            RaiseStatus(transient);
+            _hudAdapter.SetIdle(transient);
         }
         finally
         {
@@ -259,7 +359,13 @@ public sealed class Orchestrator : IOrchestrator
                 _pendingConfirmation = null;
             }
 
-            _hudAdapter.SetStatus("Ready");
+            if (!terminalHandled)
+            {
+                var idle = IsPlannerAvailable
+                    ? StatusNarrator.For(StatusPhase.Ready)
+                    : StatusNarrator.For(StatusPhase.ReadyNoKey);
+                _hudAdapter.SetIdle(idle);
+            }
         }
     }
 
@@ -302,7 +408,10 @@ public sealed class Orchestrator : IOrchestrator
                 ActionStatus.Failed,
                 null,
                 string.IsNullOrWhiteSpace(policy.Reason) ? "Blocked by safety policy." : policy.Reason,
-                false);
+                false)
+            {
+                Blocked = true
+            };
         }
 
         if (policy.Decision == PolicyDecision.NeedsConfirmation)
@@ -340,7 +449,9 @@ public sealed class Orchestrator : IOrchestrator
         ActionReceipt actionReceipt;
         try
         {
-            _hudAdapter.SetRunning($"Executing {intent.ActionType}");
+            var working = StatusNarrator.For(StatusPhase.Execute);
+            _hudAdapter.SetRunning(working);
+            RaiseStatus(working);
             actionReceipt = await ExecuteAsync(intent, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
@@ -384,7 +495,9 @@ public sealed class Orchestrator : IOrchestrator
         ScreenObservation? observation = null;
         try
         {
-            _hudAdapter.SetRunning("Waiting for screen to settle");
+            var checking = StatusNarrator.For(StatusPhase.Settle);
+            _hudAdapter.SetRunning(checking);
+            RaiseStatus(checking);
             observation = await _settleWatcher.WatchAsync().ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
@@ -406,8 +519,18 @@ public sealed class Orchestrator : IOrchestrator
 
         ct.ThrowIfCancellationRequested();
 
-        _hudAdapter.SetRunning("Verifying outcome", 100);
+        var verifying = StatusNarrator.For(StatusPhase.Verify);
+        _hudAdapter.SetRunning(verifying, 1);
+        RaiseStatus(verifying);
         var after = CaptureTargetWindow(targetHwnd).Frame;
+
+        // Local commands may not have a capturable target window; still run the
+        // verification step against the same baseline instead of skipping it.
+        if (before.PngBytes is null or { Length: 0 })
+        {
+            after = before;
+        }
+
         VerificationResult verification;
         if (after is null)
         {
@@ -464,7 +587,7 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         _hudAdapter.ShowConfirmation(description);
-        RaiseStatus($"Waiting for confirmation: {description}");
+        RaiseStatus(StatusNarrator.For(StatusPhase.Confirmation));
 
         try
         {
@@ -484,6 +607,52 @@ public sealed class Orchestrator : IOrchestrator
                 }
             }
         }
+    }
+
+    private async Task<IReadOnlyList<ActionIntent>?> PlanWithBoundedRetryAsync(
+        string command,
+        IReadOnlyList<UIElement>? grounding,
+        CapturedFrame before,
+        CancellationToken ct)
+    {
+        for (var attempt = 1; attempt <= MaxPlannerAttempts; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var planned = await PlanAsync(command, grounding, before, ct).ConfigureAwait(false);
+                if (planned.Count > 0 && !IsPlannerFallbackNoop(planned))
+                {
+                    return planned;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Transient provider/transport failure: fall through to the
+                // bounded next attempt. Internal details never reach the HUD.
+                Debug.WriteLine($"SplashDown planner attempt {attempt} failed: {ex.Message}");
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsPlannerFallbackNoop(IReadOnlyList<ActionIntent> intents)
+    {
+        if (intents.Count != 1)
+        {
+            return false;
+        }
+
+        var intent = intents[0];
+        return intent is not null &&
+               string.Equals(intent.ActionType, "noop", StringComparison.OrdinalIgnoreCase) &&
+               string.IsNullOrEmpty(intent.Target) &&
+               (intent.Parameters is null || intent.Parameters.Count == 0);
     }
 
     private async Task<IReadOnlyList<ActionIntent>> PlanAsync(
@@ -608,6 +777,16 @@ public sealed class Orchestrator : IOrchestrator
         }
     }
 
+    private static CapturedFrame EmptyFrame()
+    {
+        return new CapturedFrame(Array.Empty<byte>(), 0, 0, 0, 0, string.Empty);
+    }
+
+    private static bool IsCancellation(ExecutionReceipt receipt)
+    {
+        return receipt.Error?.Contains("Cancelled", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
     private void OnStopRequested()
     {
         CancellationTokenSource? execution;
@@ -628,7 +807,6 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         confirmation?.TrySetCanceled();
-        RaiseStatus("Stop requested; cancelling current execution.");
     }
 
     private void OnConfirmationDecided(bool approved)
@@ -644,7 +822,9 @@ public sealed class Orchestrator : IOrchestrator
 
     private void OnSettingsRequested()
     {
-        RaiseStatus("Settings requested (deferred to S-010).");
+        var status = StatusNarrator.For(StatusPhase.Settings);
+        RaiseStatus(status);
+        _hudAdapter.SetIdle(status);
     }
 
     private bool TryDequeuePrompt(out string command)
@@ -669,10 +849,8 @@ public sealed class Orchestrator : IOrchestrator
             _receipts.Add(receipt);
         }
 
-        var summary = BuildSummary(receipt);
-        RaiseStatus(summary);
-        _hudAdapter.SetStatus(summary);
-
+        // Receipt details (action names, mechanism names, errors) are internal.
+        // The friendly terminal status is emitted by the prompt pipeline.
         var handlers = ReceiptProduced;
         if (handlers is not null)
         {
@@ -698,17 +876,6 @@ public sealed class Orchestrator : IOrchestrator
             null,
             "Cancelled: stop requested.",
             false);
-    }
-
-    private static string BuildSummary(ExecutionReceipt receipt)
-    {
-        var mechanism = string.IsNullOrWhiteSpace(receipt.Mechanism)
-            ? string.Empty
-            : $" via {receipt.Mechanism}";
-        var error = string.IsNullOrWhiteSpace(receipt.Error)
-            ? string.Empty
-            : $" — {receipt.Error}";
-        return $"{receipt.Intent.ActionType} {receipt.Status}{mechanism}; verified={receipt.Verified}{error}";
     }
 
     private static string? ExtractMechanism(string? message)

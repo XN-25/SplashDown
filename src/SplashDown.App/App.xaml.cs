@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using SplashDown.Orchestration;
 
@@ -29,16 +30,20 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            // Startup failures must leave the pill visible and responsive.
-            _window.SetStatus($"Orchestrator failed to start: {ex.Message}", HudStatusColors.Error);
+            // Startup failures must leave the pill visible and responsive, with
+            // friendly copy only (details stay in the local debug log).
+            Debug.WriteLine($"SplashDown startup failed: {ex}");
+            _window.SetStatus("Something went wrong starting SplashDown.", HudStatusColors.Error);
         }
     }
 
     private void OnOrchestratorStatusChanged(string message)
     {
         var window = _window;
-        if (window is null)
+        if (window is null || window.IsRunning)
         {
+            // Running feedback is owned by the HUD running state; idle/terminal
+            // statuses arrive through HudOrchestratorAdapter.SetIdle.
             return;
         }
 

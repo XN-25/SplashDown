@@ -41,6 +41,11 @@ public sealed class HudOrchestratorAdapter : IHud
         RunOnUiThread(() => _window.SetStatus(text ?? string.Empty, ResolveStatusColor(text)));
     }
 
+    public void SetIdle(string text)
+    {
+        RunOnUiThread(() => _window.SetIdle(text ?? string.Empty, ResolveStatusColor(text)));
+    }
+
     public void SetRunning(string step, double? progress = null)
     {
         RunOnUiThread(() => _window.SetRunning(step, progress));
@@ -90,16 +95,19 @@ public sealed class HudOrchestratorAdapter : IHud
 
     private static Color ResolveStatusColor(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) ||
-            text.Trim().Equals("Ready", StringComparison.OrdinalIgnoreCase))
+        var trimmed = text?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0 ||
+            trimmed.StartsWith("Ready", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("Done.", StringComparison.OrdinalIgnoreCase))
         {
             return HudStatusColors.Ready;
         }
 
-        if (text.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("blocked", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("cancel", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("error", StringComparison.OrdinalIgnoreCase))
+        if (trimmed.Contains("can't", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("didn't work", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("Stopped", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("error", StringComparison.OrdinalIgnoreCase))
         {
             return HudStatusColors.Error;
         }
