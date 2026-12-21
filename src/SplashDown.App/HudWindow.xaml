@@ -316,6 +316,22 @@
             x:Name="InfoBrushProbe"
             Visibility="Collapsed"
             Background="{ThemeResource HudStatusInfo}" />
+        <Border
+            x:Name="AccentBlueBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudAccentBlue}" />
+        <Border
+            x:Name="AccentForegroundBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudAccentForeground}" />
+        <Border
+            x:Name="HairlineBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudHairline}" />
+        <Border
+            x:Name="TextSecondaryBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudTextSecondary}" />
 
         <Grid
             x:Name="PillHost"
@@ -540,7 +556,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- Settings panel: scrollable placeholder rows, shown only while expanded and not running. -->
+                    <!-- Settings panel: scrollable rows with an inline "Your AI" sub-form, shown only while expanded and not running. -->
                     <Border
                         x:Name="SettingsPanel"
                         Margin="0,8,0,0"
@@ -549,14 +565,15 @@
                         Visibility="Collapsed">
                         <ScrollViewer
                             x:Name="SettingsScrollViewer"
-                            MaxHeight="180"
+                            MaxHeight="320"
                             Margin="0,6,0,0"
                             HorizontalScrollBarVisibility="Disabled"
                             VerticalScrollBarVisibility="Auto">
                             <StackPanel>
+                                <StackPanel x:Name="SettingsRowsPanel">
                                 <Button
                                     Tag="ai"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="YourAiSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -565,7 +582,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Your AI" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Google Gemini 4 Live" />
+                                            <TextBlock x:Name="YourAiValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Gemini" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>
@@ -573,7 +590,7 @@
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
                                     Tag="voice"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="VoiceSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -582,7 +599,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Voice" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Off" />
+                                            <TextBlock x:Name="VoiceValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Off" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>
@@ -590,7 +607,7 @@
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
                                     Tag="askBefore"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="AskBeforeSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -599,7 +616,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Ask before" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Moving, sending, buying, deleting" />
+                                            <TextBlock x:Name="AskBeforeValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Moving, sending, buying, deleting" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>
@@ -607,7 +624,7 @@
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
                                     Tag="access"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="AccessSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -616,7 +633,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Access" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Everything is on" />
+                                            <TextBlock x:Name="AccessValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Everything is on" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>
@@ -624,7 +641,7 @@
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
                                     Tag="shortcut"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="ShortcutSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -633,7 +650,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Shortcut" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Ctrl+Alt+Space" />
+                                            <TextBlock x:Name="ShortcutValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Ctrl+Alt+Space" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>
@@ -641,7 +658,7 @@
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
                                     Tag="showIn"
-                                    Click="PlaceholderSetting_Click"
+                                    Click="ShowInSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -650,14 +667,14 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Show SplashDown in" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4">
-                                            <Border Style="{StaticResource SettingsChipStyle}">
-                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Tray" />
+                                            <Border x:Name="ShowInTrayChip" Style="{StaticResource SettingsChipStyle}">
+                                                <TextBlock x:Name="ShowInTrayText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Tray" />
                                             </Border>
-                                            <Border Style="{StaticResource SettingsChipStyle}">
-                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Taskbar" />
+                                            <Border x:Name="ShowInTaskbarChip" Style="{StaticResource SettingsChipStyle}">
+                                                <TextBlock x:Name="ShowInTaskbarText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Taskbar" />
                                             </Border>
-                                            <Border Style="{StaticResource SettingsChipStyle}" Background="{ThemeResource HudAccentBlue}" BorderBrush="{ThemeResource HudAccentBlue}">
-                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudAccentForeground}" Text="Both" />
+                                            <Border x:Name="ShowInBothChip" Style="{StaticResource SettingsChipStyle}" Background="{ThemeResource HudAccentBlue}" BorderBrush="{ThemeResource HudAccentBlue}">
+                                                <TextBlock x:Name="ShowInBothText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudAccentForeground}" Text="Both" />
                                             </Border>
                                         </StackPanel>
                                     </Grid>
@@ -677,7 +694,7 @@
                                         VerticalAlignment="Center"
                                         OffContent=""
                                         OnContent=""
-                                        Toggled="PlaceholderToggle_Toggled" />
+                                        Toggled="OpenAtLoginToggle_Toggled" />
                                 </Grid>
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
@@ -696,6 +713,100 @@
                                         </StackPanel>
                                     </Grid>
                                 </Button>
+                                </StackPanel>
+
+                                <!-- Inline "Your AI" sub-form inside the settings panel. -->
+                                <StackPanel
+                                    x:Name="AiSettingsPanel"
+                                    Padding="8,2,8,8"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                                    <Button
+                                        x:Name="AiBackButton"
+                                        Click="AiBackButton_Click"
+                                        HorizontalAlignment="Left"
+                                        Style="{StaticResource HudGhostButtonStyle}"
+                                        Content="&#x2039; Back" />
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Provider" />
+                                        <ComboBox
+                                            x:Name="AiProviderComboBox"
+                                            Grid.Column="1"
+                                            HorizontalAlignment="Stretch"
+                                            SelectionChanged="AiProviderComboBox_SelectionChanged">
+                                            <ComboBoxItem Content="Gemini" Tag="gemini" />
+                                            <ComboBoxItem Content="OpenRouter" Tag="openrouter" />
+                                            <ComboBoxItem Content="Nemotron" Tag="nemotron" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Model" />
+                                        <TextBox
+                                            x:Name="AiModelTextBox"
+                                            Grid.Column="1"
+                                            Height="32"
+                                            Padding="8,0"
+                                            VerticalContentAlignment="Center"
+                                            Background="Transparent"
+                                            BorderBrush="{ThemeResource HudHairline}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            FontFamily="Segoe UI Variable"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource HudTextPrimary}"
+                                            PlaceholderText="Model id"
+                                            TextWrapping="NoWrap" />
+                                    </Grid>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="API key" />
+                                        <PasswordBox
+                                            x:Name="AiApiKeyPasswordBox"
+                                            Grid.Column="1"
+                                            Height="32"
+                                            Padding="8,0"
+                                            VerticalContentAlignment="Center"
+                                            Background="Transparent"
+                                            BorderBrush="{ThemeResource HudHairline}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            FontFamily="Segoe UI Variable"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource HudTextPrimary}"
+                                            PlaceholderText="API key" />
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            x:Name="AiSaveButton"
+                                            Click="AiSaveButton_Click"
+                                            Content="Save"
+                                            Style="{StaticResource HudAccentButtonStyle}" />
+                                        <Button
+                                            x:Name="AiTestButton"
+                                            Click="AiTestButton_Click"
+                                            Content="Test connection"
+                                            Style="{StaticResource HudGhostButtonStyle}" />
+                                    </StackPanel>
+                                    <TextBlock
+                                        x:Name="AiConnectionResultText"
+                                        FontFamily="Segoe UI Variable"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource HudTextSecondary}"
+                                        MaxLines="2"
+                                        TextWrapping="Wrap"
+                                        Text="" />
+                                </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>

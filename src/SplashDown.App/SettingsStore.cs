@@ -1,0 +1,239 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+
+namespace SplashDown.App;
+
+/// <summary>
+/// Known AI provider ids and their non-secret defaults.
+/// </summary>
+public static class AiProviderCatalog
+{
+    public const string Gemini = "gemini";
+    public const string OpenRouter = "openrouter";
+    public const string Nemotron = "nemotron";
+
+    public static IReadOnlyList<string> All { get; } = [Gemini, OpenRouter, Nemotron];
+
+    public static string Normalize(string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId))
+        {
+            return Gemini;
+        }
+
+        var trimmed = providerId.Trim().ToLowerInvariant();
+        return All.Contains(trimmed, StringComparer.OrdinalIgnoreCase) ? trimmed : Gemini;
+    }
+
+    public static bool IsKnown(string? providerId)
+    {
+        return !string.IsNullOrWhiteSpace(providerId) &&
+               All.Contains(providerId.Trim(), StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static string DisplayName(string? providerId)
+    {
+        return Normalize(providerId) switch
+        {
+            OpenRouter => "OpenRouter",
+            Nemotron => "Nemotron",
+            _ => "Gemini"
+        };
+    }
+
+    public static string DefaultModel(string? providerId)
+    {
+        return Normalize(providerId) switch
+        {
+            OpenRouter => "openrouter/auto",
+            Nemotron => "nvidia/llama-3.1-nemotron-70b-instruct",
+            _ => "gemini-4-helium"
+        };
+    }
+}
+
+/// <summary>
+/// Non-secret preferences persisted to <c>settings.json</c>. API keys must
+/// never be added to this type; they live only in the OS credential vault.
+/// </summary>
+public sealed class AppSettings
+{
+    public string SelectedProvider { get; set; } = AiProviderCatalog.Gemini;
+
+    public Dictionary<string, string> ModelIds { get; set; } = CreateDefaultModels();
+
+    public string Theme { get; set; } = "System";
+
+    public string Shortcut { get; set; } = "Ctrl+Alt+Space";
+
+    public string ShowIn { get; set; } = "Both";
+
+    public bool OpenAtLogin { get; set; }
+
+    public bool VoiceEnabled { get; set; }
+
+    public string AskBefore { get; set; } = "Moving, sending, buying, deleting";
+
+    public string Access { get; set; } = "Everything is on";
+
+    public string GetModelId(string providerId)
+    {
+        var id = AiProviderCatalog.Normalize(providerId);
+        return ModelIds.TryGetValue(id, out var model) && !string.IsNullOrWhiteSpace(model)
+            ? model
+            : AiProviderCatalog.DefaultModel(id);
+    }
+
+    public void SetModelId(string providerId, string modelId)
+    {
+        var id = AiProviderCatalog.Normalize(providerId);
+        ModelIds[id] = string.IsNullOrWhiteSpace(modelId)
+            ? AiProviderCatalog.DefaultModel(id)
+            : modelId.Trim();
+    }
+
+    internal static Dictionary<string, string> CreateDefaultModels()
+    {
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [AiProviderCatalog.Gemini] = AiProviderCatalog.DefaultModel(AiProviderCatalog.Gemini),
+            [AiProviderCatalog.OpenRouter] = AiProviderCatalog.DefaultModel(AiProviderCatalog.OpenRouter),
+            [AiProviderCatalog.Nemotron] = AiProviderCatalog.DefaultModel(AiProviderCatalog.Nemotron)
+        };
+    }
+}
+
+/// <summary>
+/// Loads and saves non-secret preferences under
+/// <c>%LOCALAPPDATA%/SplashDown/settings.json</c>. API keys are never stored
+/// here.
+/// </summary>
+public sealed class SettingsStore
+{
+    public const string AppFolderName = "SplashDown";
+    public const string FileName = "settings.json";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly object _sync = new();
+    private readonly string _path;
+
+    public SettingsStore(string? path = null)
+    {
+        _path = string.IsNullOrWhiteSpace(path) ? DefaultPath : path;
+    }
+
+    public static string DefaultPath =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            AppFolderName,
+            FileName);
+
+    public string FilePath => _path;
+
+    public AppSettings Settings { get; private set; } = new();
+
+    public AppSettings Load()
+    {
+        lock (_sync)
+        {
+            if (!File.Exists(_path))
+            {
+                Settings = new AppSettings();
+                return Settings;
+            }
+
+            try
+            {
+                var json = File.ReadAllText(_path);
+                var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
+                Settings = Normalize(loaded);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Debug.WriteLine($"SplashDown settings load failed: {ex.GetType().Name}");
+                Settings = new AppSettings();
+            }
+
+            return Settings;
+        }
+    }
+
+    public void Save()
+    {
+        lock (_sync)
+        {
+            SaveCore(Settings);
+        }
+    }
+
+    public void Save(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        lock (_sync)
+        {
+            Settings = Normalize(settings);
+            SaveCore(Settings);
+        }
+    }
+
+    private void SaveCore(AppSettings settings)
+    {
+        var directory = Path.GetDirectoryName(_path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        File.WriteAllText(_path, json);
+    }
+
+    private static AppSettings Normalize(AppSettings? settings)
+    {
+        var normalized = settings ?? new AppSettings();
+        normalized.SelectedProvider = AiProviderCatalog.Normalize(normalized.SelectedProvider);
+
+        var models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (normalized.ModelIds is not null)
+        {
+            foreach (var pair in normalized.ModelIds)
+            {
+                if (!AiProviderCatalog.IsKnown(pair.Key) || string.IsNullOrWhiteSpace(pair.Value))
+                {
+                    continue;
+                }
+
+                models[AiProviderCatalog.Normalize(pair.Key)] = pair.Value.Trim();
+            }
+        }
+
+        foreach (var provider in AiProviderCatalog.All)
+        {
+            if (!models.ContainsKey(provider))
+            {
+                models[provider] = AiProviderCatalog.DefaultModel(provider);
+            }
+        }
+
+        normalized.ModelIds = models;
+        normalized.Theme = string.IsNullOrWhiteSpace(normalized.Theme) ? "System" : normalized.Theme.Trim();
+        normalized.Shortcut = string.IsNullOrWhiteSpace(normalized.Shortcut)
+            ? "Ctrl+Alt+Space"
+            : normalized.Shortcut.Trim();
+        normalized.ShowIn = string.IsNullOrWhiteSpace(normalized.ShowIn) ? "Both" : normalized.ShowIn.Trim();
+        normalized.AskBefore = string.IsNullOrWhiteSpace(normalized.AskBefore)
+            ? "Moving, sending, buying, deleting"
+            : normalized.AskBefore.Trim();
+        normalized.Access = string.IsNullOrWhiteSpace(normalized.Access)
+            ? "Everything is on"
+            : normalized.Access.Trim();
+        return normalized;
+    }
+}

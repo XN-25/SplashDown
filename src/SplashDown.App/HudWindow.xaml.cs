@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SplashDown.Orchestration;
 using WinRT;
 using Windows.Graphics;
 using Windows.System;
@@ -36,7 +37,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double BorderTraceSeconds = 5;
     private const double BorderTraceThickness = 1.5;
     private const double PillRadius = 28;
-    private const double SettingsPanelMaxHeight = 180;
+    private const double SettingsPanelMaxHeight = 320;
     private const double RunningPillWidth = 340;
     private const double RunningProgressTrackWidth = 160;
     private const double RunningProgressHighlightWidth = 56;
@@ -83,6 +84,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private readonly IntPtr _hwnd;
     private readonly HotkeySettings _hotkeySettings;
+    private SettingsStore? _settingsStore;
+    private AppSettings _settings = new();
+    private bool _loadingSettings;
+    private bool _isTestingConnection;
     private readonly ToolTip _hotkeyToolTip;
     private readonly WndProcDelegate _wndProcDelegate;
     private readonly WinEventDelegate _winEventDelegate;
@@ -148,6 +153,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 #pragma warning restore CS0067
     public event Action<bool>? ConfirmationDecided;
     public event Action<string>? PlaceholderSettingClicked;
+    public event Func<string, string, string?, AiSaveResult>? AiSaveRequested;
+    public event Func<string, string, string?, Task<AiTestResult>>? TestConnectionRequested;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -199,9 +206,22 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         SetTitle("SplashDown");
         SetStatus("Ready", HudStatusColors.Ready);
+        ApplySettingsToUi();
         UpdateActionLabels();
         ApplyStateVisuals(State);
         PositionWindow(_hwnd);
+    }
+
+    /// <summary>
+    /// Binds the non-secret preferences store to the settings rows and shows
+    /// the persisted values. API keys are never loaded into UI from disk.
+    /// </summary>
+    public void InitializeSettings(SettingsStore settingsStore)
+    {
+        ArgumentNullException.ThrowIfNull(settingsStore);
+        _settingsStore = settingsStore;
+        _settings = settingsStore.Settings;
+        ApplySettingsToUi();
     }
 
     public void SetTitle(string title)
@@ -617,13 +637,28 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void OnSettingsToggle_Click(object sender, RoutedEventArgs e)
     {
         _isSettingsOpen = !_isSettingsOpen;
-        UpdateLayoutForState();
+        if (!_isSettingsOpen)
+        {
+            CloseAiSubPanel();
+        }
+
+        RefreshSettingsPanelLayout();
     }
 
     private void UpdateLayoutForState()
     {
         ApplyStateVisuals(State);
         MorphPillToState();
+    }
+
+    private void RefreshSettingsPanelLayout()
+    {
+        ApplyStateVisuals(State);
+        MorphPillToState();
+        if (_isShown)
+        {
+            PositionWindow(_hwnd);
+        }
     }
 
     private void PlaceholderSetting_Click(object sender, RoutedEventArgs e)
@@ -634,11 +669,336 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void PlaceholderToggle_Toggled(object sender, RoutedEventArgs e)
+    private void YourAiSetting_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleSwitch toggle)
+        var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
+        SelectProviderInCombo(provider);
+        AiModelTextBox.Text = _settings.GetModelId(provider);
+        AiApiKeyPasswordBox.Password = string.Empty;
+        AiConnectionResultText.Text = string.Empty;
+        AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+        SettingsRowsPanel.Visibility = Visibility.Collapsed;
+        AiSettingsPanel.Visibility = Visibility.Visible;
+        SettingsScrollViewer.ChangeView(null, 0, null);
+        RefreshSettingsPanelLayout();
+        AiProviderComboBox.Focus(FocusState.Programmatic);
+    }
+
+    private void AiBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseAiSubPanel();
+        RefreshSettingsPanelLayout();
+    }
+
+    private void CloseAiSubPanel()
+    {
+        if (AiSettingsPanel is null || SettingsRowsPanel is null)
         {
-            PlaceholderSettingClicked?.Invoke(toggle.IsOn ? "login:on" : "login:off");
+            return;
+        }
+
+        AiSettingsPanel.Visibility = Visibility.Collapsed;
+        SettingsRowsPanel.Visibility = Visibility.Visible;
+        if (AiApiKeyPasswordBox is not null)
+        {
+            AiApiKeyPasswordBox.Password = string.Empty;
+        }
+
+        if (AiConnectionResultText is not null)
+        {
+            AiConnectionResultText.Text = string.Empty;
+        }
+    }
+
+    private void AiProviderComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSettings)
+        {
+            return;
+        }
+
+        var provider = SelectedProviderFromCombo();
+        if (provider is not null)
+        {
+            AiModelTextBox.Text = _settings.GetModelId(provider);
+        }
+
+        AiConnectionResultText.Text = string.Empty;
+    }
+
+    private string? SelectedProviderFromCombo()
+    {
+        if (AiProviderComboBox.SelectedItem is ComboBoxItem { Tag: string tag } &&
+            AiProviderCatalog.IsKnown(tag))
+        {
+            return AiProviderCatalog.Normalize(tag);
+        }
+
+        return null;
+    }
+
+    private void SelectProviderInCombo(string provider)
+    {
+        _loadingSettings = true;
+        try
+        {
+            foreach (var item in AiProviderComboBox.Items)
+            {
+                if (item is ComboBoxItem { Tag: string tag } &&
+                    string.Equals(tag, provider, StringComparison.OrdinalIgnoreCase))
+                {
+                    AiProviderComboBox.SelectedItem = item;
+                    return;
+                }
+            }
+
+            if (AiProviderComboBox.Items.Count > 0)
+            {
+                AiProviderComboBox.SelectedIndex = 0;
+            }
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
+    }
+
+    private void AiSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
+        var model = AiModelTextBox.Text.Trim();
+        var apiKey = AiApiKeyPasswordBox.Password;
+        var handler = AiSaveRequested;
+
+        AiSaveResult result;
+        if (handler is null)
+        {
+            result = new AiSaveResult(false, false, "Couldn't save your settings. Try again.");
+        }
+        else
+        {
+            try
+            {
+                result = handler(provider, model, apiKey);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"SplashDown AI settings save failed: {ex.GetType().Name}");
+                result = new AiSaveResult(false, false, "Couldn't save your settings. Try again.");
+            }
+        }
+
+        if (!result.Success)
+        {
+            ShowAiResult(result.Message, success: false);
+            return;
+        }
+
+        AiApiKeyPasswordBox.Password = string.Empty;
+        AiConnectionResultText.Text = string.Empty;
+        CloseAiSubPanel();
+        if (_settingsStore is not null)
+        {
+            _settings = _settingsStore.Settings;
+        }
+
+        ApplySettingsToUi();
+        RefreshSettingsPanelLayout();
+
+        // Drop the no-key idle nudge once a key is saved; otherwise keep the
+        // friendly setup hint visible.
+        var idle = result.PlannerAvailable
+            ? StatusNarrator.For(StatusPhase.Ready)
+            : StatusNarrator.For(StatusPhase.ReadyNoKey);
+        SetIdle(idle, HudStatusColors.Ready);
+    }
+
+    private async void AiTestButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isTestingConnection)
+        {
+            return;
+        }
+
+        var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
+        var model = AiModelTextBox.Text.Trim();
+        var apiKey = AiApiKeyPasswordBox.Password;
+        var handler = TestConnectionRequested;
+        if (handler is null)
+        {
+            ShowAiResult("Couldn't connect. Check the key/provider.", success: false);
+            return;
+        }
+
+        _isTestingConnection = true;
+        AiTestButton.IsEnabled = false;
+        AiSaveButton.IsEnabled = false;
+        AiConnectionResultText.Text = "Testing connection…";
+        AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+
+        try
+        {
+            var result = await handler(provider, model, apiKey);
+            var message = string.IsNullOrWhiteSpace(result?.Message)
+                ? "Couldn't connect. Check the key/provider."
+                : result.Message;
+            ShowAiResult(message, result?.Success == true);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown connection test failed: {ex.GetType().Name}");
+            ShowAiResult("Couldn't connect. Check the key/provider.", success: false);
+        }
+        finally
+        {
+            _isTestingConnection = false;
+            AiTestButton.IsEnabled = true;
+            AiSaveButton.IsEnabled = true;
+        }
+    }
+
+    private void ShowAiResult(string message, bool success)
+    {
+        AiConnectionResultText.Text = message;
+        var brush = ResolveStatusBrush(success ? HudStatusColors.Ready : HudStatusColors.Error);
+        if (brush is not null)
+        {
+            AiConnectionResultText.Foreground = brush;
+        }
+    }
+
+    private void VoiceSetting_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.VoiceEnabled = !_settings.VoiceEnabled;
+        PersistSettings();
+        ApplySettingsToUi();
+    }
+
+    private void AskBeforeSetting_Click(object sender, RoutedEventArgs e)
+    {
+        string[] options =
+        [
+            "Moving, sending, buying, deleting",
+            "Buying and deleting",
+            "Always ask"
+        ];
+        _settings.AskBefore = NextOption(options, _settings.AskBefore);
+        PersistSettings();
+        ApplySettingsToUi();
+    }
+
+    private void AccessSetting_Click(object sender, RoutedEventArgs e)
+    {
+        string[] options =
+        [
+            "Everything is on",
+            "Safe actions only"
+        ];
+        _settings.Access = NextOption(options, _settings.Access);
+        PersistSettings();
+        ApplySettingsToUi();
+    }
+
+    private void ShortcutSetting_Click(object sender, RoutedEventArgs e)
+    {
+        // Shortcut editing stays deferred; display the persisted value.
+        PersistSettings();
+        PlaceholderSettingClicked?.Invoke("shortcut");
+    }
+
+    private void ShowInSetting_Click(object sender, RoutedEventArgs e)
+    {
+        string[] options = ["Both", "Tray", "Taskbar"];
+        _settings.ShowIn = NextOption(options, _settings.ShowIn);
+        PersistSettings();
+        ApplySettingsToUi();
+    }
+
+    private void OpenAtLoginToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        _settings.OpenAtLogin = toggle.IsOn;
+        PersistSettings();
+        PlaceholderSettingClicked?.Invoke(toggle.IsOn ? "login:on" : "login:off");
+    }
+
+    private static string NextOption(string[] options, string? current)
+    {
+        var index = Array.FindIndex(
+            options,
+            option => string.Equals(option, current, StringComparison.OrdinalIgnoreCase));
+        return options[(index + 1) % options.Length];
+    }
+
+    private void PersistSettings()
+    {
+        if (_settingsStore is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _settingsStore.Save(_settings);
+            _settings = _settingsStore.Settings;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown settings save failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void ApplySettingsToUi()
+    {
+        _loadingSettings = true;
+        try
+        {
+            var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
+            YourAiValueText.Text =
+                $"{AiProviderCatalog.DisplayName(provider)} \u00B7 {_settings.GetModelId(provider)}";
+            VoiceValueText.Text = _settings.VoiceEnabled ? "On" : "Off";
+            AskBeforeValueText.Text = _settings.AskBefore;
+            AccessValueText.Text = _settings.Access;
+            ShortcutValueText.Text = _settings.Shortcut;
+            OpenAtLoginToggle.IsOn = _settings.OpenAtLogin;
+            UpdateShowInChips(_settings.ShowIn);
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
+    }
+
+    private void UpdateShowInChips(string? showIn)
+    {
+        if (ShowInTrayChip is null)
+        {
+            return;
+        }
+
+        var normalized = string.IsNullOrWhiteSpace(showIn) ? "Both" : showIn.Trim();
+        SetChipState(ShowInTrayChip, ShowInTrayText, normalized.Equals("Tray", StringComparison.OrdinalIgnoreCase));
+        SetChipState(ShowInTaskbarChip, ShowInTaskbarText, normalized.Equals("Taskbar", StringComparison.OrdinalIgnoreCase));
+        SetChipState(ShowInBothChip, ShowInBothText, normalized.Equals("Both", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void SetChipState(Border chip, TextBlock text, bool active)
+    {
+        if (active)
+        {
+            chip.Background = AccentBlueBrushProbe.Background;
+            chip.BorderBrush = AccentBlueBrushProbe.Background;
+            text.Foreground = AccentForegroundBrushProbe.Background;
+        }
+        else
+        {
+            chip.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            chip.BorderBrush = HairlineBrushProbe.Background;
+            text.Foreground = TextSecondaryBrushProbe.Background;
         }
     }
 
@@ -1000,7 +1360,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void RefreshThemeVisuals()
     {
         ApplyStatusBrush(_effectiveStatusColor);
+        UpdateShowInChips(_settings.ShowIn);
         UpdateShadowAppearance();
+        if (AiConnectionResultText is not null && string.IsNullOrEmpty(AiConnectionResultText.Text))
+        {
+            AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+        }
     }
 
     private void OnRootGridActualThemeChanged(FrameworkElement sender, object args)

@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Runtime UX Correctness + Human Status + Fail-Fast + Local-First Routing (S-009c) Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 299/299 passed across 7 test projects)
+- Phase: Settings + Credential Manager + Live Planner Reload (S-010) Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 322/322 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -44,10 +44,10 @@
 - S-009: Orchestrator loop — HUD events (PromptSubmitted/StopRequested/ConfirmationDecided/SettingsRequested) wire per-window capture -> grounding -> provider-router planning -> mandatory SafetyPolicy gate (Blocked stops, NeedsConfirmation awaits HUD decision) -> executor -> SettleWatcher -> target-window re-capture + diff/UIA-state verification; stop cancels current execution cleanly; all tests use in-memory fakes (no network/keys)
 - S-009b: Orchestrator wired to live HUD — OrchestratorBootstrapper composes real Win32WindowProvider/GroundingService/SafetyPolicy/ActionExecutor/SettleWatcher/SettleVerificationService + HudOrchestratorAdapter bridging HudWindow events/status; App.OnLaunched starts orchestrator and stops on exit; missing API key degrades to safe no-op planner (no crash)
 - S-009c: Runtime UX correctness + human-facing status + fail-fast + local-first routing — single running step text with fixed-track clipped bar below it, fixed pill size while running (TranslateTransform highlight, no layout animation); StatusNarrator friendly phase map only in HUD/StatusChanged; no-key fails fast once with idle nudge, transient planner errors bounded to 2 attempts; anchored LocalIntentRouter (local intents skip cloud but still pass SafetyPolicy + execute/settle/verify); tests cover router, fail-fast, status copy
+- S-010: Settings + real provider/key wiring + live planner reload - non-secret preferences persisted to %LOCALAPPDATA%/SplashDown/settings.json (selected provider, per-provider model id, theme, shortcut, show-in, open-at-login, voice, ask-before, access; API keys never written to disk/settings/code); API keys stored only in Windows Credential Manager via PasswordVault (SplashDown.<provider> resource, provider user name); in-pill "Your AI" sub-form (provider/model/API key, Save, Test connection, Back) with friendly result text; Save stores key, persists prefs, reloads the running planner thread-safely without restart, collapses the sub-form and clears the no-key nudge when a key is present; Test connection sends live "reply ok" through the selected provider and reports "Connected." or "Couldn't connect. Check the key/provider."; other settings rows persist toggles/cycles; tray deferred to optional S-011; unit tests use fake vault/secret store/transport (no network, no real keys)
 
 ## Planned
-- Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — DEFERRED indefinitely: settings are now self-contained in the pill (S-007k).
+- Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-010: settings + system tray + live API key entry (deferred; HUD/App wiring)
-- S-009c (runtime UX + human status + fail-fast + local-first routing) completed in this pass; see Completed Tasks
+- S-010 complete; tray deferred (S-011 optional).

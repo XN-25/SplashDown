@@ -7,7 +7,7 @@ namespace SplashDown.App;
 public partial class App : Application
 {
     private HudWindow? _window;
-    private IOrchestrator? _orchestrator;
+    private OrchestratorBootstrapper? _orchestrator;
     private CancellationTokenSource? _orchestratorCts;
 
     public App()
@@ -17,13 +17,19 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        var settingsStore = new SettingsStore();
+        settingsStore.Load();
+
         _window = new HudWindow();
+        _window.InitializeSettings(settingsStore);
+        _window.AiSaveRequested += OnAiSaveRequested;
+        _window.TestConnectionRequested += OnTestConnectionRequested;
         _window.Closed += OnWindowClosed;
         _window.ShowWithoutActivation();
 
         try
         {
-            _orchestrator = OrchestratorBootstrapper.Boot(_window);
+            _orchestrator = OrchestratorBootstrapper.Boot(_window, settingsStore: settingsStore);
             _orchestrator.StatusChanged += OnOrchestratorStatusChanged;
             _orchestratorCts = new CancellationTokenSource();
             _ = _orchestrator.StartAsync(_orchestratorCts.Token);
@@ -35,6 +41,22 @@ public partial class App : Application
             Debug.WriteLine($"SplashDown startup failed: {ex}");
             _window.SetStatus("Something went wrong starting SplashDown.", HudStatusColors.Error);
         }
+    }
+
+    private AiSaveResult OnAiSaveRequested(string providerId, string modelId, string? apiKey)
+    {
+        var orchestrator = _orchestrator;
+        return orchestrator is null
+            ? new AiSaveResult(false, false, "Couldn't save your settings. Try again.")
+            : orchestrator.SaveAiSettings(providerId, modelId, apiKey);
+    }
+
+    private Task<AiTestResult> OnTestConnectionRequested(string providerId, string modelId, string? apiKey)
+    {
+        var orchestrator = _orchestrator;
+        return orchestrator is null
+            ? Task.FromResult(new AiTestResult(false, "Couldn't connect. Check the key/provider."))
+            : orchestrator.TestConnectionAsync(providerId, modelId, apiKey);
     }
 
     private void OnOrchestratorStatusChanged(string message)
@@ -111,6 +133,8 @@ public partial class App : Application
         _window = null;
         if (window is not null)
         {
+            window.AiSaveRequested -= OnAiSaveRequested;
+            window.TestConnectionRequested -= OnTestConnectionRequested;
             window.Closed -= OnWindowClosed;
         }
     }

@@ -1,0 +1,349 @@
+using SplashDown.App;
+using SplashDown.Cloud;
+using SplashDown.Core.Interfaces;
+using SplashDown.Screen;
+
+namespace SplashDown.App.Tests;
+
+public class BootstrapperTests : IDisposable
+{
+    private readonly string _directory;
+    private readonly string _settingsPath;
+
+    public BootstrapperTests()
+    {
+        _directory = Path.Combine(
+            Path.GetTempPath(),
+            "SplashDown.App.Tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_directory);
+        _settingsPath = Path.Combine(_directory, "settings.json");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_directory))
+            {
+                Directory.Delete(_directory, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    private SettingsStore NewSettings(string selectedProvider = "gemini")
+    {
+        var store = new SettingsStore(_settingsPath);
+        store.Settings.SelectedProvider = selectedProvider;
+        store.Save();
+        return store;
+    }
+
+    [Fact]
+    public void KeyAbsent_UsesNoApiKeyPlanner()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: new FakeTransport("{}"));
+
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+        Assert.False(bootstrapper.IsPlannerAvailable);
+    }
+
+    [Fact]
+    public void KeyPresent_ForSelectedProvider_UsesRealCloudPlanner()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.True(bootstrapper.IsPlannerAvailable);
+        Assert.Equal("gemini", planner.Router.ProviderIds[0]);
+    }
+
+    [Fact]
+    public void KeyPresent_ForDifferentProvider_StillUsesNoApiKeyPlanner()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("openrouter"),
+            transport: new FakeTransport("{}"));
+
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+        Assert.False(bootstrapper.IsPlannerAvailable);
+    }
+
+    [Fact]
+    public void SelectedProvider_AppearsFirstInFallbackChain()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        secrets.Save("nemotron", "sk-nemotron-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("nemotron"),
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.Equal(["nemotron", "gemini"], planner.Router.ProviderIds);
+    }
+
+    [Fact]
+    public void ReloadPlanner_SwapsRealAndNoKeyPlannersAtomically()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: new FakeTransport("{}"));
+
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+        Assert.False(bootstrapper.IsPlannerAvailable);
+
+        secrets.Save("gemini", "sk-live-key");
+        bootstrapper.ReloadPlanner();
+
+        Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.True(bootstrapper.IsPlannerAvailable);
+
+        secrets.Delete("gemini");
+        bootstrapper.ReloadPlanner();
+
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+        Assert.False(bootstrapper.IsPlannerAvailable);
+    }
+
+    [Fact]
+    public void SaveAiSettings_StoresKeyInSecretStore_SavesNonSecretPrefs_AndReloadsPlanner()
+    {
+        const string key = "sk-saved-secret-value";
+        var secrets = new FakeProviderSecretStore();
+        var settings = NewSettings("gemini");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            settings,
+            transport: new FakeTransport("{}"));
+
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+
+        var result = bootstrapper.SaveAiSettings("openrouter", "test/model-id", key);
+
+        Assert.True(result.Success);
+        Assert.True(result.PlannerAvailable);
+        Assert.Equal("Saved.", result.Message);
+        Assert.True(secrets.TryRead("openrouter", out var storedKey));
+        Assert.Equal(key, storedKey);
+
+        var persistedSettings = File.ReadAllText(_settingsPath);
+        Assert.Contains("openrouter", persistedSettings, StringComparison.Ordinal);
+        Assert.Contains("test/model-id", persistedSettings, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, persistedSettings, StringComparison.Ordinal);
+
+        var reloaded = new SettingsStore(_settingsPath).Load();
+        Assert.Equal("openrouter", reloaded.SelectedProvider);
+        Assert.Equal("test/model-id", reloaded.GetModelId("openrouter"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.Equal("openrouter", planner.Router.ProviderIds[0]);
+        Assert.True(bootstrapper.IsPlannerAvailable);
+    }
+
+    [Fact]
+    public void SaveAiSettings_RequiresKeyWhenNoStoredKeyExists()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: new FakeTransport("{}"));
+
+        var result = bootstrapper.SaveAiSettings("gemini", "gemini-4-helium", "   ");
+
+        Assert.False(result.Success);
+        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
+        Assert.False(File.Exists(_settingsPath) && File.ReadAllText(_settingsPath).Contains("apiKey", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void SaveAiSettings_BlankKeyKeepsExistingStoredKey()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-existing");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("{}"));
+
+        var result = bootstrapper.SaveAiSettings("openrouter", "custom/model", "sk-new-key");
+
+        Assert.True(result.Success);
+        Assert.True(secrets.TryRead("openrouter", out var key));
+        Assert.Equal("sk-new-key", key);
+        Assert.True(secrets.TryRead("gemini", out var oldKey));
+        Assert.Equal("sk-existing", oldKey);
+    }
+
+    [Fact]
+    public async Task TestConnection_Success_UsesSelectedProviderAndReturnsConnected()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var transport = new FakeTransport("""{"intents":[{"actionType":"noop","target":""}]}""");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: transport);
+
+        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-test-model", "sk-typed-key");
+
+        Assert.True(result.Success);
+        Assert.Equal("Connected.", result.Message);
+        var request = Assert.Single(transport.Requests);
+        Assert.Contains("reply ok", request.Body, StringComparison.Ordinal);
+        Assert.Contains("gemini-test-model", request.Endpoint.ToString(), StringComparison.Ordinal);
+        Assert.Equal("sk-typed-key", request.Headers["x-goog-api-key"]);
+    }
+
+    [Fact]
+    public async Task TestConnection_TransportFailure_ReturnsFriendlyFailure()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var transport = new FakeTransport(
+            new CloudPlannerException("Provider 'gemini' request failed with status 401."));
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: transport);
+
+        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-4-helium", "sk-bad-key");
+
+        Assert.False(result.Success);
+        Assert.Equal("Couldn't connect. Check the key/provider.", result.Message);
+        Assert.Single(transport.Requests);
+    }
+
+    [Fact]
+    public async Task TestConnection_WithoutKey_DoesNotCallTransport()
+    {
+        var secrets = new FakeProviderSecretStore();
+        var transport = new FakeTransport("{}");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(),
+            transport: transport);
+
+        var result = await bootstrapper.TestConnectionAsync("openrouter", "openrouter/auto", "");
+
+        Assert.False(result.Success);
+        Assert.Equal("Couldn't connect. Check the key/provider.", result.Message);
+        Assert.Empty(transport.Requests);
+    }
+
+    [Fact]
+    public async Task SwitchablePlanner_WithCapturedFrame_PassesScreenshotToRealRouter()
+    {
+        var adapter = new RecordingAdapter();
+        var frame = new CapturedFrame([1, 2, 3, 4], 0, 0, 16, 16, "notepad");
+        var planner = new SwitchablePlanner(
+            new CloudPlanner(new ProviderRouter(new IProviderAdapter[] { adapter })),
+            () => frame);
+
+        var intent = await planner.PlanAsync("Click the OK button", []);
+
+        Assert.Equal("click_element", intent.ActionType);
+        var request = Assert.Single(adapter.Requests);
+        var screenshot = Assert.Single(request.Screenshots);
+        Assert.Equal(frame.PngBytes, screenshot);
+    }
+
+    private sealed class RecordingAdapter : IProviderAdapter
+    {
+        public List<PlannerRequest> Requests { get; } = [];
+
+        public string ProviderId => "gemini";
+
+        public ProviderCapabilities Capabilities => new(
+            SupportsImages: true,
+            SupportsVideo: true,
+            SupportsLiveAudio: false,
+            SupportsStructuredOutput: true,
+            SupportsToolCalling: true);
+
+        public Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            var intent = new SplashDown.Core.Models.ActionIntent
+            {
+                ActionType = "click_element",
+                Target = "btn-ok",
+                Parameters = new Dictionary<string, string>()
+            };
+            return Task.FromResult(new PlannerResponse(
+                new[] { intent },
+                false,
+                null));
+        }
+    }
+
+    private sealed class FakeProviderSecretStore : IProviderSecretStore
+    {
+        private readonly Dictionary<string, string> _keys = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Save(string providerId, string apiKey)
+        {
+            _keys[providerId.Trim().ToLowerInvariant()] = apiKey;
+        }
+
+        public bool TryRead(string providerId, out string apiKey)
+        {
+            return _keys.TryGetValue(providerId.Trim().ToLowerInvariant(), out apiKey!);
+        }
+
+        public bool Delete(string providerId)
+        {
+            return _keys.Remove(providerId.Trim().ToLowerInvariant());
+        }
+    }
+
+    private sealed class FakeTransport : ICloudTransport
+    {
+        private readonly string? _response;
+        private readonly Exception? _error;
+
+        public FakeTransport(string response)
+        {
+            _response = response;
+        }
+
+        public FakeTransport(Exception error)
+        {
+            _error = error;
+        }
+
+        public List<ProviderHttpRequest> Requests { get; } = [];
+
+        public Task<string> SendAsync(string requestBody, CancellationToken ct)
+        {
+            throw new NotSupportedException("Routed requests expected.");
+        }
+
+        public Task<string> SendAsync(ProviderHttpRequest request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            return _error is not null
+                ? Task.FromException<string>(_error)
+                : Task.FromResult(_response!);
+        }
+    }
+}

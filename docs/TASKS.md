@@ -56,3 +56,5 @@ S-009: orchestrator loop complete (HUD events -> per-window capture -> grounding
 S-009b orchestrator wired to HUD; next S-010 settings+tray+live-key.
 
 S-009c complete; next S-010 settings+tray+live-key.
+
+S-010 complete; tray deferred (S-011 optional).
