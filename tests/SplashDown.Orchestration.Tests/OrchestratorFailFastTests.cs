@@ -69,7 +69,7 @@ public class OrchestratorFailFastTests
                 tcs.TrySetResult(status);
             }
         };
-        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     private static Task<ExecutionReceipt> NextReceiptAsync(Orchestrator orchestrator)
@@ -77,7 +77,7 @@ public class OrchestratorFailFastTests
         var tcs = new TaskCompletionSource<ExecutionReceipt>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         orchestrator.ReceiptProduced += receipt => tcs.TrySetResult(receipt);
-        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     private static readonly string[] InternalTerms =
@@ -148,23 +148,23 @@ public class OrchestratorFailFastTests
             TestData.ClickIntent(),
             handler: (_, _) => throw new InvalidOperationException("transport offline"));
         var harness = new Harness(planner);
-        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+        var busy = StatusNarrator.For(StatusPhase.ServiceBusy);
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         var events = new List<string>();
         harness.Orchestrator.StatusChanged += events.Add;
-        var terminalTask = NextStatusAsync(harness.Orchestrator, transient);
+        var terminalTask = NextStatusAsync(harness.Orchestrator, busy);
 
         harness.Hud.RaisePrompt("click save");
         var terminal = await terminalTask;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(transient, terminal);
-        Assert.Equal(2, planner.Calls);
+        Assert.Equal(busy, terminal);
+        Assert.Equal(3, planner.Calls);
         Assert.Empty(harness.Executor.Executed);
         Assert.Empty(harness.Safety.Evaluated);
-        Assert.Equal(1, events.Count(status => status == transient));
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == transient);
+        Assert.Equal(1, events.Count(status => status == busy));
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == busy);
         AssertNoInternalTerms(events);
         AssertNoInternalTerms(harness.Hud.IdleStatuses);
     }
@@ -180,17 +180,17 @@ public class OrchestratorFailFastTests
         };
         var planner = new FakePlanner(noop);
         var harness = new Harness(planner);
-        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+        var busy = StatusNarrator.For(StatusPhase.ServiceBusy);
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
-        var terminalTask = NextStatusAsync(harness.Orchestrator, transient);
+        var terminalTask = NextStatusAsync(harness.Orchestrator, busy);
 
         harness.Hud.RaisePrompt("click save");
         var terminal = await terminalTask;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(transient, terminal);
-        Assert.Equal(2, planner.Calls);
+        Assert.Equal(busy, terminal);
+        Assert.Equal(3, planner.Calls);
         Assert.Empty(harness.Executor.Executed);
         Assert.Empty(harness.Safety.Evaluated);
     }

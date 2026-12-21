@@ -121,6 +121,7 @@ public class SettingsStoreTests : IDisposable
                 "Shortcut",
                 "ShowIn",
                 "Theme",
+                "ThinkingLevel",
                 "VoiceEnabled"
             ],
             names);

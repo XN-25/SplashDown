@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using SplashDown.Cloud;
 
 namespace SplashDown.App;
 
@@ -44,11 +45,7 @@ public static class AiProviderCatalog
 
     public static string DefaultModel(string? providerId)
     {
-        return Normalize(providerId) switch
-        {
-            Gemini => "gemini-helium",
-            _ => string.Empty
-        };
+        return ModelCatalog.DefaultModel(Normalize(providerId));
     }
 
     public static bool HasDefaultModel(string? providerId)
@@ -66,6 +63,12 @@ public sealed class AppSettings
     public string SelectedProvider { get; set; } = AiProviderCatalog.Gemini;
 
     public Dictionary<string, string> ModelIds { get; set; } = CreateDefaultModels();
+
+    /// <summary>
+    /// Reasoning/thinking level for providers that support it (Gemini).
+    /// Defaults to medium; OpenAI-compatible providers ignore it.
+    /// </summary>
+    public string ThinkingLevel { get; set; } = ModelCatalog.DefaultThinkingLevel;
 
     public string Theme { get; set; } = "System";
 
@@ -243,6 +246,7 @@ public sealed class SettingsStore
         }
 
         normalized.ModelIds = models;
+        normalized.ThinkingLevel = ModelCatalog.NormalizeThinkingLevel(normalized.ThinkingLevel);
         normalized.Theme = string.IsNullOrWhiteSpace(normalized.Theme) ? "System" : normalized.Theme.Trim();
         normalized.Shortcut = string.IsNullOrWhiteSpace(normalized.Shortcut)
             ? "Ctrl+Alt+Space"

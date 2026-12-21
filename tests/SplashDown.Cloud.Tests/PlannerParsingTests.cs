@@ -277,6 +277,7 @@ public class PlannerParsingTests
         Assert.Contains("grounding=1", line, StringComparison.Ordinal);
         Assert.Contains("schema=intents[actionType,target,parameters]", line, StringComparison.Ordinal);
         Assert.Contains("MUST return at least one concrete intent", line, StringComparison.Ordinal);
+        Assert.Contains("thinking_level=medium", line, StringComparison.Ordinal);
         Assert.Contains("screenshot=attached-bytes-omitted", line, StringComparison.Ordinal);
         Assert.DoesNotContain(key, line, StringComparison.Ordinal);
 
@@ -284,6 +285,63 @@ public class PlannerParsingTests
             "MUST return at least one concrete intent",
             transport.LastRequestBody!,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Gemini_ThinkingLevel_DefaultsToMedium_InGenerationConfig()
+    {
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+
+        await Gemini(transport).PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var generation = document.RootElement.GetProperty("generationConfig");
+        Assert.Equal(
+            "medium",
+            generation.GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+    }
+
+    [Fact]
+    public async Task Gemini_ThinkingLevel_Override_IsHonored_AndLogged()
+    {
+        var runLog = new RecordingRunLog();
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+        var adapter = new GeminiProviderAdapter(
+            transport,
+            TestSupport.GeminiEndpoint,
+            new FakeSecretStore("thinking-key"),
+            runLog,
+            thinkingLevel: "high");
+
+        await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        Assert.Equal(
+            "high",
+            document.RootElement
+                .GetProperty("generationConfig")
+                .GetProperty("thinkingConfig")
+                .GetProperty("thinkingLevel")
+                .GetString());
+
+        var requestLine = Assert.Single(
+            runLog.Lines,
+            line => line.Contains("[request:gemini]", StringComparison.Ordinal));
+        Assert.Contains("model=test-gemini", requestLine, StringComparison.Ordinal);
+        Assert.Contains("thinking_level=high", requestLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("thinking-key", requestLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Gemini_InvalidThinkingLevel_FallsBackToMedium()
+    {
+        var adapter = new GeminiProviderAdapter(
+            new RecordingTransport(TestSupport.PlanJson),
+            TestSupport.GeminiEndpoint,
+            new FakeSecretStore("k"),
+            thinkingLevel: "turbo");
+
+        Assert.Equal("medium", adapter.ThinkingLevel);
     }
 
     private sealed class RecordingRunLog : IRunLogSink

@@ -15,18 +15,19 @@ public class DefaultModelTests
     }
 
     [Theory]
-    [InlineData("openrouter")]
-    [InlineData("nemotron")]
-    public void OpenRouterAndNemotron_HaveNoGuessedDefaultModel(string providerId)
+    [InlineData("openrouter", "google/gemini-helium")]
+    [InlineData("nemotron", "nvidia/nemotron-3.5-lightning")]
+    public void EveryProvider_HasCatalogDefaultModel(string providerId, string expected)
     {
-        Assert.Equal(string.Empty, AiProviderCatalog.DefaultModel(providerId));
-        Assert.False(AiProviderCatalog.HasDefaultModel(providerId));
-        Assert.Equal(string.Empty, new AppSettings().GetModelId(providerId));
-        Assert.Equal(string.Empty, ProviderConfig.Default.Get(providerId).Model);
+        Assert.Equal(expected, AiProviderCatalog.DefaultModel(providerId));
+        Assert.True(AiProviderCatalog.HasDefaultModel(providerId));
+        Assert.Equal(expected, new AppSettings().GetModelId(providerId));
+        Assert.Equal(expected, ProviderConfig.Default.Get(providerId).Model);
+        Assert.Contains(expected, ModelCatalog.ModelsFor(providerId));
     }
 
     [Fact]
-    public void SettingsStore_LoadWithoutModels_OnlyDefaultsGemini()
+    public void SettingsStore_LoadWithoutModels_DefaultsEveryProvider()
     {
         var directory = Path.Combine(
             Path.GetTempPath(),
@@ -41,10 +42,10 @@ public class DefaultModelTests
             var loaded = new SettingsStore(path).Load();
 
             Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
-            Assert.Equal(string.Empty, loaded.GetModelId("openrouter"));
-            Assert.Equal(string.Empty, loaded.GetModelId("nemotron"));
-            Assert.False(loaded.ModelIds.ContainsKey("openrouter"));
-            Assert.False(loaded.ModelIds.ContainsKey("nemotron"));
+            Assert.Equal("google/gemini-helium", loaded.GetModelId("openrouter"));
+            Assert.Equal("nvidia/nemotron-3.5-lightning", loaded.GetModelId("nemotron"));
+            Assert.True(loaded.ModelIds.ContainsKey("openrouter"));
+            Assert.True(loaded.ModelIds.ContainsKey("nemotron"));
         }
         finally
         {
@@ -60,7 +61,7 @@ public class DefaultModelTests
     }
 
     [Fact]
-    public void SaveAiSettings_RejectsEmptyModel_ForProvidersWithoutDefaults()
+    public void SaveAiSettings_RejectsEmptyModel()
     {
         var directory = Path.Combine(
             Path.GetTempPath(),

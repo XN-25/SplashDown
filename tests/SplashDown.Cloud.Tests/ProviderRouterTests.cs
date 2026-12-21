@@ -181,6 +181,50 @@ public class ProviderRouterTests
     }
 
     [Fact]
+    public async Task PlanDetailedAsync_503_FallsBackToNextProvider_AndLogsHop()
+    {
+        var first = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerHttpException(503, "Provider 'gemini' request failed with status 503."));
+        var second = FakeProviderAdapter.Success("openrouter");
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { first, second },
+            runLog: runLog);
+
+        var response = await router.PlanDetailedAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        Assert.Equal(1, first.CallCount);
+        Assert.Equal(1, second.CallCount);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("fallback gemini->openrouter reason=503", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_503_WithNoAlternative_LogsNoneAndReturnsNoop()
+    {
+        var only = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerHttpException(503, "Provider 'gemini' request failed with status 503."));
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(new IProviderAdapter[] { only }, runLog: runLog);
+
+        var response = await router.PlanDetailedAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        Assert.Equal("noop", response.Intents[0].ActionType);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("fallback gemini->none reason=503", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Constructor_RequiresAtLeastOneAdapter()
     {
         Assert.Throws<ArgumentException>(

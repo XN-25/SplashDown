@@ -817,21 +817,26 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Model" />
-                                        <TextBox
-                                            x:Name="AiModelTextBox"
+                                        <ComboBox
+                                            x:Name="AiModelComboBox"
                                             Grid.Column="1"
-                                            Height="32"
-                                            Padding="8,0"
-                                            VerticalContentAlignment="Center"
-                                            Background="Transparent"
-                                            BorderBrush="{ThemeResource HudHairline}"
-                                            BorderThickness="1"
-                                            CornerRadius="8"
-                                            FontFamily="Segoe UI Variable"
-                                            FontSize="12"
-                                            Foreground="{ThemeResource HudTextPrimary}"
-                                            PlaceholderText="Model id"
-                                            TextWrapping="NoWrap" />
+                                            HorizontalAlignment="Stretch"
+                                            IsEditable="True"
+                                            PlaceholderText="Model id" />
+                                    </Grid>
+                                    <Grid
+                                        x:Name="AiThinkingRow"
+                                        ColumnSpacing="8"
+                                        Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Thinking" />
+                                        <ComboBox
+                                            x:Name="AiThinkingComboBox"
+                                            Grid.Column="1"
+                                            HorizontalAlignment="Stretch" />
                                     </Grid>
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>

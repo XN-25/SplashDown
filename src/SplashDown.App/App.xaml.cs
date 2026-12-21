@@ -55,12 +55,16 @@ public partial class App : Application
         }
     }
 
-    private AiSaveResult OnAiSaveRequested(string providerId, string modelId, string? apiKey)
+    private AiSaveResult OnAiSaveRequested(
+        string providerId,
+        string modelId,
+        string? apiKey,
+        string? thinkingLevel)
     {
         var orchestrator = _orchestrator;
         return orchestrator is null
             ? new AiSaveResult(false, false, "Couldn't save your settings. Try again.")
-            : orchestrator.SaveAiSettings(providerId, modelId, apiKey);
+            : orchestrator.SaveAiSettings(providerId, modelId, apiKey, thinkingLevel);
     }
 
     private Task<AiTestResult> OnTestConnectionRequested(string providerId, string modelId, string? apiKey)

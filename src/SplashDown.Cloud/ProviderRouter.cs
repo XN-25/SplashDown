@@ -89,8 +89,12 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             $"providers={string.Join(',', _adapters.Select(adapter => adapter.ProviderId))} " +
             $"screenshots={request.Screenshots.Count} video={request.VideoClip is not null}");
 
-        foreach (var adapter in _adapters)
+        for (var index = 0; index < _adapters.Count; index++)
         {
+            var adapter = _adapters[index];
+            var nextProvider = index + 1 < _adapters.Count
+                ? _adapters[index + 1].ProviderId
+                : null;
             ct.ThrowIfCancellationRequested();
 
             try
@@ -139,17 +143,27 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                 _runLog?.LogException(
                     "router",
                     ex,
-                    $"provider={adapter.ProviderId} fallback=none");
+                    $"provider={adapter.ProviderId} fallback=none reason={ex.StatusCode}");
                 throw;
             }
             catch (Exception ex)
             {
-                // Rate limit, transport failure or malformed output: log it and
-                // try the next provider in the chain.
+                // Rate limit, server error, timeout or transport failure: hop to
+                // the next configured provider (already key-filtered).
+                var reason = ex switch
+                {
+                    CloudPlannerHttpException http => http.StatusCode.ToString(),
+                    CloudPlannerRateLimitException => "429",
+                    OperationCanceledException => "timeout",
+                    _ => ex.GetType().Name
+                };
+                _runLog?.Log(
+                    "router",
+                    $"fallback {adapter.ProviderId}->{nextProvider ?? "none"} reason={reason}");
                 _runLog?.LogException(
                     "router",
                     ex,
-                    $"provider={adapter.ProviderId} fallback=next");
+                    $"provider={adapter.ProviderId} fallback={(nextProvider is null ? "none" : "next")}");
             }
         }
 

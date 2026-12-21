@@ -161,7 +161,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 #pragma warning restore CS0067
     public event Action<bool>? ConfirmationDecided;
     public event Action<string>? PlaceholderSettingClicked;
-    public event Func<string, string, string?, AiSaveResult>? AiSaveRequested;
+    public event Func<string, string, string?, string?, AiSaveResult>? AiSaveRequested;
     public event Func<string, string, string?, Task<AiTestResult>>? TestConnectionRequested;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -813,7 +813,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
         UpdateProviderKeyIndicators();
         SelectProviderInCombo(provider);
-        AiModelTextBox.Text = _settings.GetModelId(provider);
+        LoadModelChoices(provider);
+        LoadThinkingChoices(provider);
         AiApiKeyPasswordBox.Password = string.Empty;
         AiConnectionResultText.Text = string.Empty;
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
@@ -960,12 +961,68 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var provider = SelectedProviderFromCombo();
         if (provider is not null)
         {
-            AiModelTextBox.Text = _settings.GetModelId(provider);
+            LoadModelChoices(provider);
+            LoadThinkingChoices(provider);
             UpdateAiKeyStatus(provider);
         }
 
         AiConnectionResultText.Text = string.Empty;
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+    }
+
+    /// <summary>
+    /// Reloads the editable model combo for the provider and selects the saved
+    /// model (or the catalog default). A saved custom id stays as typed text.
+    /// </summary>
+    private void LoadModelChoices(string provider)
+    {
+        if (AiModelComboBox is null)
+        {
+            return;
+        }
+
+        var models = ModelCatalog.ModelsFor(provider).ToList();
+        AiModelComboBox.ItemsSource = models;
+
+        var saved = _settings.GetModelId(provider);
+        if (string.IsNullOrWhiteSpace(saved))
+        {
+            saved = ModelCatalog.DefaultModel(provider);
+        }
+
+        if (!string.IsNullOrWhiteSpace(saved) &&
+            models.Contains(saved, StringComparer.Ordinal))
+        {
+            AiModelComboBox.SelectedItem = saved;
+        }
+        else
+        {
+            AiModelComboBox.SelectedItem = null;
+            AiModelComboBox.Text = saved;
+        }
+    }
+
+    /// <summary>
+    /// Shows the thinking level only for providers that support it and selects
+    /// the persisted level (default medium).
+    /// </summary>
+    private void LoadThinkingChoices(string provider)
+    {
+        if (AiThinkingRow is null || AiThinkingComboBox is null)
+        {
+            return;
+        }
+
+        if (!ModelCatalog.SupportsThinking(provider))
+        {
+            AiThinkingRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        AiThinkingRow.Visibility = Visibility.Visible;
+        AiThinkingComboBox.ItemsSource = ModelCatalog.ThinkingLevels.ToList();
+        AiThinkingComboBox.SelectedItem =
+            ModelCatalog.NormalizeThinkingLevel(_settings.ThinkingLevel);
     }
 
     private void UpdateProviderKeyIndicators()
@@ -1058,7 +1115,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void AiSaveButton_Click(object sender, RoutedEventArgs e)
     {
         var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
-        var model = AiModelTextBox.Text.Trim();
+        var model = (AiModelComboBox.Text ?? string.Empty).Trim();
+        var thinking = AiThinkingRow?.Visibility == Visibility.Visible
+            ? AiThinkingComboBox.SelectedItem as string
+            : null;
         var apiKey = AiApiKeyPasswordBox.Password;
         var handler = AiSaveRequested;
 
@@ -1071,7 +1131,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                result = handler(provider, model, apiKey);
+                result = handler(provider, model, apiKey, thinking);
             }
             catch (Exception ex)
             {
@@ -1115,7 +1175,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
-        var model = AiModelTextBox.Text.Trim();
+        var model = (AiModelComboBox.Text ?? string.Empty).Trim();
         var apiKey = AiApiKeyPasswordBox.Password;
         var handler = TestConnectionRequested;
         if (handler is null)

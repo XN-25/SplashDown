@@ -22,7 +22,8 @@ public enum StatusPhase
     Stopped,
     Settings,
     CannotSeeWindow,
-    EmptyPlan
+    EmptyPlan,
+    ServiceBusy
 }
 
 /// <summary>
@@ -50,6 +51,8 @@ public static class StatusNarrator
             StatusPhase.Settings => "Settings will be available soon.",
             StatusPhase.CannotSeeWindow => "I can't see a window to work with.",
             StatusPhase.EmptyPlan => "I couldn't work out how to do that on this screen.",
+            StatusPhase.ServiceBusy =>
+                "The AI service is busy right now. Try again, or add a backup AI in Settings.",
             _ => "Ready"
         };
     }

@@ -59,7 +59,7 @@ public class PersistenceTests : IDisposable
         Assert.Equal("openrouter", reloaded.SelectedProvider);
         Assert.Equal("custom/model-v1", reloaded.GetModelId("openrouter"));
         Assert.Equal("gemini-helium", reloaded.GetModelId("gemini"));
-        Assert.Equal(string.Empty, reloaded.GetModelId("nemotron"));
+        Assert.Equal("nvidia/nemotron-3.5-lightning", reloaded.GetModelId("nemotron"));
 
         var json = File.ReadAllText(_settingsPath);
         Assert.DoesNotContain(key, json, StringComparison.Ordinal);
@@ -149,6 +149,21 @@ public class PersistenceTests : IDisposable
         Assert.Equal("gemini", planner.Router.ProviderIds[0]);
         Assert.Equal("gemini-saved", restartedSettings.Settings.GetModelId("gemini"));
         Assert.True(restarted.HasKeyForProvider("gemini"));
+    }
+
+    [Fact]
+    public void ThinkingLevel_DefaultsToMedium_RoundTrips_AndNormalizesUnknown()
+    {
+        var store = new SettingsStore(_settingsPath);
+        Assert.Equal("medium", store.Load().ThinkingLevel);
+
+        store.Settings.ThinkingLevel = "high";
+        store.Save();
+        Assert.Equal("high", new SettingsStore(_settingsPath).Load().ThinkingLevel);
+
+        store.Settings.ThinkingLevel = "not-a-level";
+        store.Save();
+        Assert.Equal("medium", new SettingsStore(_settingsPath).Load().ThinkingLevel);
     }
 
     private sealed class FakeCredentialVault : ICredentialVault

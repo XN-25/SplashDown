@@ -29,8 +29,11 @@ public sealed class Orchestrator : IOrchestrator
     private readonly ILocalIntentRouter _localRouter;
     private readonly IRunLog? _runLog;
 
-    private const int MaxPlannerAttempts = 2;
-    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(20);
+    private const int MaxPlannerAttempts = 3;
+    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
+
+    /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
+    public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
@@ -311,13 +314,14 @@ public sealed class Orchestrator : IOrchestrator
 
                 if (planned.FailurePhase is { } failurePhase)
                 {
-                    // Empty plan: the model replied but produced no action.
-                    // Non-retryable by design.
                     terminalHandled = true;
-                    _runLog?.Log("result", $"status=empty-intents phase={failurePhase}");
-                    var emptyCopy = StatusNarrator.For(failurePhase);
-                    RaiseStatus(emptyCopy);
-                    _hudAdapter.SetIdle(emptyCopy);
+                    var reason = failurePhase == StatusPhase.EmptyPlan
+                        ? "empty-intents"
+                        : "providers-busy";
+                    _runLog?.Log("result", $"status={reason} phase={failurePhase}");
+                    var failureCopy = StatusNarrator.For(failurePhase);
+                    RaiseStatus(failureCopy);
+                    _hudAdapter.SetIdle(failureCopy);
                     return;
                 }
 
@@ -716,6 +720,16 @@ public sealed class Orchestrator : IOrchestrator
         {
             ct.ThrowIfCancellationRequested();
 
+            if (attempt > 1)
+            {
+                // Exponential backoff between retries: 1s, then 2s.
+                var delay = TimeSpan.FromSeconds(attempt - 1);
+                _runLog?.Log(
+                    "plan",
+                    $"backoff {delay.TotalSeconds:0}s before attempt={attempt}");
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+
             // Bound each attempt individually so retries can never stack long
             // transport timeouts.
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -780,7 +794,7 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         _runLog?.Log("plan", "all attempts failed");
-        return null;
+        return new PlanOutcome(Array.Empty<ActionIntent>(), null, StatusPhase.ServiceBusy);
     }
 
     /// <summary>

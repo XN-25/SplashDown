@@ -220,7 +220,41 @@ internal sealed class FakeProviderAdapter : IProviderAdapter
     private static ProviderCapabilities CapabilitiesFor(string providerId)
     {
         return string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase)
-            ? new ProviderCapabilities(true, true, false, true, true)
+            ? new ProviderCapabilities(true, true, false, true, true, true)
             : new ProviderCapabilities(true, false, false, true, true);
+    }
+}
+
+internal sealed class RecordingRunLog : IRunLogSink
+{
+    public List<string> Lines { get; } = [];
+
+    public string? LastRawResponse => null;
+
+    public string? LastError => null;
+
+    public void RegisterSecret(string? secret)
+    {
+    }
+
+    public void Log(string phase, string message)
+    {
+        Lines.Add($"[{phase}] {message}");
+    }
+
+    public void LogException(string phase, Exception exception, string? context = null)
+    {
+        Lines.Add($"[{phase}] exception: {exception.GetType().Name}: {exception.Message} ({context})");
+    }
+
+    public void LogRawResponse(string provider, string model, string? rawText)
+    {
+        Lines.Add($"[response] provider={provider} model={model} raw={rawText}");
+    }
+
+    public string ReadTail(int maxLines = 50)
+    {
+        var start = Math.Max(0, Lines.Count - maxLines);
+        return string.Join(Environment.NewLine, Lines.Skip(start));
     }
 }

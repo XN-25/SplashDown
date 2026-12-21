@@ -12,9 +12,13 @@ public class ProviderAdapterTests
         var openRouter = CreateOpenRouter(new RecordingTransport(TestSupport.PlanJson));
         var nemotron = CreateNemotron(new RecordingTransport(TestSupport.PlanJson));
 
-        Assert.Equal(new ProviderCapabilities(true, true, false, true, true), gemini.Capabilities);
+        Assert.Equal(new ProviderCapabilities(true, true, false, true, true, true), gemini.Capabilities);
         Assert.Equal(new ProviderCapabilities(true, false, false, true, true), openRouter.Capabilities);
         Assert.Equal(new ProviderCapabilities(true, false, false, true, true), nemotron.Capabilities);
+
+        Assert.True(gemini.Capabilities.SupportsThinking);
+        Assert.False(openRouter.Capabilities.SupportsThinking);
+        Assert.False(nemotron.Capabilities.SupportsThinking);
 
         Assert.True(gemini.Capabilities.SupportsVideo);
         Assert.False(openRouter.Capabilities.SupportsVideo);

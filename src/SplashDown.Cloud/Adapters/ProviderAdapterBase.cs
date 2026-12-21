@@ -159,7 +159,10 @@ public abstract class ProviderAdapterBase : IProviderAdapter
     /// Logs the outgoing planner request shape for diagnostics. Screenshot
     /// bytes and API keys are never included.
     /// </summary>
-    protected void LogOutgoingRequest(PlannerRequest request, string schemaShape)
+    protected void LogOutgoingRequest(
+        PlannerRequest request,
+        string schemaShape,
+        string? thinkingLevel = null)
     {
         var command = request.UserCommand ?? string.Empty;
         if (command.Length > 200)
@@ -167,9 +170,13 @@ public abstract class ProviderAdapterBase : IProviderAdapter
             command = command[..200] + "…";
         }
 
+        var thinking = string.IsNullOrWhiteSpace(thinkingLevel)
+            ? string.Empty
+            : $" thinking_level={thinkingLevel}";
+
         RunLog?.Log(
             $"request:{ProviderId}",
-            $"provider={ProviderId} model={Endpoint.Model} " +
+            $"provider={ProviderId} model={Endpoint.Model}{thinking} " +
             $"command=\"{command}\" grounding={request.Grounding.Count} " +
             $"screenshots={request.Screenshots.Count} screenshot=attached-bytes-omitted " +
             $"schema={schemaShape} system=\"{SystemInstructions}\"");

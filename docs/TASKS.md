@@ -66,3 +66,5 @@ S-010c complete.
 S-010d complete.
 
 S-010e complete.
+
+S-010f complete (combined resilience + settings dropdowns).

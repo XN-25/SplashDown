@@ -288,7 +288,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var diagnostics = runLog ?? new FileRunLog();
         var httpClient = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(30)
+            Timeout = TimeSpan.FromSeconds(45)
         };
 
         var exclusion = new ExclusionList();
@@ -361,7 +361,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var diagnostics = runLog ?? new NullRunLog();
         var httpClient = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(30)
+            Timeout = TimeSpan.FromSeconds(45)
         };
 
         var planner = new SwitchablePlanner(
@@ -405,6 +405,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         _runLog.Log(
             "planner",
             $"reload selected={selected} model=\"{settings.GetModelId(selected)}\" " +
+            $"thinking=\"{settings.ThinkingLevel}\" " +
             $"keyPresent={HasKeyForProvider(selected)}");
         var next = CreatePlanner(
             _secretStore,
@@ -424,7 +425,11 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     /// Persists provider/model preferences, stores any non-empty API key in the
     /// credential vault, and reloads the planner.
     /// </summary>
-    public AiSaveResult SaveAiSettings(string providerId, string modelId, string? apiKey)
+    public AiSaveResult SaveAiSettings(
+        string providerId,
+        string modelId,
+        string? apiKey,
+        string? thinkingLevel = null)
     {
         if (!AiProviderCatalog.IsKnown(providerId))
         {
@@ -465,6 +470,11 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             var settings = _settingsStore.Settings;
             settings.SelectedProvider = provider;
             settings.SetModelId(provider, model);
+            if (!string.IsNullOrWhiteSpace(thinkingLevel))
+            {
+                settings.ThinkingLevel = ModelCatalog.NormalizeThinkingLevel(thinkingLevel);
+            }
+
             _settingsStore.Save();
         }
         catch (Exception ex)
@@ -477,7 +487,9 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         _runLog.Log(
             "settings",
-            $"saved provider={provider} model=\"{model}\" keyUpdated={!string.IsNullOrWhiteSpace(trimmedKey)}");
+            $"saved provider={provider} model=\"{model}\" " +
+            $"thinking=\"{_settingsStore.Settings.ThinkingLevel}\" " +
+            $"keyUpdated={!string.IsNullOrWhiteSpace(trimmedKey)}");
         ReloadPlanner();
         return new AiSaveResult(true, IsPlannerAvailable, "Saved.");
     }
@@ -533,7 +545,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             tracking,
             BuildEndpoint(provider, model),
             new StaticSecretStore(key),
-            _runLog);
+            _runLog,
+            _settingsStore.Settings.ThinkingLevel);
 
         try
         {
@@ -626,7 +639,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
             var model = settings.GetModelId(providerId);
             var endpoint = BuildEndpoint(providerId, model);
-            adapters.Add(CreateAdapter(providerId, transport, endpoint, keyStore, runLog));
+            adapters.Add(
+                CreateAdapter(
+                    providerId,
+                    transport,
+                    endpoint,
+                    keyStore,
+                    runLog,
+                    settings.ThinkingLevel));
             adapterSummary.Add($"{providerId}:{model}");
         }
 
@@ -668,11 +688,17 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         ICloudTransport transport,
         ProviderEndpoint endpoint,
         ISecretStore keyStore,
-        IRunLog runLog)
+        IRunLog runLog,
+        string thinkingLevel)
     {
         return providerId switch
         {
-            AiProviderCatalog.Gemini => new GeminiProviderAdapter(transport, endpoint, keyStore, runLog),
+            AiProviderCatalog.Gemini => new GeminiProviderAdapter(
+                transport,
+                endpoint,
+                keyStore,
+                runLog,
+                thinkingLevel),
             AiProviderCatalog.OpenRouter => new OpenRouterProviderAdapter(transport, endpoint, keyStore, runLog),
             AiProviderCatalog.Nemotron => new NemotronProviderAdapter(transport, endpoint, keyStore, runLog),
             _ => throw new ArgumentException($"Unknown provider '{providerId}'.", nameof(providerId))

@@ -103,7 +103,7 @@ public class ResponseSurfacingTests
                 tcs.TrySetResult(status);
             }
         };
-        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -197,15 +197,15 @@ public class ResponseSurfacingTests
         var planner = new FakeDetailedPlanner(
             error: new InvalidOperationException("transport offline"));
         var harness = new Harness(planner);
-        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
-        var failed = NextTerminalAsync(harness.Hud, transient);
+        var busy = StatusNarrator.For(StatusPhase.ServiceBusy);
+        var failed = NextTerminalAsync(harness.Hud, busy);
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
         await failed;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == transient);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == busy);
         Assert.DoesNotContain(
             harness.Hud.IdleStatuses,
             status => status.Contains("transport offline", StringComparison.OrdinalIgnoreCase));
@@ -244,19 +244,28 @@ public class ResponseSurfacingTests
             errorSequence:
             [
                 new CloudPlannerRateLimitException("Provider 'gemini' rate-limited the request."),
+                new CloudPlannerRateLimitException("Provider 'gemini' rate-limited the request."),
                 new CloudPlannerRateLimitException("Provider 'gemini' rate-limited the request.")
             ]);
         var harness = new Harness(planner);
-        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
-        var failed = NextTerminalAsync(harness.Hud, transient);
+        var busy = StatusNarrator.For(StatusPhase.ServiceBusy);
+        var failed = NextTerminalAsync(harness.Hud, busy);
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
         await failed;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(2, planner.Calls);
-        Assert.Single(harness.Hud.IdleStatuses.Where(status => status == transient));
+        Assert.Equal(3, planner.Calls);
+        Assert.Single(harness.Hud.IdleStatuses.Where(status => status == busy));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("backoff 1s", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("backoff 2s", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PerAttemptTimeout_Is45Seconds()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(45), Orchestrator.PlannerAttemptTimeout);
     }
 
     [Fact]

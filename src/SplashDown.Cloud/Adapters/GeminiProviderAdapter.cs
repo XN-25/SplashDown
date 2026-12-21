@@ -16,13 +16,17 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
         SupportsVideo: true,
         SupportsLiveAudio: false,
         SupportsStructuredOutput: true,
-        SupportsToolCalling: true);
+        SupportsToolCalling: true,
+        SupportsThinking: true);
+
+    private readonly string _thinkingLevel;
 
     public GeminiProviderAdapter(
         ICloudTransport transport,
         ProviderEndpoint? endpoint = null,
         ISecretStore? secretStore = null,
-        IRunLogSink? runLog = null)
+        IRunLogSink? runLog = null,
+        string? thinkingLevel = null)
         : base(
             "gemini",
             CapabilitySet,
@@ -31,7 +35,11 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             secretStore,
             runLog)
     {
+        _thinkingLevel = ModelCatalog.NormalizeThinkingLevel(thinkingLevel);
     }
+
+    /// <summary>Thinking level sent to Gemini (default medium).</summary>
+    public string ThinkingLevel => _thinkingLevel;
 
     public override async Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
     {
@@ -49,7 +57,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
             var video = SelectVideo(request);
             var body = SafeJson.Serialize(BuildRequestBody(SafeJson.Sanitize(request), video));
-            LogOutgoingRequest(request, "intents[actionType,target,parameters]");
+            LogOutgoingRequest(request, "intents[actionType,target,parameters]", _thinkingLevel);
 
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (apiKey is not null)
@@ -137,7 +145,11 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             {
                 responseMimeType = "application/json",
                 responseSchema = BuildResponseSchema(),
-                temperature = 0
+                temperature = 0,
+                thinkingConfig = new
+                {
+                    thinkingLevel = _thinkingLevel
+                }
             }
         };
     }

@@ -10,4 +10,5 @@ public sealed record ProviderCapabilities(
     bool SupportsVideo,
     bool SupportsLiveAudio,
     bool SupportsStructuredOutput,
-    bool SupportsToolCalling);
+    bool SupportsToolCalling,
+    bool SupportsThinking = false);
