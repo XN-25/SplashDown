@@ -191,6 +191,15 @@ public class VerificationTests
         Assert.Equal(1d, SettleVerificationService.ComputeDifferenceRatio([], [1, 2]), 6);
     }
 
+    [Fact]
+    public void ComputeDifferenceRatio_ZeroTotal_ReturnsFiniteZero()
+    {
+        var ratio = SettleVerificationService.ComputeDifferenceRatio([], []);
+
+        Assert.Equal(0d, ratio);
+        Assert.True(double.IsFinite(ratio));
+    }
+
     [Theory]
     [InlineData(-0.1)]
     [InlineData(1.5)]

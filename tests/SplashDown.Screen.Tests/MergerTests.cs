@@ -194,4 +194,49 @@ public class MergerTests
         Assert.Equal(1.0, GroundingMerger.ComputeIoU(box, box), 6);
         Assert.Equal(0.0, GroundingMerger.ComputeIoU(box, TestBoxes.Box(500, 500, 10, 10)));
     }
+
+    [Fact]
+    public void ComputeIoU_ZeroAreaBoxes_ReturnsZero_NotNaN()
+    {
+        var zeroA = TestBoxes.Box(10, 10, 0, 0);
+        var zeroB = TestBoxes.Box(10, 10, 0, 0);
+
+        var iou = GroundingMerger.ComputeIoU(zeroA, zeroB);
+
+        Assert.False(double.IsNaN(iou));
+        Assert.False(double.IsInfinity(iou));
+        Assert.Equal(0.0, iou);
+    }
+
+    [Fact]
+    public void ComputeIoU_NonFiniteBox_ReturnsZero_NotNaN()
+    {
+        var finite = TestBoxes.Box(0, 0, 100, 100);
+        var nan = TestBoxes.Box(double.NaN, 0, 10, 10);
+        var infinite = TestBoxes.Box(0, double.PositiveInfinity, 10, 10);
+
+        Assert.Equal(0.0, GroundingMerger.ComputeIoU(nan, finite));
+        Assert.Equal(0.0, GroundingMerger.ComputeIoU(finite, nan));
+        Assert.Equal(0.0, GroundingMerger.ComputeIoU(infinite, finite));
+        Assert.Equal(0.0, GroundingMerger.ComputeIoU(TestBoxes.Box(0, 0, double.MaxValue, double.MaxValue), finite));
+    }
+
+    [Fact]
+    public void Merge_ZeroAreaOcrBox_StillMergesWithoutNaN()
+    {
+        var merger = new GroundingMerger();
+        var uia = new List<UIElement> { Uia("uia-1", "A", "ControlType.Button", TestBoxes.Box(0, 0, 0, 0)) };
+        var ocr = new List<UIElement> { Ocr("B", TestBoxes.Box(0, 0, 0, 0)) };
+
+        var merged = merger.Merge(uia, ocr);
+
+        Assert.Equal(2, merged.Count);
+        Assert.All(merged, element =>
+        {
+            Assert.True(double.IsFinite(element.BoundingBox.X));
+            Assert.True(double.IsFinite(element.BoundingBox.Y));
+            Assert.True(double.IsFinite(element.BoundingBox.Width));
+            Assert.True(double.IsFinite(element.BoundingBox.Height));
+        });
+    }
 }

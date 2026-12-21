@@ -72,6 +72,8 @@ public static class DpiScaling
 /// </summary>
 public readonly record struct CanvasRect(double Left, double Top, double Width, double Height)
 {
+    private const double MaxCoordinateMagnitude = 1_000_000_000d;
+
     public Point MapNormalized(double normalizedX, double normalizedY, double dpiScale = 1.0)
     {
         if (!double.IsFinite(normalizedX) || normalizedX < 0 || normalizedX > 1)
@@ -86,11 +88,44 @@ public readonly record struct CanvasRect(double Left, double Top, double Width, 
 
         DpiScaling.ValidateScale(dpiScale);
 
-        var logicalX = Left + (normalizedX * Width);
-        var logicalY = Top + (normalizedY * Height);
+        // A zero/negative (or non-finite) extent must never produce NaN/Infinity.
+        // Fall back to the finite origin for degenerate rects.
+        var width = FiniteSize(Width);
+        var height = FiniteSize(Height);
+        var left = FiniteCoordinate(Left);
+        var top = FiniteCoordinate(Top);
+
+        var logicalX = width <= 0 ? left : left + (normalizedX * width);
+        var logicalY = height <= 0 ? top : top + (normalizedY * height);
         return new Point(
-            (int)Math.Round(logicalX * dpiScale, MidpointRounding.AwayFromZero),
-            (int)Math.Round(logicalY * dpiScale, MidpointRounding.AwayFromZero));
+            ToPixels(logicalX, dpiScale),
+            ToPixels(logicalY, dpiScale));
+    }
+
+    private static double FiniteCoordinate(double value)
+    {
+        return double.IsFinite(value)
+            ? Math.Clamp(value, -MaxCoordinateMagnitude, MaxCoordinateMagnitude)
+            : 0d;
+    }
+
+    private static double FiniteSize(double value)
+    {
+        return double.IsFinite(value)
+            ? Math.Clamp(value, 0d, MaxCoordinateMagnitude)
+            : 0d;
+    }
+
+    private static int ToPixels(double logical, double dpiScale)
+    {
+        var scaled = logical * dpiScale;
+        if (!double.IsFinite(scaled))
+        {
+            return 0;
+        }
+
+        var clamped = Math.Clamp(scaled, -MaxCoordinateMagnitude, MaxCoordinateMagnitude);
+        return (int)Math.Round(clamped, MidpointRounding.AwayFromZero);
     }
 }
 

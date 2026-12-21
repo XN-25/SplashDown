@@ -219,6 +219,52 @@ public class ProviderAdapterTests
         Assert.DoesNotContain("second-key", transport.Requests[1].Body);
     }
 
+    [Fact]
+    public async Task Gemini_And_OpenRouter_SerializeNonFiniteGroundingWithoutThrowing()
+    {
+        var request = TestSupport.Request() with
+        {
+            Grounding =
+            [
+                .. TestSupport.Grounding(),
+                new SplashDown.Core.Models.UIElement
+                {
+                    Id = "btn-nan",
+                    Name = "Broken",
+                    ControlType = "Button",
+                    BoundingBox = new SplashDown.Core.Models.BoundingBox
+                    {
+                        X = double.NaN,
+                        Y = double.PositiveInfinity,
+                        Width = double.NegativeInfinity,
+                        Height = 0
+                    }
+                }
+            ]
+        };
+
+        var geminiTransport = new RecordingTransport(TestSupport.PlanJson);
+        var gemini = CreateGemini(geminiTransport);
+        await gemini.PlanAsync(request, CancellationToken.None);
+
+        var openRouterTransport = new RecordingTransport(
+            TestSupport.OpenAiToolCallResponse(TestSupport.PlanJson));
+        var openRouter = CreateOpenRouter(openRouterTransport);
+        await openRouter.PlanAsync(request, CancellationToken.None);
+
+        foreach (var body in new[]
+                 {
+                     geminiTransport.LastRequestBody!,
+                     openRouterTransport.LastRequestBody!
+                 })
+        {
+            Assert.DoesNotContain("NaN", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("Infinity", body, StringComparison.Ordinal);
+            using var document = JsonDocument.Parse(body);
+            Assert.NotEqual(JsonValueKind.Undefined, document.RootElement.ValueKind);
+        }
+    }
+
     private static GeminiProviderAdapter CreateGemini(
         RecordingTransport transport,
         FakeSecretStore? secretStore = null)

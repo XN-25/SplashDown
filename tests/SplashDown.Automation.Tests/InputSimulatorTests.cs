@@ -130,6 +130,36 @@ public class InputSimulatorTests
     }
 
     [Fact]
+    public void CanvasRect_ZeroSize_ReturnsFiniteOrigin_NoThrow()
+    {
+        var rect = new CanvasRect(10, 20, 0, 0);
+
+        var point = rect.MapNormalized(0.5, 0.5, dpiScale: 1.25);
+
+        Assert.Equal(new Point(13, 25), point);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0, 100, 100)]
+    [InlineData(0, double.PositiveInfinity, 100, 100)]
+    [InlineData(0, 0, double.NaN, 100)]
+    [InlineData(0, 0, 100, double.NegativeInfinity)]
+    [InlineData(0, 0, double.MaxValue, double.MaxValue)]
+    public void CanvasRect_NonFiniteOrHugeRect_ReturnsFinitePoint(
+        double left,
+        double top,
+        double width,
+        double height)
+    {
+        var rect = new CanvasRect(left, top, width, height);
+
+        var point = rect.MapNormalized(0.5, 0.5);
+
+        Assert.True(int.MinValue < point.X && point.X < int.MaxValue);
+        Assert.True(int.MinValue < point.Y && point.Y < int.MaxValue);
+    }
+
+    [Fact]
     public void DpiScaling_ToPhysical_ScalesAndRounds()
     {
         Assert.Equal(new Point(200, 150), DpiScaling.ToPhysical(new Point(100, 75), 2.0));

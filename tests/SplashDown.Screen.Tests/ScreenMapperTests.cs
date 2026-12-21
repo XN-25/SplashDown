@@ -101,6 +101,50 @@ public class ScreenMapperTests
         Assert.Empty(elements);
     }
 
+    [Fact]
+    public async Task GetElementsAsync_NonFiniteOcrMeasurements_EmitFiniteBoxAndClampedConfidence()
+    {
+        var mapper = new ScreenMapper(
+            new FakeScreenCapture([1]),
+            new FakeOcrProcessor(
+            [
+                new OcrResult
+                {
+                    Text = "BROKEN",
+                    BoundingBox = new OcrResult.OcrBoundingBox
+                    {
+                        X = double.NaN,
+                        Y = double.PositiveInfinity,
+                        Width = double.NaN,
+                        Height = -10
+                    },
+                    Confidence = double.NaN
+                },
+                new OcrResult
+                {
+                    Text = "OVER",
+                    BoundingBox = new OcrResult.OcrBoundingBox { X = 1, Y = 2, Width = 3, Height = 4 },
+                    Confidence = 7.5
+                }
+            ]));
+
+        var elements = await mapper.GetElementsAsync();
+
+        Assert.Equal(2, elements.Count);
+        Assert.All(elements, element =>
+        {
+            Assert.True(double.IsFinite(element.BoundingBox.X));
+            Assert.True(double.IsFinite(element.BoundingBox.Y));
+            Assert.True(double.IsFinite(element.BoundingBox.Width));
+            Assert.True(double.IsFinite(element.BoundingBox.Height));
+            Assert.True(element.BoundingBox.Width >= 0);
+            Assert.True(element.BoundingBox.Height >= 0);
+            Assert.InRange(element.GetConfidence(), 0d, 1d);
+        });
+        Assert.Equal(0d, elements[0].GetConfidence());
+        Assert.Equal(1d, elements[1].GetConfidence());
+    }
+
     private sealed class FakeScreenCapture(byte[] bytes) : IScreenCapture
     {
         public Task<byte[]> CaptureScreenAsync() => Task.FromResult(bytes);

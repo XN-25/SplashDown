@@ -1,4 +1,3 @@
-using System.Text.Json;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 
@@ -17,11 +16,6 @@ public abstract class ProviderAdapterBase : IProviderAdapter
         "The target must be an element Id from the UI element map. " +
         "Never return raw screen coordinates. Never return shell commands or shell text. " +
         "Use only structured action intents.";
-
-    protected static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        PropertyNameCaseInsensitive = true
-    };
 
     protected ProviderAdapterBase(
         string providerId,
@@ -142,15 +136,19 @@ public abstract class ProviderAdapterBase : IProviderAdapter
 
     protected static string BuildUserText(PlannerRequest request)
     {
-        var elementMap = request.Grounding.Select(element => new
+        var elementMap = request.Grounding.Select(element =>
         {
-            element.Id,
-            element.Name,
-            element.ControlType,
-            element.BoundingBox
+            var safe = SafeJson.Sanitize(element);
+            return new
+            {
+                safe.Id,
+                safe.Name,
+                safe.ControlType,
+                safe.BoundingBox
+            };
         }).ToList();
 
-        var elementMapJson = JsonSerializer.Serialize(elementMap, JsonOptions);
+        var elementMapJson = SafeJson.Serialize(elementMap);
         return $"User command: {request.UserCommand}\nUI element map: {elementMapJson}";
     }
 

@@ -91,8 +91,9 @@ public sealed class SettleVerificationService : IVerificationService
         ArgumentNullException.ThrowIfNull(after);
 
         var max = Math.Max(before.Length, after.Length);
-        if (max == 0)
+        if (max <= 0)
         {
+            // Nothing to compare: treat as no measurable change, never NaN.
             return 0d;
         }
 
@@ -106,7 +107,8 @@ public sealed class SettleVerificationService : IVerificationService
             }
         }
 
-        return (double)differences / max;
+        var ratio = (double)differences / max;
+        return double.IsFinite(ratio) ? Math.Clamp(ratio, 0d, 1d) : 0d;
     }
 
     private bool TryMatchUiaState(

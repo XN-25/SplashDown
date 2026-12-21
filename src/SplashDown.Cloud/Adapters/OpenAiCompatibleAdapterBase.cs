@@ -40,7 +40,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
             }
 
             var video = SelectVideo(request);
-            var body = JsonSerializer.Serialize(BuildRequestBody(request), JsonOptions);
+            var body = SafeJson.Serialize(BuildRequestBody(SafeJson.Sanitize(request)));
 
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (apiKey is not null)

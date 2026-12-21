@@ -84,6 +84,13 @@ public sealed class GroundingMerger
         var bx2 = b.X + b.Width;
         var by2 = b.Y + b.Height;
 
+        if (!IsFiniteBox(a) || !IsFiniteBox(b) ||
+            !double.IsFinite(ax2) || !double.IsFinite(ay2) ||
+            !double.IsFinite(bx2) || !double.IsFinite(by2))
+        {
+            return 0d;
+        }
+
         var left = Math.Max(a.X, b.X);
         var top = Math.Max(a.Y, b.Y);
         var right = Math.Min(ax2, bx2);
@@ -100,7 +107,21 @@ public sealed class GroundingMerger
         var areaA = Math.Max(0d, a.Width) * Math.Max(0d, a.Height);
         var areaB = Math.Max(0d, b.Width) * Math.Max(0d, b.Height);
         var union = areaA + areaB - intersection;
-        return union <= 0 ? 0d : intersection / union;
+        if (union <= 0 || !double.IsFinite(union) || !double.IsFinite(intersection))
+        {
+            return 0d;
+        }
+
+        var iou = intersection / union;
+        return double.IsFinite(iou) ? Math.Clamp(iou, 0d, 1d) : 0d;
+    }
+
+    private static bool IsFiniteBox(BoundingBox box)
+    {
+        return double.IsFinite(box.X) &&
+               double.IsFinite(box.Y) &&
+               double.IsFinite(box.Width) &&
+               double.IsFinite(box.Height);
     }
 
     private static int FindBestUiaMatch(

@@ -58,6 +58,7 @@ public class ScreenMapper : IScreenMapper
         var elements = new List<UIElement>(ocrResults.Count);
         foreach (var result in ocrResults)
         {
+            var box = result.BoundingBox;
             elements.Add(new GroundedElement
             {
                 Id = GenerateStableId(result),
@@ -65,17 +66,35 @@ public class ScreenMapper : IScreenMapper
                 ControlType = GuessControlType(result.Text),
                 BoundingBox = new BoundingBox
                 {
-                    X = result.BoundingBox.X,
-                    Y = result.BoundingBox.Y,
-                    Width = result.BoundingBox.Width,
-                    Height = result.BoundingBox.Height
+                    X = FiniteCoordinate(box.X),
+                    Y = FiniteCoordinate(box.Y),
+                    Width = FiniteExtent(box.Width),
+                    Height = FiniteExtent(box.Height)
                 },
-                Confidence = result.Confidence,
+                Confidence = FiniteConfidence(result.Confidence),
                 Source = "ocr"
             });
         }
 
         return elements;
+    }
+
+    /// <summary>Keeps emitted boxes finite; non-finite measurements fall back to 0.</summary>
+    private static double FiniteCoordinate(double value)
+    {
+        return double.IsFinite(value) ? value : 0d;
+    }
+
+    /// <summary>Keeps emitted extents finite and non-negative.</summary>
+    private static double FiniteExtent(double value)
+    {
+        return double.IsFinite(value) ? Math.Max(0d, value) : 0d;
+    }
+
+    /// <summary>Clamps confidence to the finite [0,1] range.</summary>
+    private static double FiniteConfidence(double value)
+    {
+        return double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d;
     }
 
     private static string GenerateStableId(OcrResult result)
