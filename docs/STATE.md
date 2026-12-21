@@ -36,6 +36,7 @@
 - S-007j: HUD micro-fix — remove settings button from pill (settings move to system tray / main window) [superseded by S-007k: settings reintroduced inside the pill with a redesign]
 - S-007k: HUD settings-in-pill redesign (equalizer toggle, scrollable placeholder panel, Enter-submits replaces send button, upward expansion clamp)
 - S-007l: HUD micro-fix — vertical centering of status/input/icons/medallion (alignment only, no sizing/behavior change)
+- S-007m: HUD micro-fix — vertical-align input TextBox content internally (verified: VerticalContentAlignment="Center" and VerticalAlignment="Center" were already present since S-007h/S-007l; no overriding transforms in code-behind; no source change required)
 
 ## Planned
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — DEFERRED indefinitely: settings are now self-contained in the pill (S-007k).
