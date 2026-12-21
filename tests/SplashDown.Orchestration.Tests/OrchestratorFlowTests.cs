@@ -1,0 +1,377 @@
+using SplashDown.Core.Models;
+using SplashDown.Orchestration;
+using SplashDown.Screen;
+
+namespace SplashDown.Orchestration.Tests;
+
+public class OrchestratorFlowTests
+{
+    private sealed class Harness
+    {
+        public Harness(
+            ActionIntent intent,
+            PolicyResult? policy = null,
+            FakeExecutor? executor = null,
+            FakeWindowProvider? provider = null,
+            FakeSettleWatcher? settle = null,
+            FakeVerificationService? verification = null,
+            FakeGrounding? grounding = null)
+        {
+            Log = [];
+            Hud = new FakeHud();
+            Provider = provider ?? new FakeWindowProvider(
+                [TestData.Window()],
+                [TestData.Frame([1, 2, 3]), TestData.Frame([4, 5, 6])],
+                Log);
+            Grounding = grounding ?? new FakeGrounding(
+                [
+                    new UIElement
+                    {
+                        Id = "btn-save",
+                        Name = "Save",
+                        ControlType = "ControlType.Button",
+                        BoundingBox = TestData.Box()
+                    }
+                ],
+                Log);
+            Planner = new FakePlanner(intent, Log);
+            Safety = new FakeSafety(policy, Log);
+            Executor = executor ?? new FakeExecutor(log: Log);
+            Settle = settle ?? new FakeSettleWatcher(log: Log);
+            Verification = verification ?? new FakeVerificationService(log: Log);
+            Orchestrator = new Orchestrator(
+                Hud,
+                Grounding,
+                Planner,
+                Safety,
+                Executor,
+                Settle,
+                Verification,
+                Provider);
+        }
+
+        public List<string> Log { get; }
+        public FakeHud Hud { get; }
+        public FakeWindowProvider Provider { get; }
+        public FakeGrounding Grounding { get; }
+        public FakePlanner Planner { get; }
+        public FakeSafety Safety { get; }
+        public FakeExecutor Executor { get; }
+        public FakeSettleWatcher Settle { get; }
+        public FakeVerificationService Verification { get; }
+        public Orchestrator Orchestrator { get; }
+    }
+
+    private static Task<ExecutionReceipt> NextReceiptAsync(Orchestrator orchestrator)
+    {
+        var tcs = new TaskCompletionSource<ExecutionReceipt>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        orchestrator.ReceiptProduced += receipt => tcs.TrySetResult(receipt);
+        return tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task HappyPath_PlanAllowed_ExecuteSettleVerifySuccess()
+    {
+        var intent = TestData.ClickIntent();
+        var harness = new Harness(intent);
+
+        // Subscribe before processing; consume the next receipt after prompting.
+        var nextReceipt = new TaskCompletionSource<ExecutionReceipt>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Orchestrator.ReceiptProduced += receipt => nextReceipt.TrySetResult(receipt);
+        var statusEvents = new List<string>();
+        harness.Orchestrator.StatusChanged += statusEvents.Add;
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        var receipt = await nextReceipt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Same(intent, receipt.Intent);
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Equal("Test", receipt.Mechanism);
+        Assert.Null(receipt.Error);
+        Assert.True(receipt.Verified);
+
+        Assert.Single(harness.Planner.Commands);
+        Assert.Equal("click save", harness.Planner.Commands[0]);
+        Assert.NotNull(harness.Planner.LastContext);
+        Assert.Equal("btn-save", Assert.Single(harness.Planner.LastContext!).Id);
+        Assert.Equal(intent, Assert.Single(harness.Safety.Evaluated));
+        Assert.Equal(intent, Assert.Single(harness.Executor.Executed));
+        Assert.Equal(1, harness.Settle.Calls);
+        var verification = Assert.Single(harness.Verification.Calls);
+        Assert.Same(intent, verification.Intent);
+        Assert.NotSame(verification.Before, verification.After);
+        Assert.Equal(2, harness.Provider.Filters.Count);
+
+        Assert.Equal(
+            new[]
+            {
+                "capture", "ground", "plan", "safety", "execute", "settle", "capture", "verify"
+            },
+            harness.Log);
+        Assert.Contains(statusEvents, status => status.Contains("verified=True", StringComparison.Ordinal));
+        Assert.Contains(statusEvents, status => status.Contains("Test", StringComparison.Ordinal));
+        Assert.Contains(harness.Hud.Statuses, status => status.Contains("verified=True", StringComparison.Ordinal));
+        Assert.Contains("Capturing target window", harness.Hud.RunningSteps);
+        Assert.Contains("Planning action", harness.Hud.RunningSteps);
+        Assert.Contains(harness.Hud.RunningSteps, step => step.StartsWith("Waiting for screen to settle"));
+        Assert.Contains(harness.Hud.RunningSteps, step => step.StartsWith("Verifying outcome"));
+        Assert.Single(harness.Orchestrator.Receipts);
+    }
+
+    [Fact]
+    public async Task SafetyBlocked_PlannerIntentBlocked_NoExecutionNoSettleNoVerify()
+    {
+        var intent = TestData.ClickIntent("btn-delete");
+        var blocked = new PolicyResult
+        {
+            Decision = PolicyDecision.Blocked,
+            Reason = "Blocked due to prohibited keyword 'format'."
+        };
+        var harness = new Harness(intent, policy: blocked);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("click delete");
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Same(intent, receipt.Intent);
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Null(receipt.Mechanism);
+        Assert.Contains("Blocked", receipt.Error, StringComparison.Ordinal);
+        Assert.False(receipt.Verified);
+        Assert.Empty(harness.Executor.Executed);
+        Assert.Equal(0, harness.Settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Empty(harness.Hud.Confirmations);
+        Assert.DoesNotContain("execute", harness.Log);
+        Assert.Equal(intent, Assert.Single(harness.Safety.Evaluated));
+    }
+
+    [Fact]
+    public async Task Confirmation_UserConfirms_ThenExecutesAndVerifies()
+    {
+        var intent = TestData.ClickIntent("btn-delete");
+        var needsConfirmation = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Requires confirmation due to sensitive keyword 'delete'."
+        };
+        var harness = new Harness(intent, policy: needsConfirmation);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("delete item");
+
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(needsConfirmation.Reason, description);
+        Assert.Empty(harness.Executor.Executed);
+
+        harness.Hud.RaiseConfirmation(true);
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.True(receipt.Verified);
+        Assert.Equal(intent, Assert.Single(harness.Executor.Executed));
+        Assert.Equal(1, harness.Settle.Calls);
+        Assert.Single(harness.Verification.Calls);
+        Assert.Single(harness.Hud.Confirmations);
+    }
+
+    [Fact]
+    public async Task Confirmation_UserCancels_NoExecutionCancelledReceipt()
+    {
+        var intent = TestData.ClickIntent("btn-delete");
+        var needsConfirmation = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Requires confirmation."
+        };
+        var harness = new Harness(intent, policy: needsConfirmation);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("delete item");
+        await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        harness.Hud.RaiseConfirmation(false);
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.False(receipt.Verified);
+        Assert.Contains("Cancelled", receipt.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(harness.Executor.Executed);
+        Assert.Equal(0, harness.Settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.DoesNotContain("execute", harness.Log);
+    }
+
+    [Fact]
+    public async Task StopRequested_MidExecution_CancelsCleanlyAndLoopRemainsUsable()
+    {
+        var log = new List<string>();
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [
+                TestData.Frame([1]),
+                TestData.Frame([2]),
+                TestData.Frame([3]),
+                TestData.Frame([4])
+            ],
+            log);
+        var executor = new FakeExecutor(
+            handler: async (_, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return new ActionReceipt { Status = ActionStatus.Success };
+            },
+            log: log);
+        var harness = new Harness(TestData.ClickIntent(), executor: executor, provider: provider);
+
+        var statusEvents = new List<string>();
+        harness.Orchestrator.StatusChanged += statusEvents.Add;
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var cancelledReceiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("click save");
+        await executor.ExecutionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        harness.Hud.RaiseStop();
+        var cancelled = await cancelledReceiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Failed, cancelled.Status);
+        Assert.False(cancelled.Verified);
+        Assert.Contains("Cancelled", cancelled.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.Settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Contains(statusEvents, status => status.Contains("Stop requested", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task StopRequested_MidExecution_LoopAcceptsNextPromptAfterCancel()
+    {
+        var log = new List<string>();
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [
+                TestData.Frame([1]),
+                TestData.Frame([2]),
+                TestData.Frame([3]),
+                TestData.Frame([4])
+            ],
+            log);
+        var executor = new FakeExecutor(
+            handler: async (_, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return new ActionReceipt { Status = ActionStatus.Success };
+            },
+            log: log);
+        var harness = new Harness(TestData.ClickIntent(), executor: executor, provider: provider);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+
+        var firstReceipt = new TaskCompletionSource<ExecutionReceipt>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReceipt = new TaskCompletionSource<ExecutionReceipt>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiptCount = 0;
+        harness.Orchestrator.ReceiptProduced += receipt =>
+        {
+            if (Interlocked.Increment(ref receiptCount) == 1)
+            {
+                firstReceipt.TrySetResult(receipt);
+            }
+            else
+            {
+                secondReceipt.TrySetResult(receipt);
+            }
+        };
+
+        harness.Hud.RaisePrompt("click save");
+        await executor.ExecutionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        harness.Hud.RaiseStop();
+        var cancelled = await firstReceipt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("Cancelled", cancelled.Error, StringComparison.OrdinalIgnoreCase);
+
+        // After cancellation the loop is still alive and can accept the next prompt.
+        executor.Handler = null;
+        harness.Hud.RaisePrompt("click save again");
+        var succeeded = await secondReceipt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, succeeded.Status);
+        Assert.True(succeeded.Verified);
+        Assert.Equal(2, executor.Executed.Count);
+    }
+
+    [Fact]
+    public async Task VerificationFailure_ReceiptMarkedUnverifiedWithError()
+    {
+        var intent = TestData.ClickIntent();
+        var verification = new FakeVerificationService(
+            new VerificationResult(false, "Pixel diff exceeded threshold."));
+        var harness = new Harness(intent, verification: verification);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("click save");
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.False(receipt.Verified);
+        Assert.Contains("Pixel diff exceeded", receipt.Error, StringComparison.Ordinal);
+        Assert.Single(harness.Verification.Calls);
+    }
+
+    [Fact]
+    public async Task SettingsRequested_IsReportedThroughStatusOnly()
+    {
+        var harness = new Harness(TestData.ClickIntent());
+        var statusEvents = new List<string>();
+        harness.Orchestrator.StatusChanged += statusEvents.Add;
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaiseSettings();
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(statusEvents, status => status.Contains("Settings", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(harness.Executor.Executed);
+        Assert.Empty(harness.Planner.Commands);
+    }
+
+    [Fact]
+    public async Task NoCapturableWindow_ReportsStatusAndDoesNotPlanOrExecute()
+    {
+        var provider = new FakeWindowProvider([TestData.Window()], [null]);
+        var harness = new Harness(TestData.ClickIntent(), provider: provider);
+        var statusEvents = new List<string>();
+        var noTarget = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Orchestrator.StatusChanged += status =>
+        {
+            statusEvents.Add(status);
+            if (status.Contains("No capturable", StringComparison.OrdinalIgnoreCase))
+            {
+                noTarget.TrySetResult(status);
+            }
+        };
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await noTarget.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(harness.Planner.Commands);
+        Assert.Empty(harness.Executor.Executed);
+        Assert.Empty(harness.Orchestrator.Receipts);
+    }
+}

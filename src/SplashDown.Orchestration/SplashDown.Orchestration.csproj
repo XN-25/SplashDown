@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SplashDown.Core\SplashDown.Core.csproj" />
+    <ProjectReference Include="..\SplashDown.Automation\SplashDown.Automation.csproj" />
+    <ProjectReference Include="..\SplashDown.Cloud\SplashDown.Cloud.csproj" />
+    <ProjectReference Include="..\SplashDown.Safety\SplashDown.Safety.csproj" />
+    <ProjectReference Include="..\SplashDown.Screen\SplashDown.Screen.csproj" />
+    <ProjectReference Include="..\SplashDown.SettleWatcher\SplashDown.SettleWatcher.csproj" />
+  </ItemGroup>
+
+</Project>

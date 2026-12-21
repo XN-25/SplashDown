@@ -1,0 +1,294 @@
+using SplashDown.Core.Models;
+using SplashDown.Screen;
+
+namespace SplashDown.Orchestration;
+
+/// <summary>
+/// Snapshot reader used to inspect UIA state for post-condition verification.
+/// </summary>
+public interface IUiaStateProbe
+{
+    IReadOnlyList<UIElement> Read(byte[] pngBytes);
+}
+
+/// <summary>
+/// Deterministic post-action verification. It compares the before/after frames
+/// and accepts when the byte-level diff is within tolerance OR when a measured
+/// UIA post-condition (expected text/state or a changed target element) matches
+/// on the after frame. It never mutates UI state and never guesses roles.
+/// </summary>
+public sealed class SettleVerificationService : IVerificationService
+{
+    public const double DefaultDiffThreshold = 0.05d;
+
+    private readonly double _diffThreshold;
+    private readonly IUiaStateProbe? _uiaStateProbe;
+
+    public SettleVerificationService(
+        double diffThreshold = DefaultDiffThreshold,
+        IUiaStateProbe? uiaStateProbe = null)
+    {
+        if (!double.IsFinite(diffThreshold) || diffThreshold < 0d || diffThreshold > 1d)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(diffThreshold),
+                "Diff threshold must be between 0 and 1.");
+        }
+
+        _diffThreshold = diffThreshold;
+        _uiaStateProbe = uiaStateProbe;
+    }
+
+    public SettleVerificationService(IUiaStateProbe uiaStateProbe)
+        : this(
+            DefaultDiffThreshold,
+            uiaStateProbe ?? throw new ArgumentNullException(nameof(uiaStateProbe)))
+    {
+    }
+
+    public double DiffThreshold => _diffThreshold;
+
+    public Task<VerificationResult> VerifyAsync(
+        CapturedFrame before,
+        CapturedFrame after,
+        ActionIntent intent)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(intent);
+
+        var ratio = ComputeDifferenceRatio(
+            before.PngBytes ?? Array.Empty<byte>(),
+            after.PngBytes ?? Array.Empty<byte>());
+
+        if (ratio <= _diffThreshold)
+        {
+            return Task.FromResult(new VerificationResult(
+                true,
+                $"Pixel diff {ratio:P1} is within threshold {_diffThreshold:P1}."));
+        }
+
+        if (_uiaStateProbe is null)
+        {
+            return Task.FromResult(new VerificationResult(
+                false,
+                $"Pixel diff {ratio:P1} exceeded threshold {_diffThreshold:P1} and no UIA probe was configured."));
+        }
+
+        if (TryMatchUiaState(before, after, intent, out var reason))
+        {
+            return Task.FromResult(new VerificationResult(true, reason));
+        }
+
+        return Task.FromResult(new VerificationResult(
+            false,
+            $"Pixel diff {ratio:P1} exceeded threshold {_diffThreshold:P1} and UIA post-condition did not match{FormatDetail(reason)}."));
+    }
+
+    public static double ComputeDifferenceRatio(byte[] before, byte[] after)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+
+        var max = Math.Max(before.Length, after.Length);
+        if (max == 0)
+        {
+            return 0d;
+        }
+
+        var shared = Math.Min(before.Length, after.Length);
+        long differences = max - shared;
+        for (var i = 0; i < shared; i++)
+        {
+            if (before[i] != after[i])
+            {
+                differences++;
+            }
+        }
+
+        return (double)differences / max;
+    }
+
+    private bool TryMatchUiaState(
+        CapturedFrame before,
+        CapturedFrame after,
+        ActionIntent intent,
+        out string reason)
+    {
+        reason = string.Empty;
+
+        IReadOnlyList<UIElement> beforeElements;
+        IReadOnlyList<UIElement> afterElements;
+        try
+        {
+            beforeElements = _uiaStateProbe!.Read(before.PngBytes ?? Array.Empty<byte>())
+                ?.Where(element => element is not null)
+                .ToList() ?? new List<UIElement>();
+            afterElements = _uiaStateProbe.Read(after.PngBytes ?? Array.Empty<byte>())
+                ?.Where(element => element is not null)
+                .ToList() ?? new List<UIElement>();
+        }
+        catch (Exception ex)
+        {
+            reason = $"UIA probe error: {ex.Message}";
+            return false;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        var targetKey = FirstNonEmpty(
+            GetParameter(parameters, "elementId"),
+            GetParameter(parameters, "targetId"),
+            GetParameter(parameters, "id"),
+            intent.Target);
+
+        var target = FindTarget(afterElements, targetKey);
+        var beforeTarget = FindTarget(beforeElements, targetKey);
+
+        var expectedText = FirstNonEmpty(
+            GetParameter(parameters, "expectedText"),
+            GetParameter(parameters, "expectedName"),
+            GetParameter(parameters, "text"),
+            GetParameter(parameters, "value"));
+        if (!string.IsNullOrWhiteSpace(expectedText))
+        {
+            var matched = target is not null && Contains(target.Name, expectedText);
+            if (!matched)
+            {
+                matched = afterElements.Any(element => Contains(element.Name, expectedText));
+            }
+
+            if (matched)
+            {
+                reason = $"UIA post-condition matched: text '{expectedText}'.";
+                return true;
+            }
+        }
+
+        var expectedState = GetParameter(parameters, "expectedState");
+        if (!string.IsNullOrWhiteSpace(expectedState) && target is not null)
+        {
+            if (StateMatches(target.Name, expectedState) ||
+                StateMatches(target.ControlType, expectedState))
+            {
+                reason = $"UIA post-condition matched: state '{expectedState}'.";
+                return true;
+            }
+        }
+
+        if (target is not null && beforeTarget is not null && HasChanged(beforeTarget, target))
+        {
+            reason = $"UIA post-condition matched: target '{target.Id}' changed.";
+            return true;
+        }
+
+        if (target is not null && beforeTarget is null && IsStateChangingAction(intent.ActionType))
+        {
+            reason = $"UIA post-condition matched: target '{target.Id}' appeared.";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static UIElement? FindTarget(IReadOnlyList<UIElement> elements, string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return null;
+        }
+
+        return elements.FirstOrDefault(element =>
+            string.Equals(element.Id, key, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(element.Name, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsStateChangingAction(string? actionType)
+    {
+        if (string.IsNullOrWhiteSpace(actionType))
+        {
+            return false;
+        }
+
+        return actionType.Contains("click", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Contains("check", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Contains("toggle", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Contains("type", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Contains("input", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasChanged(UIElement before, UIElement after)
+    {
+        return !string.Equals(before.Name, after.Name, StringComparison.Ordinal) ||
+               !string.Equals(before.ControlType, after.ControlType, StringComparison.Ordinal) ||
+               before.BoundingBox != after.BoundingBox;
+    }
+
+    private static bool StateMatches(string? actual, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(actual) || string.IsNullOrWhiteSpace(expected))
+        {
+            return false;
+        }
+
+        if (string.Equals(actual.Trim(), expected.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var actualTokens = Tokenize(actual);
+        var expectedTokens = Tokenize(expected);
+        return expectedTokens.Count > 0 &&
+               expectedTokens.All(token => actualTokens.Contains(token));
+    }
+
+    private static HashSet<string> Tokenize(string value)
+    {
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var start = -1;
+        for (var i = 0; i <= value.Length; i++)
+        {
+            var isTokenChar = i < value.Length && char.IsLetterOrDigit(value[i]);
+            if (isTokenChar && start < 0)
+            {
+                start = i;
+            }
+            else if (!isTokenChar && start >= 0)
+            {
+                tokens.Add(value[start..i]);
+                start = -1;
+            }
+        }
+
+        return tokens;
+    }
+
+    private static bool Contains(string? value, string? expected)
+    {
+        return !string.IsNullOrEmpty(value) &&
+               !string.IsNullOrEmpty(expected) &&
+               value.Contains(expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        return values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+    }
+
+    private static string? GetParameter(IDictionary<string, string> parameters, string key)
+    {
+        foreach (var pair in parameters)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string FormatDetail(string reason)
+    {
+        return string.IsNullOrWhiteSpace(reason) ? string.Empty : $" ({reason})";
+    }
+}

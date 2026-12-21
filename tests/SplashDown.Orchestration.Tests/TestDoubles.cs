@@ -1,0 +1,294 @@
+using SplashDown.Core.Interfaces;
+using SplashDown.Core.Models;
+using SplashDown.Orchestration;
+using SplashDown.Screen;
+
+namespace SplashDown.Orchestration.Tests;
+
+internal static class TestData
+{
+    public static BoundingBox Box(double x = 0, double y = 0, double width = 100, double height = 30)
+    {
+        return new BoundingBox { X = x, Y = y, Width = width, Height = height };
+    }
+
+    public static CapturedWindow Window(
+        int hwnd = 42,
+        string processName = "notepad.exe",
+        string title = "Notes",
+        int width = 640,
+        int height = 480)
+    {
+        return new CapturedWindow(new IntPtr(hwnd), processName, title, 10, 20, width, height);
+    }
+
+    public static CapturedFrame Frame(
+        byte[] bytes,
+        string processName = "notepad.exe",
+        int width = 640,
+        int height = 480)
+    {
+        return new CapturedFrame(bytes, 10, 20, width, height, processName);
+    }
+
+    public static ActionIntent ClickIntent(string target = "btn-save")
+    {
+        return new ActionIntent
+        {
+            ActionType = "click",
+            Target = target,
+            Parameters = new Dictionary<string, string> { ["elementId"] = target }
+        };
+    }
+}
+
+internal sealed class FakeHud : IHud
+{
+    public event Action<string>? PromptSubmitted;
+    public event Action? StopRequested;
+    public event Action<bool>? ConfirmationDecided;
+    public event Action? SettingsRequested;
+
+    public List<string> Statuses { get; } = [];
+    public List<string> RunningSteps { get; } = [];
+    public List<double> ProgressValues { get; } = [];
+    public List<string> Confirmations { get; } = [];
+
+    public TaskCompletionSource<string> ConfirmationShown { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void RaisePrompt(string command) => PromptSubmitted?.Invoke(command);
+
+    public void RaiseStop() => StopRequested?.Invoke();
+
+    public void RaiseConfirmation(bool approved) => ConfirmationDecided?.Invoke(approved);
+
+    public void RaiseSettings() => SettingsRequested?.Invoke();
+
+    public void ShowConfirmation(string description)
+    {
+        Confirmations.Add(description);
+        ConfirmationShown.TrySetResult(description);
+    }
+
+    public void SetStatus(string text) => Statuses.Add(text);
+
+    public void SetRunning(string step, double? progress = null)
+    {
+        RunningSteps.Add(step);
+        if (progress.HasValue)
+        {
+            ProgressValues.Add(progress.Value);
+        }
+    }
+
+    public void SetProgress(double progress) => ProgressValues.Add(progress);
+}
+
+internal sealed class FakeWindowProvider : IWindowProvider
+{
+    private readonly Queue<CapturedFrame?> _frames;
+    private readonly List<string>? _log;
+
+    public FakeWindowProvider(
+        IEnumerable<CapturedWindow>? windows,
+        IEnumerable<CapturedFrame?> frames,
+        List<string>? log = null)
+    {
+        Windows = windows?.ToList() ?? [];
+        _frames = new Queue<CapturedFrame?>(frames);
+        _log = log;
+    }
+
+    public List<CapturedWindow> Windows { get; }
+    public List<Func<CapturedWindow, bool>> Filters { get; } = [];
+
+    public IReadOnlyList<CapturedWindow> Enumerate() => Windows.ToList();
+
+    public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        Filters.Add(filter);
+        _log?.Add("capture");
+
+        if (Windows.Count > 0 && !Windows.Any(window => filter(window)))
+        {
+            return null;
+        }
+
+        return _frames.Count > 0 ? _frames.Dequeue() : null;
+    }
+}
+
+internal sealed class FakeGrounding : IGroundingService
+{
+    private readonly List<string>? _log;
+
+    public FakeGrounding(IEnumerable<UIElement>? elements = null, List<string>? log = null)
+    {
+        Elements = elements?.ToList() ?? [];
+        _log = log;
+    }
+
+    public List<UIElement> Elements { get; }
+    public int Calls { get; private set; }
+
+    public Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _log?.Add("ground");
+        Calls++;
+        return Task.FromResult<IReadOnlyList<UIElement>>(Elements);
+    }
+}
+
+internal sealed class FakePlanner : ICloudPlanner
+{
+    private readonly List<string>? _log;
+
+    public FakePlanner(ActionIntent intent, List<string>? log = null)
+    {
+        Intent = intent;
+        _log = log;
+    }
+
+    public ActionIntent Intent { get; set; }
+    public List<string> Commands { get; } = [];
+    public List<UIElement>? LastContext { get; private set; }
+
+    public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
+    {
+        _log?.Add("plan");
+        Commands.Add(userCommand);
+        LastContext = context;
+        return Task.FromResult(Intent);
+    }
+}
+
+internal sealed class FakeSafety : ISafetyPolicy
+{
+    private readonly List<string>? _log;
+
+    public FakeSafety(PolicyResult? result = null, List<string>? log = null)
+    {
+        Result = result ?? new PolicyResult { Decision = PolicyDecision.Allowed, Reason = "Allowed." };
+        _log = log;
+    }
+
+    public PolicyResult Result { get; set; }
+    public List<ActionIntent> Evaluated { get; } = [];
+
+    public PolicyResult Evaluate(ActionIntent intent)
+    {
+        _log?.Add("safety");
+        Evaluated.Add(intent);
+        return Result;
+    }
+}
+
+internal sealed class FakeExecutor : ICancellableActionExecutor
+{
+    private readonly List<string>? _log;
+
+    public FakeExecutor(
+        ActionReceipt? receipt = null,
+        Func<ActionIntent, CancellationToken, Task<ActionReceipt>>? handler = null,
+        List<string>? log = null)
+    {
+        Receipt = receipt ?? new ActionReceipt
+        {
+            Status = ActionStatus.Success,
+            Message = "Mechanism=Test; ok"
+        };
+        Handler = handler;
+        _log = log;
+    }
+
+    public ActionReceipt Receipt { get; set; }
+    public Func<ActionIntent, CancellationToken, Task<ActionReceipt>>? Handler { get; set; }
+    public List<ActionIntent> Executed { get; } = [];
+    public TaskCompletionSource<ActionIntent> ExecutionStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
+    {
+        _log?.Add("execute");
+        Executed.Add(intent);
+        ExecutionStarted.TrySetResult(intent);
+
+        if (Handler is not null)
+        {
+            return await Handler(intent, ct).ConfigureAwait(false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return Receipt;
+    }
+
+    public Task<ActionReceipt> ExecuteAsync(ActionIntent intent)
+    {
+        return ExecuteAsync(intent, CancellationToken.None);
+    }
+}
+
+internal sealed class FakeSettleWatcher : ISettleWatcher
+{
+    private readonly List<string>? _log;
+
+    public FakeSettleWatcher(ScreenObservation? observation = null, List<string>? log = null)
+    {
+        Observation = observation ?? new ScreenObservation
+        {
+            Status = ScreenStatus.Settled,
+            ElapsedMs = 25,
+            Note = "Settled."
+        };
+        _log = log;
+    }
+
+    public ScreenObservation Observation { get; set; }
+    public int Calls { get; private set; }
+
+    public Task<ScreenObservation> WatchAsync()
+    {
+        _log?.Add("settle");
+        Calls++;
+        return Task.FromResult(Observation);
+    }
+}
+
+internal sealed class FakeVerificationService : IVerificationService
+{
+    private readonly List<string>? _log;
+
+    public FakeVerificationService(VerificationResult? result = null, List<string>? log = null)
+    {
+        Result = result ?? new VerificationResult(true, "Verified.");
+        _log = log;
+    }
+
+    public VerificationResult Result { get; set; }
+    public List<(CapturedFrame Before, CapturedFrame After, ActionIntent Intent)> Calls { get; } = [];
+
+    public Task<VerificationResult> VerifyAsync(
+        CapturedFrame before,
+        CapturedFrame after,
+        ActionIntent intent)
+    {
+        _log?.Add("verify");
+        Calls.Add((before, after, intent));
+        return Task.FromResult(Result);
+    }
+}
+
+internal sealed class FakeUiaStateProbe : IUiaStateProbe
+{
+    private readonly Func<byte[], IReadOnlyList<UIElement>> _reader;
+
+    public FakeUiaStateProbe(Func<byte[], IReadOnlyList<UIElement>> reader)
+    {
+        _reader = reader;
+    }
+
+    public IReadOnlyList<UIElement> Read(byte[] pngBytes) => _reader(pngBytes);
+}

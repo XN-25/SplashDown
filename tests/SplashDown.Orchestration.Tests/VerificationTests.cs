@@ -1,0 +1,202 @@
+using SplashDown.Core.Models;
+using SplashDown.Orchestration;
+using SplashDown.Screen;
+
+namespace SplashDown.Orchestration.Tests;
+
+public class VerificationTests
+{
+    private static CapturedFrame Frame(byte[] bytes)
+    {
+        return TestData.Frame(bytes, width: 10, height: 10);
+    }
+
+    private static UIElement Element(string id, string name, string controlType = "ControlType.CheckBox")
+    {
+        return new UIElement
+        {
+            Id = id,
+            Name = name,
+            ControlType = controlType,
+            BoundingBox = TestData.Box()
+        };
+    }
+
+    [Fact]
+    public async Task Verify_PixelDiffBelowThreshold_Success()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var afterBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        afterBytes[0] = 1; // 1/100 = 1% difference, below 5% threshold
+        var after = Frame(afterBytes);
+        var service = new SettleVerificationService(diffThreshold: 0.05);
+
+        var result = await service.VerifyAsync(before, after, TestData.ClickIntent());
+
+        Assert.True(result.Success);
+        Assert.Contains("within threshold", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_PixelDiffAboveThreshold_NoUia_SuccessFalse()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var service = new SettleVerificationService(diffThreshold: 0.05);
+
+        var result = await service.VerifyAsync(before, after, TestData.ClickIntent());
+
+        Assert.False(result.Success);
+        Assert.Contains("exceeded threshold", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no UIA probe", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_UiaStateMatchesExpectedPostCondition_SuccessDespiteLargeDiff()
+    {
+        var beforeBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        var afterBytes = Enumerable.Repeat((byte)9, 100).ToArray();
+        var before = Frame(beforeBytes);
+        var after = Frame(afterBytes);
+
+        var probe = new FakeUiaStateProbe(bytes =>
+        {
+            if (bytes.SequenceEqual(beforeBytes))
+            {
+                return new[] { Element("chk-1", "Unchecked") };
+            }
+
+            return new[] { Element("chk-1", "Checked") };
+        });
+        var service = new SettleVerificationService(diffThreshold: 0.01, uiaStateProbe: probe);
+        var intent = new ActionIntent
+        {
+            ActionType = "click",
+            Target = "chk-1",
+            Parameters = new Dictionary<string, string> { ["expectedState"] = "Checked" }
+        };
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("UIA post-condition matched", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_UiaTextInsertedPostCondition_SuccessDespiteLargeDiff()
+    {
+        var beforeBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        var afterBytes = Enumerable.Repeat((byte)7, 100).ToArray();
+        var before = Frame(beforeBytes);
+        var after = Frame(afterBytes);
+
+        var probe = new FakeUiaStateProbe(bytes =>
+        {
+            if (bytes.SequenceEqual(beforeBytes))
+            {
+                return new[] { Element("edit-1", string.Empty, "ControlType.Edit") };
+            }
+
+            return new[] { Element("edit-1", "hello world", "ControlType.Edit") };
+        });
+        var service = new SettleVerificationService(diffThreshold: 0.01, uiaStateProbe: probe);
+        var intent = new ActionIntent
+        {
+            ActionType = "type",
+            Target = "edit-1",
+            Parameters = new Dictionary<string, string> { ["expectedText"] = "hello world" }
+        };
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("UIA post-condition matched", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("hello world", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_UiaTargetChanged_SuccessDespiteLargeDiff()
+    {
+        var beforeBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        var afterBytes = Enumerable.Repeat((byte)5, 100).ToArray();
+        var before = Frame(beforeBytes);
+        var after = Frame(afterBytes);
+
+        var probe = new FakeUiaStateProbe(bytes =>
+            bytes.SequenceEqual(beforeBytes)
+                ? new[] { Element("toggle-1", "Off") }
+                : new[] { Element("toggle-1", "On") });
+        var service = new SettleVerificationService(diffThreshold: 0.01, uiaStateProbe: probe);
+        var intent = new ActionIntent
+        {
+            ActionType = "toggle",
+            Target = "toggle-1"
+        };
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("changed", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_UiaStateDoesNotMatch_Failure()
+    {
+        var beforeBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        var afterBytes = Enumerable.Repeat((byte)3, 100).ToArray();
+        var before = Frame(beforeBytes);
+        var after = Frame(afterBytes);
+
+        var probe = new FakeUiaStateProbe(_ => new[] { Element("chk-1", "Unchecked") });
+        var service = new SettleVerificationService(diffThreshold: 0.01, uiaStateProbe: probe);
+        var intent = new ActionIntent
+        {
+            ActionType = "click",
+            Target = "chk-1",
+            Parameters = new Dictionary<string, string> { ["expectedState"] = "Checked" }
+        };
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.False(result.Success);
+        Assert.Contains("did not match", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_UncheckedDoesNotFalselyMatchCheckedSubstring()
+    {
+        var beforeBytes = Enumerable.Repeat((byte)0, 100).ToArray();
+        var afterBytes = Enumerable.Repeat((byte)3, 100).ToArray();
+        var before = Frame(beforeBytes);
+        var after = Frame(afterBytes);
+        var probe = new FakeUiaStateProbe(_ => new[] { Element("chk-1", "Unchecked") });
+        var service = new SettleVerificationService(diffThreshold: 0.01, uiaStateProbe: probe);
+        var intent = new ActionIntent
+        {
+            ActionType = "click",
+            Target = "chk-1",
+            Parameters = new Dictionary<string, string> { ["expectedState"] = "Checked" }
+        };
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public void ComputeDifferenceRatio_IdenticalIsZero_DifferentLengthsCountAsDifferent()
+    {
+        Assert.Equal(0d, SettleVerificationService.ComputeDifferenceRatio([1, 2, 3], [1, 2, 3]));
+        Assert.Equal(0.5d, SettleVerificationService.ComputeDifferenceRatio([1, 2], [1, 2, 3, 4]), 6);
+        Assert.Equal(1d, SettleVerificationService.ComputeDifferenceRatio([], [1, 2]), 6);
+    }
+
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(1.5)]
+    [InlineData(double.NaN)]
+    public void Constructor_InvalidThreshold_Throws(double threshold)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SettleVerificationService(threshold));
+    }
+}
