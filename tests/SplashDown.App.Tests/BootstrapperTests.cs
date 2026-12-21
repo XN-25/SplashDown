@@ -169,7 +169,7 @@ public class BootstrapperTests : IDisposable
             NewSettings(),
             transport: new FakeTransport("{}"));
 
-        var result = bootstrapper.SaveAiSettings("gemini", "gemini-4-helium", "   ");
+        var result = bootstrapper.SaveAiSettings("gemini", "gemini-helium", "   ");
 
         Assert.False(result.Success);
         Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
@@ -226,7 +226,7 @@ public class BootstrapperTests : IDisposable
             NewSettings(),
             transport: transport);
 
-        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-4-helium", "sk-bad-key");
+        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-helium", "sk-bad-key");
 
         Assert.False(result.Success);
         Assert.Equal("Couldn't connect. Check the key/provider.", result.Message);

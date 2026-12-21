@@ -27,6 +27,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IWindowProvider _windowProvider;
     private readonly ExclusionList _exclusion;
     private readonly ILocalIntentRouter _localRouter;
+    private readonly IRunLog? _runLog;
 
     private const int MaxPlannerAttempts = 2;
 
@@ -52,7 +53,8 @@ public sealed class Orchestrator : IOrchestrator
         IVerificationService verification,
         IWindowProvider windowProvider,
         ExclusionList? exclusionList = null,
-        ILocalIntentRouter? localRouter = null)
+        ILocalIntentRouter? localRouter = null,
+        IRunLog? runLog = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -65,6 +67,7 @@ public sealed class Orchestrator : IOrchestrator
         _windowProvider = windowProvider ?? throw new ArgumentNullException(nameof(windowProvider));
         _exclusion = exclusionList ?? new ExclusionList();
         _localRouter = localRouter ?? new LocalIntentRouter();
+        _runLog = runLog;
     }
 
     private bool IsPlannerAvailable =>
@@ -107,6 +110,7 @@ public sealed class Orchestrator : IOrchestrator
 
         _loopTask = Task.Run(() => RunLoopAsync(_runCts.Token));
 
+        _runLog?.Log("start", $"plannerAvailable={IsPlannerAvailable}");
         // First-run/idle nudge: if no key is configured, say so plainly once.
         var idle = IsPlannerAvailable
             ? StatusNarrator.For(StatusPhase.Ready)
@@ -165,6 +169,7 @@ public sealed class Orchestrator : IOrchestrator
 
         _loopTask = null;
         runCts?.Dispose();
+        _runLog?.Log("stop", "orchestrator stopped");
         RaiseStatus(StatusNarrator.For(StatusPhase.Stopped));
     }
 
@@ -203,10 +208,12 @@ public sealed class Orchestrator : IOrchestrator
 
         var ct = executionCts.Token;
         var terminalHandled = false;
+        var phase = "prompt";
 
         try
         {
             ct.ThrowIfCancellationRequested();
+            _runLog?.Log("prompt", $"command=\"{Truncate(command, 200)}\"");
 
             IReadOnlyList<ActionIntent> intents;
             CapturedFrame before;
@@ -217,13 +224,20 @@ public sealed class Orchestrator : IOrchestrator
                 // Local-first: a known simple directive never calls the cloud
                 // planner, so it works offline. It still goes through the
                 // mandatory SafetyPolicy gate and execute/settle/verify pipeline.
+                phase = "capture";
                 intents = localIntents;
+                _runLog?.Log("route", "local");
+                _runLog?.Log(
+                    "plan",
+                    $"source=local intents={intents.Count} " +
+                    $"types={string.Join(',', intents.Select(intent => intent.ActionType))}");
 
                 // Best-effort baseline capture for verification; local commands
                 // must not be blocked by a missing target window.
                 var (captured, hwnd) = CaptureTargetWindow(IntPtr.Zero);
                 before = captured ?? EmptyFrame();
                 targetHwnd = hwnd;
+                LogCapture("local", captured, hwnd);
 
                 var working = StatusNarrator.For(StatusPhase.Execute);
                 _hudAdapter.SetRunning(working);
@@ -231,11 +245,14 @@ public sealed class Orchestrator : IOrchestrator
             }
             else
             {
+                phase = "plan";
                 if (!IsPlannerAvailable)
                 {
                     // Fail fast: missing key is terminal for this command, not a
                     // retry loop. The pill stays usable for later commands.
                     terminalHandled = true;
+                    _runLog?.Log("plan", "planner unavailable (no key)");
+                    _runLog?.Log("result", "status=no-key");
                     var noKey = StatusNarrator.For(StatusPhase.NoKey);
                     RaiseStatus(noKey);
                     _hudAdapter.SetIdle(noKey);
@@ -246,10 +263,13 @@ public sealed class Orchestrator : IOrchestrator
                 _hudAdapter.SetRunning(looking);
                 RaiseStatus(looking);
 
+                phase = "capture";
                 var (captured, hwnd) = CaptureTargetWindow(IntPtr.Zero);
+                LogCapture("plan", captured, hwnd);
                 if (captured is null)
                 {
                     terminalHandled = true;
+                    _runLog?.Log("result", "status=cannot-see-window");
                     var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
                     RaiseStatus(cannotSee);
                     _hudAdapter.SetIdle(cannotSee);
@@ -263,17 +283,21 @@ public sealed class Orchestrator : IOrchestrator
                 var ground = StatusNarrator.For(StatusPhase.Ground);
                 _hudAdapter.SetRunning(ground);
                 RaiseStatus(ground);
+                phase = "ground";
                 var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
                 ct.ThrowIfCancellationRequested();
 
                 var thinking = StatusNarrator.For(StatusPhase.Plan);
                 _hudAdapter.SetRunning(thinking);
                 RaiseStatus(thinking);
+                phase = "plan";
                 var planned = await PlanWithBoundedRetryAsync(command, groundings, before, ct)
                     .ConfigureAwait(false);
                 if (planned is null)
                 {
                     terminalHandled = true;
+                    _runLog?.Log("result", "status=transient-failure");
                     var transient = StatusNarrator.For(StatusPhase.TransientFailure);
                     RaiseStatus(transient);
                     _hudAdapter.SetIdle(transient);
@@ -286,6 +310,8 @@ public sealed class Orchestrator : IOrchestrator
             if (intents.Count == 0)
             {
                 terminalHandled = true;
+                _runLog?.Log("plan", "planner returned no intents");
+                _runLog?.Log("result", "status=transient-failure");
                 var transient = StatusNarrator.For(StatusPhase.TransientFailure);
                 RaiseStatus(transient);
                 _hudAdapter.SetIdle(transient);
@@ -304,6 +330,7 @@ public sealed class Orchestrator : IOrchestrator
                 if (receipt is null)
                 {
                     terminalHandled = true;
+                    _runLog?.Log("result", "status=transient-failure");
                     var transient = StatusNarrator.For(StatusPhase.TransientFailure);
                     RaiseStatus(transient);
                     _hudAdapter.SetIdle(transient);
@@ -320,6 +347,7 @@ public sealed class Orchestrator : IOrchestrator
                         : IsCancellation(receipt)
                             ? StatusNarrator.For(StatusPhase.Stopped)
                             : StatusNarrator.For(StatusPhase.TransientFailure);
+                    _runLog?.Log("result", $"status=receipt-failure friendly=\"{friendly}\"");
                     RaiseStatus(friendly);
                     _hudAdapter.SetIdle(friendly);
                     return;
@@ -328,21 +356,25 @@ public sealed class Orchestrator : IOrchestrator
 
             terminalHandled = true;
             var done = StatusNarrator.For(StatusPhase.Success);
+            _runLog?.Log("result", "status=success");
             RaiseStatus(done);
             _hudAdapter.SetIdle(done);
         }
         catch (OperationCanceledException) when (executionCts.IsCancellationRequested)
         {
             terminalHandled = true;
+            _runLog?.Log("result", "status=stopped");
             var stopped = StatusNarrator.For(StatusPhase.Stopped);
             RaiseStatus(stopped);
             _hudAdapter.SetIdle(stopped);
         }
         catch (Exception ex)
         {
-            // Keep details in the local debug log; never surface them to the HUD.
+            // Keep details in the run log; never surface them to the HUD.
+            _runLog?.LogException(phase, ex, "phase=orchestration");
             Debug.WriteLine($"SplashDown orchestration failed: {ex}");
             terminalHandled = true;
+            _runLog?.Log("result", "status=transient-failure");
             var transient = StatusNarrator.For(StatusPhase.TransientFailure);
             RaiseStatus(transient);
             _hudAdapter.SetIdle(transient);
@@ -380,9 +412,15 @@ public sealed class Orchestrator : IOrchestrator
         {
             // Hard gate: every intent goes through SafetyPolicy before execution.
             policy = _safetyPolicy.Evaluate(intent);
+            _runLog?.Log(
+                "safety",
+                $"action={intent.ActionType} target={intent.Target} " +
+                $"decision={policy?.Decision.ToString() ?? "null"} " +
+                $"reason=\"{policy?.Reason ?? string.Empty}\"");
         }
         catch (Exception ex)
         {
+            _runLog?.LogException("safety", ex, $"action={intent.ActionType} target={intent.Target}");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -393,6 +431,7 @@ public sealed class Orchestrator : IOrchestrator
 
         if (policy is null)
         {
+            _runLog?.Log("safety", $"action={intent.ActionType} decision=null");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -403,6 +442,7 @@ public sealed class Orchestrator : IOrchestrator
 
         if (policy.Decision == PolicyDecision.Blocked)
         {
+            _runLog?.Log("safety", $"action={intent.ActionType} decision=Blocked");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -420,6 +460,8 @@ public sealed class Orchestrator : IOrchestrator
                 ? $"Confirm action '{intent.ActionType}' on '{intent.Target}'?"
                 : policy.Reason;
 
+            _runLog?.Log("confirmation", $"requested action={intent.ActionType} target={intent.Target}");
+
             bool? approved;
             try
             {
@@ -427,13 +469,17 @@ public sealed class Orchestrator : IOrchestrator
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                _runLog?.Log("confirmation", "cancelled");
                 return CancelledReceipt(intent);
             }
 
             if (approved is null)
             {
+                _runLog?.Log("confirmation", "cancelled");
                 return CancelledReceipt(intent);
             }
+
+            _runLog?.Log("confirmation", $"decision={(approved.Value ? "approved" : "denied")}");
 
             if (!approved.Value)
             {
@@ -452,15 +498,18 @@ public sealed class Orchestrator : IOrchestrator
             var working = StatusNarrator.For(StatusPhase.Execute);
             _hudAdapter.SetRunning(working);
             RaiseStatus(working);
+            _runLog?.Log("execute", $"start action={intent.ActionType} target={intent.Target}");
             actionReceipt = await ExecuteAsync(intent, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            _runLog?.Log("execute", "cancelled");
             return CancelledReceipt(intent);
         }
         catch (Exception ex)
         {
+            _runLog?.LogException("execute", ex, $"action={intent.ActionType} target={intent.Target}");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -471,6 +520,7 @@ public sealed class Orchestrator : IOrchestrator
 
         if (actionReceipt is null)
         {
+            _runLog?.Log("execute", "executor returned no receipt");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -480,6 +530,10 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var mechanism = ExtractMechanism(actionReceipt.Message);
+        _runLog?.Log(
+            "execute",
+            $"action={intent.ActionType} status={actionReceipt.Status} " +
+            $"mechanism={mechanism ?? "-"} message=\"{Truncate(actionReceipt.Message, 300)}\"");
         if (actionReceipt.Status != ActionStatus.Success)
         {
             return new ExecutionReceipt(
@@ -499,14 +553,20 @@ public sealed class Orchestrator : IOrchestrator
             _hudAdapter.SetRunning(checking);
             RaiseStatus(checking);
             observation = await _settleWatcher.WatchAsync().ConfigureAwait(false);
+            _runLog?.Log(
+                "settle",
+                $"status={observation?.Status.ToString() ?? "null"} " +
+                $"elapsedMs={observation?.ElapsedMs ?? 0} note=\"{observation?.Note ?? string.Empty}\"");
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            _runLog?.Log("settle", "cancelled");
             return CancelledReceipt(intent);
         }
         catch (Exception ex)
         {
+            _runLog?.LogException("settle", ex, $"action={intent.ActionType}");
             return new ExecutionReceipt(
                 intent,
                 ActionStatus.Failed,
@@ -550,13 +610,20 @@ public sealed class Orchestrator : IOrchestrator
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                _runLog?.Log("verify", "cancelled");
                 return CancelledReceipt(intent);
             }
             catch (Exception ex)
             {
+                _runLog?.LogException("verify", ex, $"action={intent.ActionType}");
                 verification = new VerificationResult(false, $"Verification error: {ex.Message}");
             }
         }
+
+        _runLog?.Log(
+            "verify",
+            $"action={intent.ActionType} success={verification.Success} " +
+            $"reason=\"{verification.Reason ?? string.Empty}\"");
 
         string? error = null;
         if (!verification.Success)
@@ -620,11 +687,22 @@ public sealed class Orchestrator : IOrchestrator
             ct.ThrowIfCancellationRequested();
             try
             {
-                var planned = await PlanAsync(command, grounding, before, ct).ConfigureAwait(false);
-                if (planned.Count > 0 && !IsPlannerFallbackNoop(planned))
+                var outcome = await PlanAsync(command, grounding, before, ct).ConfigureAwait(false);
+                if (outcome.Intents.Count > 0 && !IsPlannerFallbackNoop(outcome.Intents))
                 {
-                    return planned;
+                    _runLog?.Log(
+                        "plan",
+                        $"attempt={attempt} intents={outcome.Intents.Count} " +
+                        $"types={string.Join(',', outcome.Intents.Select(intent => intent.ActionType))}");
+                    if (!string.IsNullOrWhiteSpace(outcome.RawText))
+                    {
+                        _hudAdapter.ShowResult(outcome.RawText!);
+                    }
+
+                    return outcome.Intents;
                 }
+
+                _runLog?.Log("plan", $"attempt={attempt} empty_or_noop");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -632,12 +710,14 @@ public sealed class Orchestrator : IOrchestrator
             }
             catch (Exception ex)
             {
-                // Transient provider/transport failure: fall through to the
-                // bounded next attempt. Internal details never reach the HUD.
+                // Transient provider/transport failure: log the real exception and
+                // fall through to the bounded next attempt.
+                _runLog?.LogException("plan", ex, $"attempt={attempt}");
                 Debug.WriteLine($"SplashDown planner attempt {attempt} failed: {ex.Message}");
             }
         }
 
+        _runLog?.Log("plan", "all attempts failed");
         return null;
     }
 
@@ -655,7 +735,7 @@ public sealed class Orchestrator : IOrchestrator
                (intent.Parameters is null || intent.Parameters.Count == 0);
     }
 
-    private async Task<IReadOnlyList<ActionIntent>> PlanAsync(
+    private async Task<PlanOutcome> PlanAsync(
         string command,
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
@@ -663,24 +743,29 @@ public sealed class Orchestrator : IOrchestrator
     {
         var context = grounding?.ToList() ?? new List<UIElement>();
 
-        // ProviderRouter (and the CloudPlanner facade around it) accepts the
-        // captured screenshot through PlannerRequest; capability-gated video is
-        // owned by the router and stays disabled because no video clip is sent.
-        var router = _planner as ProviderRouter ?? (_planner as CloudPlanner)?.Router;
-        if (router is not null)
+        // Routers and CloudPlanner expose the full response metadata (including
+        // raw model text) through IDetailedCloudPlanner; capability-gated video
+        // stays disabled because no video clip is sent.
+        if (_planner is IDetailedCloudPlanner detailed)
         {
             var request = new PlannerRequest(
                 command,
                 context,
                 new[] { before.PngBytes },
                 null);
-            var response = await router.PlanDetailedAsync(request, ct).ConfigureAwait(false);
-            return response?.Intents ?? Array.Empty<ActionIntent>();
+            var response = await detailed.PlanDetailedAsync(request, ct).ConfigureAwait(false);
+            return new PlanOutcome(
+                response?.Intents ?? Array.Empty<ActionIntent>(),
+                response?.RawText);
         }
 
         var intent = await _planner.PlanAsync(command, context).ConfigureAwait(false);
-        return intent is null ? Array.Empty<ActionIntent>() : new[] { intent };
+        return new PlanOutcome(
+            intent is null ? Array.Empty<ActionIntent>() : new[] { intent },
+            null);
     }
+
+    private sealed record PlanOutcome(IReadOnlyList<ActionIntent> Intents, string? RawText);
 
     private Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
     {
@@ -849,6 +934,13 @@ public sealed class Orchestrator : IOrchestrator
             _receipts.Add(receipt);
         }
 
+        _runLog?.Log(
+            "receipt",
+            $"action={receipt.Intent?.ActionType ?? "-"} target={receipt.Intent?.Target ?? "-"} " +
+            $"status={receipt.Status} mechanism={receipt.Mechanism ?? "-"} " +
+            $"verified={receipt.Verified} blocked={receipt.Blocked} " +
+            $"error=\"{receipt.Error ?? string.Empty}\"");
+
         // Receipt details (action names, mechanism names, errors) are internal.
         // The friendly terminal status is emitted by the prompt pipeline.
         var handlers = ReceiptProduced;
@@ -925,5 +1017,23 @@ public sealed class Orchestrator : IOrchestrator
         _hud.StopRequested -= OnStopRequested;
         _hud.ConfirmationDecided -= OnConfirmationDecided;
         _hud.SettingsRequested -= OnSettingsRequested;
+    }
+
+    private void LogCapture(string source, CapturedFrame? frame, IntPtr hwnd)
+    {
+        _runLog?.Log(
+            "capture",
+            $"source={source} success={frame is not null} hwnd=0x{hwnd.ToInt64():X} " +
+            $"bytes={frame?.PngBytes?.Length ?? 0}");
+    }
+
+    private static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        return value.Length <= maxLength ? value : value[..maxLength] + "…";
     }
 }

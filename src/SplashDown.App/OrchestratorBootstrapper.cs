@@ -27,7 +27,7 @@ public sealed record AiTestResult(bool Success, string Message);
 /// (for example after the user saves a new API key) without restarting the
 /// orchestrator or the app.
 /// </summary>
-public sealed class SwitchablePlanner : ICloudPlanner, IPlannerAvailability
+public sealed class SwitchablePlanner : ICloudPlanner, IPlannerAvailability, IDetailedCloudPlanner
 {
     private volatile ICloudPlanner _current;
     private readonly Func<CapturedFrame?>? _latestFrame;
@@ -51,27 +51,47 @@ public sealed class SwitchablePlanner : ICloudPlanner, IPlannerAvailability
 
     public async Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
     {
+        var response = await PlanDetailedAsync(
+                new PlannerRequest(userCommand, context, Array.Empty<byte[]>(), null),
+                CancellationToken.None)
+            .ConfigureAwait(false);
+        return response.Intents.Count > 0
+            ? response.Intents[0]
+            : CreateNoopIntent();
+    }
+
+    /// <summary>
+    /// Preserves the full planner response (including raw model text) through
+    /// the live-swap proxy so the orchestrator can surface it as the last
+    /// answer. Screenshot capture stays gated on the latest captured frame.
+    /// </summary>
+    public async Task<PlannerResponse> PlanDetailedAsync(PlannerRequest request, CancellationToken ct)
+    {
         var current = _current;
 
-        // Orchestrator passes captured screenshots only when the planner is the
-        // concrete CloudPlanner/ProviderRouter; preserve that behavior through
-        // this proxy so grounded planning keeps its per-window image context.
-        if (current is CloudPlanner cloud && _latestFrame?.Invoke() is { PngBytes: { Length: > 0 } } frame)
+        if (current is IDetailedCloudPlanner detailed)
         {
-            var request = new PlannerRequest(
-                userCommand,
-                context,
-                new[] { frame.PngBytes },
+            var effective = request;
+            if (request.Screenshots.Count == 0 &&
+                _latestFrame?.Invoke() is { PngBytes: { Length: > 0 } } frame)
+            {
+                effective = request with { Screenshots = new[] { frame.PngBytes } };
+            }
+
+            var response = await detailed.PlanDetailedAsync(effective, ct).ConfigureAwait(false);
+            return response ?? new PlannerResponse(
+                new[] { CreateNoopIntent() },
+                false,
                 null);
-            var response = await cloud.Router
-                .PlanDetailedAsync(request, CancellationToken.None)
-                .ConfigureAwait(false);
-            return response?.Intents is { Count: > 0 } intents
-                ? intents[0]
-                : CreateNoopIntent();
         }
 
-        return await current.PlanAsync(userCommand, context).ConfigureAwait(false);
+        var intent = await current
+            .PlanAsync(request.UserCommand, request.Grounding.ToList())
+            .ConfigureAwait(false);
+        var intents = intent is null
+            ? Array.Empty<ActionIntent>()
+            : new[] { intent };
+        return new PlannerResponse(intents, false, null);
     }
 
     private static ActionIntent CreateNoopIntent()
@@ -169,6 +189,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     private readonly string? _explicitApiKey;
     private readonly ICloudTransport? _transportOverride;
     private readonly HttpClient _httpClient;
+    private readonly IRunLog _runLog;
 
     private OrchestratorBootstrapper(
         IOrchestrator? inner,
@@ -177,7 +198,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         SettingsStore settingsStore,
         string? explicitApiKey,
         ICloudTransport? transportOverride,
-        HttpClient httpClient)
+        HttpClient httpClient,
+        IRunLog runLog)
     {
         _inner = inner;
         _planner = planner;
@@ -186,6 +208,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         _explicitApiKey = explicitApiKey;
         _transportOverride = transportOverride;
         _httpClient = httpClient;
+        _runLog = runLog;
     }
 
     public event Action<string>? StatusChanged
@@ -214,6 +237,30 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
     public SettingsStore SettingsStore => _settingsStore;
 
+    /// <summary>Diagnostics sink shared by the orchestrator and cloud layer.</summary>
+    public IRunLog RunLog => _runLog;
+
+    /// <summary>True when the credential vault holds a key for the provider.</summary>
+    public bool HasKeyForProvider(string providerId)
+    {
+        if (!AiProviderCatalog.IsKnown(providerId))
+        {
+            return false;
+        }
+
+        try
+        {
+            return _secretStore.TryRead(
+                       AiProviderCatalog.Normalize(providerId),
+                       out var stored) &&
+                   !string.IsNullOrWhiteSpace(stored);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Creates the configured orchestrator ready for <c>StartAsync</c>.
     /// </summary>
@@ -231,12 +278,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         string? apiKey = null,
         SettingsStore? settingsStore = null,
         IProviderSecretStore? secretStore = null,
-        ICloudTransport? transport = null)
+        ICloudTransport? transport = null,
+        IRunLog? runLog = null)
     {
         ArgumentNullException.ThrowIfNull(hudWindow);
 
         var settings = settingsStore ?? new SettingsStore();
         var secrets = secretStore ?? new CredentialVaultSecretStore();
+        var diagnostics = runLog ?? new FileRunLog();
         var httpClient = new HttpClient
         {
             Timeout = TimeSpan.FromSeconds(30)
@@ -247,7 +296,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var windowProvider = new CapturingWindowProvider(baseWindowProvider);
 
         var planner = new SwitchablePlanner(
-            CreatePlanner(secrets, settings.Settings, apiKey, transport, httpClient),
+            CreatePlanner(secrets, settings.Settings, apiKey, transport, httpClient, diagnostics),
             () => windowProvider.LastCapturedFrame);
 
         // TODO(S-008c follow-up): Inject a real OCR processor when one lands;
@@ -281,7 +330,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             settleWatcher,
             verification,
             windowProvider,
-            exclusion);
+            exclusion,
+            runLog: diagnostics);
 
         return new OrchestratorBootstrapper(
             orchestrator,
@@ -290,7 +340,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             settings,
             apiKey,
             transport,
-            httpClient);
+            httpClient,
+            diagnostics);
     }
 
     /// <summary>
@@ -301,18 +352,26 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         IProviderSecretStore secretStore,
         SettingsStore settingsStore,
         string? explicitApiKey = null,
-        ICloudTransport? transport = null)
+        ICloudTransport? transport = null,
+        IRunLog? runLog = null)
     {
         ArgumentNullException.ThrowIfNull(secretStore);
         ArgumentNullException.ThrowIfNull(settingsStore);
 
+        var diagnostics = runLog ?? new NullRunLog();
         var httpClient = new HttpClient
         {
             Timeout = TimeSpan.FromSeconds(30)
         };
 
         var planner = new SwitchablePlanner(
-            CreatePlanner(secretStore, settingsStore.Settings, explicitApiKey, transport, httpClient));
+            CreatePlanner(
+                secretStore,
+                settingsStore.Settings,
+                explicitApiKey,
+                transport,
+                httpClient,
+                diagnostics));
 
         return new OrchestratorBootstrapper(
             null,
@@ -321,7 +380,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             settingsStore,
             explicitApiKey,
             transport,
-            httpClient);
+            httpClient,
+            diagnostics);
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -340,13 +400,24 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     /// </summary>
     public void ReloadPlanner()
     {
+        var settings = _settingsStore.Settings;
+        var selected = AiProviderCatalog.Normalize(settings.SelectedProvider);
+        _runLog.Log(
+            "planner",
+            $"reload selected={selected} model=\"{settings.GetModelId(selected)}\" " +
+            $"keyPresent={HasKeyForProvider(selected)}");
         var next = CreatePlanner(
             _secretStore,
-            _settingsStore.Settings,
+            settings,
             _explicitApiKey,
             _transportOverride,
-            _httpClient);
+            _httpClient,
+            _runLog);
         _planner.Swap(next);
+        _runLog.Log(
+            "planner",
+            $"reloaded available={_planner.IsAvailable} " +
+            $"planner={next.GetType().Name}");
     }
 
     /// <summary>
@@ -357,6 +428,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     {
         if (!AiProviderCatalog.IsKnown(providerId))
         {
+            _runLog.Log("settings", $"save rejected provider={providerId ?? "null"} reason=unknown-provider");
             return new AiSaveResult(false, IsPlannerAvailable, "Choose a provider.");
         }
 
@@ -364,15 +436,22 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var model = modelId?.Trim() ?? string.Empty;
         if (model.Length == 0)
         {
+            _runLog.Log("settings", $"save rejected provider={provider} reason=empty-model");
             return new AiSaveResult(false, IsPlannerAvailable, "Enter a model id.");
         }
 
         var trimmedKey = apiKey?.Trim();
+        _runLog.RegisterSecret(trimmedKey);
         var hasExistingKey = _secretStore.TryRead(provider, out var existingKey) &&
                              !string.IsNullOrWhiteSpace(existingKey);
+        if (hasExistingKey)
+        {
+            _runLog.RegisterSecret(existingKey);
+        }
 
         if (string.IsNullOrWhiteSpace(trimmedKey) && !hasExistingKey)
         {
+            _runLog.Log("settings", $"save rejected provider={provider} model=\"{model}\" reason=empty-key");
             return new AiSaveResult(false, IsPlannerAvailable, "Enter an API key.");
         }
 
@@ -391,10 +470,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         catch (Exception ex)
         {
             // Never log key material.
+            _runLog.LogException("settings", ex, $"provider={provider} model=\"{model}\"");
             Debug.WriteLine($"SplashDown settings save failed: {ex.GetType().Name}");
             return new AiSaveResult(false, IsPlannerAvailable, "Couldn't save your settings. Try again.");
         }
 
+        _runLog.Log(
+            "settings",
+            $"saved provider={provider} model=\"{model}\" keyUpdated={!string.IsNullOrWhiteSpace(trimmedKey)}");
         ReloadPlanner();
         return new AiSaveResult(true, IsPlannerAvailable, "Saved.");
     }
@@ -412,37 +495,45 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     {
         if (!AiProviderCatalog.IsKnown(providerId))
         {
+            _runLog.Log("test", $"rejected provider={providerId ?? "null"} reason=unknown-provider");
             return new AiTestResult(false, ConnectionFailedMessage);
         }
 
         var provider = AiProviderCatalog.Normalize(providerId);
         var key = apiKey?.Trim();
+        _runLog.RegisterSecret(key);
         if (string.IsNullOrWhiteSpace(key))
         {
             if (!_secretStore.TryRead(provider, out var storedKey) ||
                 string.IsNullOrWhiteSpace(storedKey))
             {
+                _runLog.Log("test", $"provider={provider} skipped reason=no-key");
                 return new AiTestResult(false, ConnectionFailedMessage);
             }
 
             key = storedKey!.Trim();
+            _runLog.RegisterSecret(key);
         }
 
         var model = modelId?.Trim() ?? string.Empty;
         if (model.Length == 0)
         {
+            _runLog.Log("test", $"provider={provider} rejected reason=empty-model");
             return new AiTestResult(false, ConnectionFailedMessage);
         }
 
+        _runLog.Log("test", $"provider={provider} model=\"{model}\" keyPresent=true");
         var transport = _transportOverride ??
                         new HttpCloudTransport(
-                            new HttpClient { Timeout = TimeSpan.FromSeconds(20) });
+                            new HttpClient { Timeout = TimeSpan.FromSeconds(20) },
+                            _runLog);
         var tracking = new TrackingTransport(transport);
         var adapter = CreateAdapter(
             provider,
             tracking,
             BuildEndpoint(provider, model),
-            new StaticSecretStore(key));
+            new StaticSecretStore(key),
+            _runLog);
 
         try
         {
@@ -460,11 +551,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         catch (Exception ex)
         {
             // Internal detail only; the UI receives friendly copy.
+            _runLog.LogException("test", ex, $"provider={provider} model=\"{model}\"");
             Debug.WriteLine(
                 $"SplashDown connection test failed for provider '{provider}': {ex.GetType().Name}");
         }
 
-        return tracking.ReceivedResponse
+        var connected = tracking.ReceivedResponse;
+        _runLog.Log("test", $"provider={provider} model=\"{model}\" result={(connected ? "connected" : "failed")}");
+        return connected
             ? new AiTestResult(true, ConnectedMessage)
             : new AiTestResult(false, ConnectionFailedMessage);
     }
@@ -474,40 +568,51 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         AppSettings settings,
         string? explicitApiKey,
         ICloudTransport? transportOverride,
-        HttpClient httpClient)
+        HttpClient httpClient,
+        IRunLog runLog)
     {
         var selected = AiProviderCatalog.Normalize(settings.SelectedProvider);
         var explicitKey = string.IsNullOrWhiteSpace(explicitApiKey) ? null : explicitApiKey.Trim();
-        var selectedKey = explicitKey;
-        if (selectedKey is null)
-        {
-            if (!secretStore.TryRead(selected, out var stored) || string.IsNullOrWhiteSpace(stored))
-            {
-                return new NoApiKeyPlanner();
-            }
+        runLog.RegisterSecret(explicitKey);
 
-            selectedKey = stored.Trim();
+        var hasStoredSelected = secretStore.TryRead(selected, out var storedSelected) &&
+                                !string.IsNullOrWhiteSpace(storedSelected);
+        if (hasStoredSelected)
+        {
+            runLog.RegisterSecret(storedSelected);
         }
 
-        var transport = transportOverride ?? new HttpCloudTransport(httpClient);
+        if (!hasStoredSelected && explicitKey is null)
+        {
+            runLog.Log(
+                "planner",
+                $"selected={selected} model=\"{settings.GetModelId(selected)}\" keyPresent=false " +
+                "planner=NoApiKeyPlanner");
+            return new NoApiKeyPlanner();
+        }
+
+        var transport = transportOverride ?? new HttpCloudTransport(httpClient, runLog);
         var adapters = new List<IProviderAdapter>();
+        var adapterSummary = new List<string>();
 
         // Selected provider first, then any other provider that also has a key
-        // stored as a fallback chain.
+        // stored as a fallback chain. Stored per-provider keys win over the
+        // optional explicit fallback key so Save/reload always uses the saved key.
         foreach (var providerId in OrderedProviders(selected))
         {
             string? key;
             ISecretStore keyStore;
-            if (providerId == selected && explicitKey is not null)
-            {
-                key = explicitKey;
-                keyStore = new StaticSecretStore(explicitKey);
-            }
-            else if (secretStore.TryRead(providerId, out var candidate) &&
-                     !string.IsNullOrWhiteSpace(candidate))
+            if (secretStore.TryRead(providerId, out var candidate) &&
+                !string.IsNullOrWhiteSpace(candidate))
             {
                 key = candidate.Trim();
                 keyStore = new ProviderScopedSecretStore(secretStore, providerId);
+                runLog.RegisterSecret(key);
+            }
+            else if (providerId == selected && explicitKey is not null)
+            {
+                key = explicitKey;
+                keyStore = new StaticSecretStore(explicitKey);
             }
             else
             {
@@ -519,16 +624,23 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 continue;
             }
 
-            var endpoint = BuildEndpoint(providerId, settings.GetModelId(providerId));
-            adapters.Add(CreateAdapter(providerId, transport, endpoint, keyStore));
+            var model = settings.GetModelId(providerId);
+            var endpoint = BuildEndpoint(providerId, model);
+            adapters.Add(CreateAdapter(providerId, transport, endpoint, keyStore, runLog));
+            adapterSummary.Add($"{providerId}:{model}");
         }
 
         if (adapters.Count == 0)
         {
+            runLog.Log("planner", "no adapters available; planner=NoApiKeyPlanner");
             return new NoApiKeyPlanner();
         }
 
-        return new CloudPlanner(new ProviderRouter(adapters));
+        runLog.Log(
+            "planner",
+            $"selected={selected} model=\"{settings.GetModelId(selected)}\" keyPresent=true " +
+            $"adapters=[{string.Join(",", adapterSummary)}]");
+        return new CloudPlanner(new ProviderRouter(adapters, runLog: runLog));
     }
 
     private static IEnumerable<string> OrderedProviders(string selected)
@@ -555,13 +667,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         string providerId,
         ICloudTransport transport,
         ProviderEndpoint endpoint,
-        ISecretStore keyStore)
+        ISecretStore keyStore,
+        IRunLog runLog)
     {
         return providerId switch
         {
-            AiProviderCatalog.Gemini => new GeminiProviderAdapter(transport, endpoint, keyStore),
-            AiProviderCatalog.OpenRouter => new OpenRouterProviderAdapter(transport, endpoint, keyStore),
-            AiProviderCatalog.Nemotron => new NemotronProviderAdapter(transport, endpoint, keyStore),
+            AiProviderCatalog.Gemini => new GeminiProviderAdapter(transport, endpoint, keyStore, runLog),
+            AiProviderCatalog.OpenRouter => new OpenRouterProviderAdapter(transport, endpoint, keyStore, runLog),
+            AiProviderCatalog.Nemotron => new NemotronProviderAdapter(transport, endpoint, keyStore, runLog),
             _ => throw new ArgumentException($"Unknown provider '{providerId}'.", nameof(providerId))
         };
     }
@@ -576,6 +689,35 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         }
 
         public string GetApiKey() => _apiKey;
+    }
+
+    /// <summary>
+    /// No-op diagnostics sink used when a test bootstrapper is created without
+    /// an explicit run log, so tests never touch the real LocalAppData log.
+    /// </summary>
+    private sealed class NullRunLog : IRunLog
+    {
+        public void RegisterSecret(string? secret)
+        {
+        }
+
+        public void Log(string phase, string message)
+        {
+        }
+
+        public void LogException(string phase, Exception exception, string? context = null)
+        {
+        }
+
+        public void LogRawResponse(string provider, string model, string? rawText)
+        {
+        }
+
+        public string ReadTail(int maxLines = 50) => string.Empty;
+
+        public string? LastRawResponse => null;
+
+        public string? LastError => null;
     }
 
     /// <summary>

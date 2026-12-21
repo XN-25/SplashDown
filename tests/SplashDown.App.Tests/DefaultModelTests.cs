@@ -1,0 +1,137 @@
+using SplashDown.App;
+using SplashDown.Cloud;
+
+namespace SplashDown.App.Tests;
+
+public class DefaultModelTests
+{
+    [Fact]
+    public void Gemini_DefaultModel_IsGeminiHelium()
+    {
+        Assert.Equal("gemini-helium", AiProviderCatalog.DefaultModel("gemini"));
+        Assert.Equal("gemini-helium", new GeminiSettings().Model);
+        Assert.Equal("gemini-helium", ProviderConfig.Default.Get("gemini").Model);
+        Assert.Equal("gemini-helium", new AppSettings().GetModelId("gemini"));
+    }
+
+    [Theory]
+    [InlineData("openrouter")]
+    [InlineData("nemotron")]
+    public void OpenRouterAndNemotron_HaveNoGuessedDefaultModel(string providerId)
+    {
+        Assert.Equal(string.Empty, AiProviderCatalog.DefaultModel(providerId));
+        Assert.False(AiProviderCatalog.HasDefaultModel(providerId));
+        Assert.Equal(string.Empty, new AppSettings().GetModelId(providerId));
+        Assert.Equal(string.Empty, ProviderConfig.Default.Get(providerId).Model);
+    }
+
+    [Fact]
+    public void SettingsStore_LoadWithoutModels_OnlyDefaultsGemini()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "SplashDown.App.Tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "settings.json");
+            File.WriteAllText(path, """{"SelectedProvider":"openrouter"}""");
+
+            var loaded = new SettingsStore(path).Load();
+
+            Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
+            Assert.Equal(string.Empty, loaded.GetModelId("openrouter"));
+            Assert.Equal(string.Empty, loaded.GetModelId("nemotron"));
+            Assert.False(loaded.ModelIds.ContainsKey("openrouter"));
+            Assert.False(loaded.ModelIds.ContainsKey("nemotron"));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
+    }
+
+    [Fact]
+    public void SaveAiSettings_RejectsEmptyModel_ForProvidersWithoutDefaults()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "SplashDown.App.Tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+            settings.Settings.SelectedProvider = "gemini";
+            settings.Save();
+            var secrets = new FakeSecrets();
+            var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+                secrets,
+                settings,
+                transport: new StubTransport("{}"));
+
+            var openRouter = bootstrapper.SaveAiSettings("openrouter", "   ", "sk-key");
+            var nemotron = bootstrapper.SaveAiSettings("nemotron", string.Empty, "sk-key");
+
+            Assert.False(openRouter.Success);
+            Assert.Equal("Enter a model id.", openRouter.Message);
+            Assert.False(nemotron.Success);
+            Assert.Equal("Enter a model id.", nemotron.Message);
+            Assert.False(secrets.TryRead("openrouter", out _));
+            Assert.False(secrets.TryRead("nemotron", out _));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
+    }
+
+    private sealed class FakeSecrets : IProviderSecretStore
+    {
+        private readonly Dictionary<string, string> _keys = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Save(string providerId, string apiKey) => _keys[providerId] = apiKey;
+
+        public bool TryRead(string providerId, out string apiKey)
+        {
+            return _keys.TryGetValue(providerId, out apiKey!);
+        }
+
+        public bool Delete(string providerId) => _keys.Remove(providerId);
+    }
+
+    private sealed class StubTransport : ICloudTransport
+    {
+        private readonly string _response;
+
+        public StubTransport(string response)
+        {
+            _response = response;
+        }
+
+        public Task<string> SendAsync(string requestBody, CancellationToken ct)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task<string> SendAsync(ProviderHttpRequest request, CancellationToken ct)
+        {
+            return Task.FromResult(_response);
+        }
+    }
+}

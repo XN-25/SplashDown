@@ -56,6 +56,11 @@ public sealed class HudOrchestratorAdapter : IHud
         RunOnUiThread(() => _window.SetProgress(progress));
     }
 
+    public void ShowResult(string text)
+    {
+        RunOnUiThread(() => _window.ShowResult(text ?? string.Empty));
+    }
+
     private void OnWindowPromptSubmitted(string prompt) => PromptSubmitted?.Invoke(prompt);
 
     private void OnWindowStopRequested() => StopRequested?.Invoke();

@@ -11,10 +11,12 @@ namespace SplashDown.Cloud;
 public sealed class HttpCloudTransport : ICloudTransport
 {
     private readonly HttpClient _httpClient;
+    private readonly IRunLogSink? _runLog;
 
-    public HttpCloudTransport(HttpClient httpClient)
+    public HttpCloudTransport(HttpClient httpClient, IRunLogSink? runLog = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        _runLog = runLog;
     }
 
     public Task<string> SendAsync(string requestBody, CancellationToken ct)
@@ -47,6 +49,7 @@ public sealed class HttpCloudTransport : ICloudTransport
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
+            _runLog?.LogException("http", ex, $"provider={request.ProviderId}");
             throw new CloudPlannerException(
                 $"Provider '{request.ProviderId}' HTTP request failed.",
                 ex);
@@ -54,6 +57,10 @@ public sealed class HttpCloudTransport : ICloudTransport
 
         using (response)
         {
+            _runLog?.Log(
+                "http",
+                $"provider={request.ProviderId} status={(int)response.StatusCode}");
+
             string responseBody;
             try
             {
@@ -65,6 +72,7 @@ public sealed class HttpCloudTransport : ICloudTransport
             }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
             {
+                _runLog?.LogException("http", ex, $"provider={request.ProviderId}");
                 throw new CloudPlannerException(
                     $"Failed to read the '{request.ProviderId}' response.",
                     ex);
@@ -72,12 +80,14 @@ public sealed class HttpCloudTransport : ICloudTransport
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
+                _runLog?.LogRawResponse(request.ProviderId, string.Empty, responseBody);
                 throw new CloudPlannerRateLimitException(
                     $"Provider '{request.ProviderId}' rate-limited the request.");
             }
 
             if (!response.IsSuccessStatusCode)
             {
+                _runLog?.LogRawResponse(request.ProviderId, string.Empty, responseBody);
                 throw new CloudPlannerException(
                     $"Provider '{request.ProviderId}' request failed with status {(int)response.StatusCode}.");
             }

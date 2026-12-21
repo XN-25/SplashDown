@@ -29,3 +29,12 @@ public interface IProviderAdapter
 
     Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct);
 }
+
+/// <summary>
+/// Optional planner capability that returns the full response metadata
+/// (including raw model text) rather than only the first parsed intent.
+/// </summary>
+public interface IDetailedCloudPlanner
+{
+    Task<PlannerResponse> PlanDetailedAsync(PlannerRequest request, CancellationToken ct);
+}

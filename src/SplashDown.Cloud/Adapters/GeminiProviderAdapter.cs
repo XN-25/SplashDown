@@ -21,44 +21,70 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
     public GeminiProviderAdapter(
         ICloudTransport transport,
         ProviderEndpoint? endpoint = null,
-        ISecretStore? secretStore = null)
+        ISecretStore? secretStore = null,
+        IRunLogSink? runLog = null)
         : base(
             "gemini",
             CapabilitySet,
             transport,
             endpoint ?? ProviderConfig.Default.Get("gemini"),
-            secretStore)
+            secretStore,
+            runLog)
     {
     }
 
     public override async Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
     {
-        ValidateRequest(request);
-
-        var apiKey = ReadApiKey();
-        if (SecretStore is not null && apiKey is null)
+        string? rawForLog = null;
+        try
         {
-            throw new CloudPlannerException("Gemini API key is not configured.");
+            ValidateRequest(request);
+            EnsureModelConfigured();
+
+            var apiKey = ReadApiKey();
+            if (SecretStore is not null && apiKey is null)
+            {
+                throw new CloudPlannerException("Gemini API key is not configured.");
+            }
+
+            var video = SelectVideo(request);
+            var body = JsonSerializer.Serialize(BuildRequestBody(request, video), JsonOptions);
+
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (apiKey is not null)
+            {
+                headers["x-goog-api-key"] = apiKey;
+            }
+
+            var endpoint = new Uri(
+                $"{Endpoint.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(Endpoint.Model)}:generateContent");
+
+            var responseText = await Transport
+                .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
+                .ConfigureAwait(false);
+            rawForLog = responseText;
+
+            var payload = ExtractPayload(responseText);
+            rawForLog = payload;
+            var response = ParsePlannerResponse(payload, request, video is not null);
+            RunLog?.LogRawResponse(ProviderId, Endpoint.Model, payload);
+            LogProviderSuccess(response);
+            return response;
         }
-
-        var video = SelectVideo(request);
-        var body = JsonSerializer.Serialize(BuildRequestBody(request, video), JsonOptions);
-
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (apiKey is not null)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            headers["x-goog-api-key"] = apiKey;
+            throw;
         }
+        catch (Exception ex)
+        {
+            if (rawForLog is not null)
+            {
+                RunLog?.LogRawResponse(ProviderId, Endpoint.Model, rawForLog);
+            }
 
-        var endpoint = new Uri(
-            $"{Endpoint.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(Endpoint.Model)}:generateContent");
-
-        var responseText = await Transport
-            .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
-            .ConfigureAwait(false);
-
-        var payload = ExtractPayload(responseText);
-        return ParsePlannerResponse(payload, request, video is not null);
+            LogProviderFailure(ex);
+            throw;
+        }
     }
 
     private object BuildRequestBody(PlannerRequest request, byte[]? video)

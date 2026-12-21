@@ -28,7 +28,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter
         ProviderCapabilities capabilities,
         ICloudTransport transport,
         ProviderEndpoint endpoint,
-        ISecretStore? secretStore)
+        ISecretStore? secretStore,
+        IRunLogSink? runLog = null)
     {
         if (string.IsNullOrWhiteSpace(providerId))
         {
@@ -51,6 +52,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter
         Transport = transport;
         Endpoint = endpoint;
         SecretStore = secretStore;
+        RunLog = runLog;
     }
 
     public string ProviderId { get; }
@@ -64,6 +66,34 @@ public abstract class ProviderAdapterBase : IProviderAdapter
     protected ProviderEndpoint Endpoint { get; }
 
     protected ISecretStore? SecretStore { get; }
+
+    protected IRunLogSink? RunLog { get; }
+
+    protected void EnsureModelConfigured()
+    {
+        if (string.IsNullOrWhiteSpace(Endpoint.Model))
+        {
+            throw new CloudPlannerException($"{DisplayName} model is not configured.");
+        }
+    }
+
+    protected void LogProviderSuccess(PlannerResponse response)
+    {
+        RunLog?.Log(
+            $"provider:{ProviderId}",
+            $"provider={ProviderId} model={Endpoint.Model} status=ok " +
+            $"intents={response.Intents.Count} " +
+            $"types={string.Join(',', response.Intents.Select(intent => intent.ActionType))} " +
+            $"usedVideo={response.UsedVideo}");
+    }
+
+    protected void LogProviderFailure(Exception exception)
+    {
+        RunLog?.LogException(
+            $"provider:{ProviderId}",
+            exception,
+            $"provider={ProviderId} model={Endpoint.Model}");
+    }
 
     protected string DisplayName => ProviderId switch
     {

@@ -14,9 +14,9 @@ public sealed class ProviderConfig
 {
     private static readonly ProviderEndpoint[] DefaultProviders =
     [
-        new("gemini", "gemini-4-helium", "https://generativelanguage.googleapis.com/v1beta/models"),
-        new("openrouter", "openrouter/auto", "https://openrouter.ai/api/v1"),
-        new("nemotron", "nvidia/llama-3.1-nemotron-70b-instruct", "https://integrate.api.nvidia.com/v1")
+        new("gemini", "gemini-helium", "https://generativelanguage.googleapis.com/v1beta/models"),
+        new("openrouter", string.Empty, "https://openrouter.ai/api/v1"),
+        new("nemotron", string.Empty, "https://integrate.api.nvidia.com/v1")
     ];
 
     public static ProviderConfig Default { get; } = new();
@@ -46,13 +46,6 @@ public sealed class ProviderConfig
             if (string.IsNullOrWhiteSpace(provider.ProviderId))
             {
                 throw new ArgumentException("Provider id must not be empty.", nameof(providers));
-            }
-
-            if (string.IsNullOrWhiteSpace(provider.Model))
-            {
-                throw new ArgumentException(
-                    $"Provider '{provider.ProviderId}' must declare a model id.",
-                    nameof(providers));
             }
 
             if (string.IsNullOrWhiteSpace(provider.BaseUrl))

@@ -56,7 +56,7 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("openrouter", loaded.SelectedProvider);
         Assert.Equal("custom/openrouter-model", loaded.GetModelId("openrouter"));
         Assert.Equal("custom/nemotron-model", loaded.GetModelId("nemotron"));
-        Assert.Equal("gemini-4-helium", loaded.GetModelId("gemini"));
+        Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
         Assert.Equal("Dark", loaded.Theme);
         Assert.Equal("Ctrl+Shift+Space", loaded.Shortcut);
         Assert.Equal("Tray", loaded.ShowIn);
@@ -75,7 +75,7 @@ public class SettingsStoreTests : IDisposable
             SelectedProvider = "gemini",
             ModelIds = new Dictionary<string, string>
             {
-                ["gemini"] = "gemini-4-helium"
+                ["gemini"] = "gemini-helium"
             },
             ApiKey = key,
             api_key = key,
@@ -138,6 +138,6 @@ public class SettingsStoreTests : IDisposable
         File.WriteAllText(_path, "{ not valid json");
         var malformed = new SettingsStore(_path).Load();
         Assert.Equal("gemini", malformed.SelectedProvider);
-        Assert.Equal("gemini-4-helium", malformed.GetModelId("gemini"));
+        Assert.Equal("gemini-helium", malformed.GetModelId("gemini"));
     }
 }

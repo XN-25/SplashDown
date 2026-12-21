@@ -18,13 +18,15 @@ public sealed class OpenRouterProviderAdapter : OpenAiCompatibleAdapterBase
     public OpenRouterProviderAdapter(
         ICloudTransport transport,
         ProviderEndpoint? endpoint = null,
-        ISecretStore? secretStore = null)
+        ISecretStore? secretStore = null,
+        IRunLogSink? runLog = null)
         : base(
             "openrouter",
             CapabilitySet,
             transport,
             endpoint ?? ProviderConfig.Default.Get("openrouter"),
-            secretStore)
+            secretStore,
+            runLog)
     {
     }
 }

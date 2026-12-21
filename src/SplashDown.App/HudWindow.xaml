@@ -556,6 +556,45 @@
                         </StackPanel>
                     </Grid>
 
+                    <!-- Last model answer + subtle failure details affordance. Hidden while running to keep the running pill size fixed. -->
+                    <StackPanel
+                        x:Name="ResultPanel"
+                        Margin="50,4,0,0"
+                        Spacing="2"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            x:Name="ResultTextBlock"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="12"
+                            FontWeight="Normal"
+                            Foreground="{ThemeResource HudTextSecondary}"
+                            MaxLines="3"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap"
+                            Text="" />
+                        <Button
+                            x:Name="DetailsButton"
+                            AutomationProperties.Name="Details"
+                            Click="DetailsButton_Click"
+                            HorizontalAlignment="Left"
+                            Height="22"
+                            Padding="4,0"
+                            Content="Details"
+                            Style="{StaticResource HudGhostButtonStyle}"
+                            Visibility="Collapsed" />
+                        <TextBlock
+                            x:Name="ErrorDetailsText"
+                            FontFamily="Segoe UI Variable"
+                            FontSize="11"
+                            FontWeight="Normal"
+                            Foreground="{ThemeResource HudTextSecondary}"
+                            MaxLines="6"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap"
+                            Text=""
+                            Visibility="Collapsed" />
+                    </StackPanel>
+
                     <!-- Settings panel: scrollable rows with an inline "Your AI" sub-form, shown only while expanded and not running. -->
                     <Border
                         x:Name="SettingsPanel"
@@ -698,6 +737,23 @@
                                 </Grid>
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
+                                    Tag="diagnostics"
+                                    Click="DiagnosticsSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Diagnostics" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Logs &amp; last error" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
                                     Tag="more"
                                     Click="PlaceholderSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
@@ -786,6 +842,13 @@
                                             Foreground="{ThemeResource HudTextPrimary}"
                                             PlaceholderText="API key" />
                                     </Grid>
+                                    <TextBlock
+                                        x:Name="AiKeyStatusText"
+                                        FontFamily="Segoe UI Variable"
+                                        FontSize="11"
+                                        Foreground="{ThemeResource HudTextSecondary}"
+                                        TextWrapping="Wrap"
+                                        Text="" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button
                                             x:Name="AiSaveButton"
@@ -806,6 +869,46 @@
                                         MaxLines="2"
                                         TextWrapping="Wrap"
                                         Text="" />
+                                </StackPanel>
+
+                                <!-- Diagnostics sub-panel: last ~50 log lines, last raw response and last error. -->
+                                <StackPanel
+                                    x:Name="DiagnosticsPanel"
+                                    Padding="8,2,8,8"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                                    <Button
+                                        x:Name="DiagnosticsBackButton"
+                                        Click="DiagnosticsBackButton_Click"
+                                        HorizontalAlignment="Left"
+                                        Style="{StaticResource HudGhostButtonStyle}"
+                                        Content="&#x2039; Back" />
+                                    <ScrollViewer
+                                        x:Name="DiagnosticsScrollViewer"
+                                        Height="180"
+                                        HorizontalScrollBarVisibility="Disabled"
+                                        VerticalScrollBarVisibility="Auto">
+                                        <TextBlock
+                                            x:Name="DiagnosticsTextBlock"
+                                            FontFamily="Consolas"
+                                            FontSize="11"
+                                            Foreground="{ThemeResource HudTextSecondary}"
+                                            IsTextSelectionEnabled="True"
+                                            TextWrapping="Wrap"
+                                            Text="" />
+                                    </ScrollViewer>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            x:Name="DiagnosticsCopyButton"
+                                            Click="DiagnosticsCopyButton_Click"
+                                            Content="Copy"
+                                            Style="{StaticResource HudGhostButtonStyle}" />
+                                        <Button
+                                            x:Name="DiagnosticsOpenFolderButton"
+                                            Click="DiagnosticsOpenFolderButton_Click"
+                                            Content="Open log folder"
+                                            Style="{StaticResource HudGhostButtonStyle}" />
+                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
                         </ScrollViewer>

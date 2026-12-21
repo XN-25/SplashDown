@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
+using SplashDown.Cloud;
 using SplashDown.Orchestration;
 
 namespace SplashDown.App;
@@ -20,8 +21,14 @@ public partial class App : Application
         var settingsStore = new SettingsStore();
         settingsStore.Load();
 
+        var runLog = new FileRunLog();
+        var secrets = new CredentialVaultSecretStore();
+
         _window = new HudWindow();
+        _window.InitializeRunLog(runLog);
         _window.InitializeSettings(settingsStore);
+        _window.InitializeKeyPresence(provider =>
+            secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key));
         _window.AiSaveRequested += OnAiSaveRequested;
         _window.TestConnectionRequested += OnTestConnectionRequested;
         _window.Closed += OnWindowClosed;
@@ -29,7 +36,11 @@ public partial class App : Application
 
         try
         {
-            _orchestrator = OrchestratorBootstrapper.Boot(_window, settingsStore: settingsStore);
+            _orchestrator = OrchestratorBootstrapper.Boot(
+                _window,
+                settingsStore: settingsStore,
+                secretStore: secrets,
+                runLog: runLog);
             _orchestrator.StatusChanged += OnOrchestratorStatusChanged;
             _orchestratorCts = new CancellationTokenSource();
             _ = _orchestrator.StartAsync(_orchestratorCts.Token);
@@ -37,7 +48,8 @@ public partial class App : Application
         catch (Exception ex)
         {
             // Startup failures must leave the pill visible and responsive, with
-            // friendly copy only (details stay in the local debug log).
+            // friendly copy only (details stay in the local run log).
+            runLog.LogException("startup", ex);
             Debug.WriteLine($"SplashDown startup failed: {ex}");
             _window.SetStatus("Something went wrong starting SplashDown.", HudStatusColors.Error);
         }

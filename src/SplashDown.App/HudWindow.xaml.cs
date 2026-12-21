@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -86,8 +87,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private readonly HotkeySettings _hotkeySettings;
     private SettingsStore? _settingsStore;
     private AppSettings _settings = new();
+    private IRunLog? _runLog;
+    private Func<string, bool>? _hasKey;
     private bool _loadingSettings;
     private bool _isTestingConnection;
+    private bool _detailsExpanded;
     private readonly ToolTip _hotkeyToolTip;
     private readonly WndProcDelegate _wndProcDelegate;
     private readonly WinEventDelegate _winEventDelegate;
@@ -122,6 +126,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public HudState State { get; private set; } = HudState.Collapsed;
     public string ConfirmationDescription { get; private set; } = string.Empty;
+    public string LastAnswer { get; private set; } = string.Empty;
     public bool IsWorking => _isWorking;
     public bool IsRunning => _isRunning;
 
@@ -224,6 +229,31 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ApplySettingsToUi();
     }
 
+    /// <summary>
+    /// Binds the run log used for the diagnostics viewer and the failure
+    /// details affordance. Never exposes API key material.
+    /// </summary>
+    public void InitializeRunLog(IRunLog runLog)
+    {
+        ArgumentNullException.ThrowIfNull(runLog);
+        _runLog = runLog;
+        UpdateResultPanel();
+    }
+
+    /// <summary>
+    /// Binds the provider key-presence probe used to show per-provider
+    /// "key saved" indicators without ever echoing the key itself.
+    /// </summary>
+    public void InitializeKeyPresence(Func<string, bool>? hasKey)
+    {
+        _hasKey = hasKey;
+        UpdateProviderKeyIndicators();
+        if (SelectedProviderFromCombo() is { } provider)
+        {
+            UpdateAiKeyStatus(provider);
+        }
+    }
+
     public void SetTitle(string title)
     {
         _titleText = title ?? string.Empty;
@@ -237,10 +267,82 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _effectiveStatusColor = color;
         StatusTextBlock.Text = _statusText;
         ApplyStatusBrush(_effectiveStatusColor);
+        UpdateResultPanel();
 
         // While running the pill size is fixed and the status text is hidden;
         // do not resize the window on transient phase/status updates.
         if (_isShown && State == HudState.Collapsed && !_isRunning)
+        {
+            PositionWindow(_hwnd);
+        }
+    }
+
+    /// <summary>
+    /// Surfaces the planner/model response as the HUD's last answer.
+    /// </summary>
+    public void ShowResult(string text)
+    {
+        LastAnswer = text ?? string.Empty;
+        if (ResultTextBlock is not null)
+        {
+            ResultTextBlock.Text = LastAnswer;
+            _detailsExpanded = false;
+            ErrorDetailsText.Text = string.Empty;
+            ErrorDetailsText.Visibility = Visibility.Collapsed;
+            DetailsButton.Content = "Details";
+            UpdateResultPanel();
+        }
+
+        if (_isShown && !_isRunning)
+        {
+            PositionWindow(_hwnd);
+        }
+    }
+
+    private void UpdateResultPanel()
+    {
+        if (ResultPanel is null || ResultTextBlock is null || DetailsButton is null)
+        {
+            return;
+        }
+
+        var hasAnswer = !string.IsNullOrWhiteSpace(ResultTextBlock.Text);
+        var lastError = _runLog?.LastError;
+        var hasError = _statusColor.Equals(HudStatusColors.Error) &&
+                       !string.IsNullOrWhiteSpace(lastError);
+
+        DetailsButton.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+        if (!hasError)
+        {
+            _detailsExpanded = false;
+            ErrorDetailsText.Visibility = Visibility.Collapsed;
+            ErrorDetailsText.Text = string.Empty;
+            DetailsButton.Content = "Details";
+        }
+        else if (_detailsExpanded)
+        {
+            ErrorDetailsText.Text = lastError;
+            ErrorDetailsText.Visibility = Visibility.Visible;
+        }
+
+        ResultPanel.Visibility = (!_isRunning && (hasAnswer || hasError))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void DetailsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_runLog?.LastError is not { Length: > 0 } error)
+        {
+            return;
+        }
+
+        _detailsExpanded = !_detailsExpanded;
+        DetailsButton.Content = _detailsExpanded ? "Hide details" : "Details";
+        ErrorDetailsText.Text = _detailsExpanded ? error : string.Empty;
+        ErrorDetailsText.Visibility = _detailsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        UpdateResultPanel();
+        if (_isShown && !_isRunning)
         {
             PositionWindow(_hwnd);
         }
@@ -549,6 +651,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         SettingsPanel.Visibility = (_isSettingsOpen && state == HudState.ExpandedInput && !_isRunning)
             ? Visibility.Visible
             : Visibility.Collapsed;
+        UpdateResultPanel();
     }
 
     private void FocusActiveInputControl()
@@ -640,6 +743,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (!_isSettingsOpen)
         {
             CloseAiSubPanel();
+            CloseDiagnosticsPanel();
         }
 
         RefreshSettingsPanelLayout();
@@ -672,12 +776,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void YourAiSetting_Click(object sender, RoutedEventArgs e)
     {
         var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
+        UpdateProviderKeyIndicators();
         SelectProviderInCombo(provider);
         AiModelTextBox.Text = _settings.GetModelId(provider);
         AiApiKeyPasswordBox.Password = string.Empty;
         AiConnectionResultText.Text = string.Empty;
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+        UpdateAiKeyStatus(provider);
+        CloseDiagnosticsPanel();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
+        DiagnosticsPanel.Visibility = Visibility.Collapsed;
         AiSettingsPanel.Visibility = Visibility.Visible;
         SettingsScrollViewer.ChangeView(null, 0, null);
         RefreshSettingsPanelLayout();
@@ -708,6 +816,103 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             AiConnectionResultText.Text = string.Empty;
         }
+
+        if (AiKeyStatusText is not null)
+        {
+            AiKeyStatusText.Text = string.Empty;
+        }
+    }
+
+    private void DiagnosticsSetting_Click(object sender, RoutedEventArgs e)
+    {
+        CloseAiSubPanel();
+        RefreshDiagnosticsText();
+        SettingsRowsPanel.Visibility = Visibility.Collapsed;
+        DiagnosticsPanel.Visibility = Visibility.Visible;
+        SettingsScrollViewer.ChangeView(null, 0, null);
+        RefreshSettingsPanelLayout();
+    }
+
+    private void DiagnosticsBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseDiagnosticsPanel();
+        RefreshSettingsPanelLayout();
+    }
+
+    private void CloseDiagnosticsPanel()
+    {
+        if (DiagnosticsPanel is null || SettingsRowsPanel is null)
+        {
+            return;
+        }
+
+        DiagnosticsPanel.Visibility = Visibility.Collapsed;
+        if (AiSettingsPanel is null || AiSettingsPanel.Visibility != Visibility.Visible)
+        {
+            SettingsRowsPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RefreshDiagnosticsText()
+    {
+        if (DiagnosticsTextBlock is null)
+        {
+            return;
+        }
+
+        var log = _runLog;
+        if (log is null)
+        {
+            DiagnosticsTextBlock.Text = "No diagnostics captured yet.";
+            return;
+        }
+
+        var builder = new StringBuilder();
+        builder.AppendLine("Last error:");
+        builder.AppendLine(string.IsNullOrWhiteSpace(log.LastError) ? "(none)" : log.LastError);
+        builder.AppendLine();
+        builder.AppendLine("Last raw response:");
+        builder.AppendLine(string.IsNullOrWhiteSpace(log.LastRawResponse) ? "(none)" : log.LastRawResponse);
+        builder.AppendLine();
+        builder.AppendLine("Recent log:");
+        var tail = log.ReadTail(FileRunLog.DefaultTailLines);
+        builder.AppendLine(string.IsNullOrWhiteSpace(tail) ? "(empty)" : tail);
+        DiagnosticsTextBlock.Text = builder.ToString().TrimEnd();
+    }
+
+    private void DiagnosticsCopyButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            RefreshDiagnosticsText();
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(DiagnosticsTextBlock.Text ?? string.Empty);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown diagnostics copy failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void DiagnosticsOpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = (_runLog as FileRunLog)?.LogDirectory ?? FileRunLog.DefaultLogDirectory;
+            System.IO.Directory.CreateDirectory(directory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{directory}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown open log folder failed: {ex.GetType().Name}");
+        }
     }
 
     private void AiProviderComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -721,9 +926,61 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (provider is not null)
         {
             AiModelTextBox.Text = _settings.GetModelId(provider);
+            UpdateAiKeyStatus(provider);
         }
 
         AiConnectionResultText.Text = string.Empty;
+        AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+    }
+
+    private void UpdateProviderKeyIndicators()
+    {
+        if (AiProviderComboBox is null)
+        {
+            return;
+        }
+
+        foreach (var item in AiProviderComboBox.Items)
+        {
+            if (item is ComboBoxItem { Tag: string tag } comboItem &&
+                AiProviderCatalog.IsKnown(tag))
+            {
+                var id = AiProviderCatalog.Normalize(tag);
+                var name = AiProviderCatalog.DisplayName(id);
+                comboItem.Content = HasStoredKey(id)
+                    ? $"{name} \u00B7 key saved"
+                    : name;
+            }
+        }
+    }
+
+    private void UpdateAiKeyStatus(string provider)
+    {
+        if (AiKeyStatusText is null)
+        {
+            return;
+        }
+
+        var hasKey = HasStoredKey(provider);
+        AiKeyStatusText.Text = hasKey ? "Key saved." : "No key saved.";
+        if (AiApiKeyPasswordBox is not null)
+        {
+            AiApiKeyPasswordBox.PlaceholderText = hasKey
+                ? "Key saved \u2014 leave blank to keep"
+                : "API key";
+        }
+    }
+
+    private bool HasStoredKey(string provider)
+    {
+        try
+        {
+            return _hasKey?.Invoke(provider) == true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private string? SelectedProviderFromCombo()
@@ -803,6 +1060,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         ApplySettingsToUi();
+        UpdateProviderKeyIndicators();
+        UpdateAiKeyStatus(provider);
         RefreshSettingsPanelLayout();
 
         // Drop the no-key idle nudge once a key is saved; otherwise keep the
@@ -966,6 +1225,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ShortcutValueText.Text = _settings.Shortcut;
             OpenAtLoginToggle.IsOn = _settings.OpenAtLogin;
             UpdateShowInChips(_settings.ShowIn);
+            UpdateProviderKeyIndicators();
         }
         finally
         {

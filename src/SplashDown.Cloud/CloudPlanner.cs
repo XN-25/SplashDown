@@ -9,7 +9,7 @@ namespace SplashDown.Cloud;
 /// should build a router with the full provider chain; this type keeps the
 /// <see cref="ICloudPlanner"/> signature stable for existing callers.
 /// </summary>
-public sealed class CloudPlanner : ICloudPlanner
+public sealed class CloudPlanner : ICloudPlanner, IDetailedCloudPlanner
 {
     private readonly ProviderRouter _router;
 
@@ -21,15 +21,23 @@ public sealed class CloudPlanner : ICloudPlanner
     public CloudPlanner(
         ICloudTransport transport,
         ISecretStore? secretStore = null,
-        ProviderEndpoint? endpoint = null)
-        : this(new ProviderRouter(new IProviderAdapter[]
-        {
-            new GeminiProviderAdapter(transport, endpoint, secretStore)
-        }))
+        ProviderEndpoint? endpoint = null,
+        IRunLogSink? runLog = null)
+        : this(new ProviderRouter(
+            new IProviderAdapter[]
+            {
+                new GeminiProviderAdapter(transport, endpoint, secretStore, runLog)
+            },
+            runLog: runLog))
     {
     }
 
     public ProviderRouter Router => _router;
+
+    public Task<PlannerResponse> PlanDetailedAsync(PlannerRequest request, CancellationToken ct)
+    {
+        return _router.PlanDetailedAsync(request, ct);
+    }
 
     public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
     {

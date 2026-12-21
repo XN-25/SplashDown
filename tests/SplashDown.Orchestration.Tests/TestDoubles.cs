@@ -54,6 +54,8 @@ internal sealed class FakeHud : IHud
     public List<string> RunningSteps { get; } = [];
     public List<double> ProgressValues { get; } = [];
     public List<string> Confirmations { get; } = [];
+    public List<string> Results { get; } = [];
+    public string? LastAnswer { get; private set; }
 
     public event Action<string>? IdleStatusSet;
 
@@ -92,6 +94,12 @@ internal sealed class FakeHud : IHud
     }
 
     public void SetProgress(double progress) => ProgressValues.Add(progress);
+
+    public void ShowResult(string text)
+    {
+        LastAnswer = text;
+        Results.Add(text);
+    }
 }
 
 internal sealed class FakeWindowProvider : IWindowProvider
@@ -303,6 +311,60 @@ internal sealed class FakeVerificationService : IVerificationService
         _log?.Add("verify");
         Calls.Add((before, after, intent));
         return Task.FromResult(Result);
+    }
+}
+
+internal sealed class FakeRunLog : IRunLog
+{
+    private readonly List<string> _secrets = [];
+
+    public List<string> Lines { get; } = [];
+    public List<string> ExceptionLines { get; } = [];
+    public string? LastRawResponse { get; private set; }
+    public string? LastError { get; private set; }
+
+    public void RegisterSecret(string? secret)
+    {
+        if (!string.IsNullOrWhiteSpace(secret))
+        {
+            _secrets.Add(secret.Trim());
+        }
+    }
+
+    public void Log(string phase, string message)
+    {
+        Lines.Add($"[{phase}] {Redact(message)}");
+    }
+
+    public void LogException(string phase, Exception exception, string? context = null)
+    {
+        var detail = $"{exception.GetType().Name}: {exception.Message}";
+        LastError = Redact(detail);
+        ExceptionLines.Add(LastError);
+        Lines.Add($"[{phase}] exception: {LastError} ({context})");
+    }
+
+    public void LogRawResponse(string provider, string model, string? rawText)
+    {
+        var raw = rawText ?? string.Empty;
+        LastRawResponse = Redact(raw.Length > 2000 ? raw[..2000] + "…" : raw);
+        Lines.Add($"[response] provider={provider} model={model} raw={LastRawResponse}");
+    }
+
+    public string ReadTail(int maxLines = 50)
+    {
+        var start = Math.Max(0, Lines.Count - maxLines);
+        return string.Join(Environment.NewLine, Lines.Skip(start));
+    }
+
+    private string Redact(string value)
+    {
+        foreach (var secret in _secrets)
+        {
+            value = value.Replace(secret, "[redacted]", StringComparison.Ordinal);
+        }
+
+        return value;
     }
 }
 

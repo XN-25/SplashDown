@@ -46,10 +46,14 @@ public static class AiProviderCatalog
     {
         return Normalize(providerId) switch
         {
-            OpenRouter => "openrouter/auto",
-            Nemotron => "nvidia/llama-3.1-nemotron-70b-instruct",
-            _ => "gemini-4-helium"
+            Gemini => "gemini-helium",
+            _ => string.Empty
         };
+    }
+
+    public static bool HasDefaultModel(string? providerId)
+    {
+        return !string.IsNullOrWhiteSpace(DefaultModel(providerId));
     }
 }
 
@@ -81,26 +85,41 @@ public sealed class AppSettings
     {
         var id = AiProviderCatalog.Normalize(providerId);
         return ModelIds.TryGetValue(id, out var model) && !string.IsNullOrWhiteSpace(model)
-            ? model
+            ? model.Trim()
             : AiProviderCatalog.DefaultModel(id);
     }
 
     public void SetModelId(string providerId, string modelId)
     {
         var id = AiProviderCatalog.Normalize(providerId);
-        ModelIds[id] = string.IsNullOrWhiteSpace(modelId)
-            ? AiProviderCatalog.DefaultModel(id)
-            : modelId.Trim();
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            ModelIds.Remove(id);
+            var fallback = AiProviderCatalog.DefaultModel(id);
+            if (!string.IsNullOrWhiteSpace(fallback))
+            {
+                ModelIds[id] = fallback;
+            }
+
+            return;
+        }
+
+        ModelIds[id] = modelId.Trim();
     }
 
     internal static Dictionary<string, string> CreateDefaultModels()
     {
-        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        var models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var provider in AiProviderCatalog.All)
         {
-            [AiProviderCatalog.Gemini] = AiProviderCatalog.DefaultModel(AiProviderCatalog.Gemini),
-            [AiProviderCatalog.OpenRouter] = AiProviderCatalog.DefaultModel(AiProviderCatalog.OpenRouter),
-            [AiProviderCatalog.Nemotron] = AiProviderCatalog.DefaultModel(AiProviderCatalog.Nemotron)
-        };
+            var defaultModel = AiProviderCatalog.DefaultModel(provider);
+            if (!string.IsNullOrWhiteSpace(defaultModel))
+            {
+                models[provider] = defaultModel;
+            }
+        }
+
+        return models;
     }
 }
 
@@ -216,9 +235,10 @@ public sealed class SettingsStore
 
         foreach (var provider in AiProviderCatalog.All)
         {
-            if (!models.ContainsKey(provider))
+            var defaultModel = AiProviderCatalog.DefaultModel(provider);
+            if (!models.ContainsKey(provider) && !string.IsNullOrWhiteSpace(defaultModel))
             {
-                models[provider] = AiProviderCatalog.DefaultModel(provider);
+                models[provider] = defaultModel;
             }
         }
 

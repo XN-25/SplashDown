@@ -19,37 +19,62 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
         ProviderCapabilities capabilities,
         ICloudTransport transport,
         ProviderEndpoint endpoint,
-        ISecretStore? secretStore)
-        : base(providerId, capabilities, transport, endpoint, secretStore)
+        ISecretStore? secretStore,
+        IRunLogSink? runLog = null)
+        : base(providerId, capabilities, transport, endpoint, secretStore, runLog)
     {
     }
 
     public override async Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
     {
-        ValidateRequest(request);
-
-        var apiKey = ReadApiKey();
-        if (SecretStore is not null && apiKey is null)
+        string? rawForLog = null;
+        try
         {
-            throw new CloudPlannerException($"{DisplayName} API key is not configured.");
+            ValidateRequest(request);
+            EnsureModelConfigured();
+
+            var apiKey = ReadApiKey();
+            if (SecretStore is not null && apiKey is null)
+            {
+                throw new CloudPlannerException($"{DisplayName} API key is not configured.");
+            }
+
+            var video = SelectVideo(request);
+            var body = JsonSerializer.Serialize(BuildRequestBody(request), JsonOptions);
+
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (apiKey is not null)
+            {
+                headers["Authorization"] = $"Bearer {apiKey}";
+            }
+
+            var endpoint = new Uri($"{Endpoint.BaseUrl.TrimEnd('/')}/chat/completions");
+            var responseText = await Transport
+                .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
+                .ConfigureAwait(false);
+            rawForLog = responseText;
+
+            var payload = ExtractPayload(responseText);
+            rawForLog = payload;
+            var response = ParsePlannerResponse(payload, request, video is not null);
+            RunLog?.LogRawResponse(ProviderId, Endpoint.Model, payload);
+            LogProviderSuccess(response);
+            return response;
         }
-
-        var video = SelectVideo(request);
-        var body = JsonSerializer.Serialize(BuildRequestBody(request), JsonOptions);
-
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (apiKey is not null)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            headers["Authorization"] = $"Bearer {apiKey}";
+            throw;
         }
+        catch (Exception ex)
+        {
+            if (rawForLog is not null)
+            {
+                RunLog?.LogRawResponse(ProviderId, Endpoint.Model, rawForLog);
+            }
 
-        var endpoint = new Uri($"{Endpoint.BaseUrl.TrimEnd('/')}/chat/completions");
-        var responseText = await Transport
-            .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
-            .ConfigureAwait(false);
-
-        var payload = ExtractPayload(responseText);
-        return ParsePlannerResponse(payload, request, video is not null);
+            LogProviderFailure(ex);
+            throw;
+        }
     }
 
     private object BuildRequestBody(PlannerRequest request)

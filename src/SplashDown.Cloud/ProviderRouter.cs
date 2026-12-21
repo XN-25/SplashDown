@@ -9,11 +9,15 @@ namespace SplashDown.Cloud;
 /// advance the fallback chain; if every adapter fails the caller receives a
 /// safe noop instead of an exception.
 /// </summary>
-public sealed class ProviderRouter : ICloudPlanner
+public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 {
     private readonly IReadOnlyList<IProviderAdapter> _adapters;
+    private readonly IRunLogSink? _runLog;
 
-    public ProviderRouter(IReadOnlyList<IProviderAdapter> adapters, ProviderConfig? config = null)
+    public ProviderRouter(
+        IReadOnlyList<IProviderAdapter> adapters,
+        ProviderConfig? config = null,
+        IRunLogSink? runLog = null)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
@@ -32,6 +36,7 @@ public sealed class ProviderRouter : ICloudPlanner
 
         _adapters = adapters.ToArray();
         Config = config ?? ProviderConfig.Default;
+        _runLog = runLog;
     }
 
     public ProviderConfig Config { get; }
@@ -79,6 +84,11 @@ public sealed class ProviderRouter : ICloudPlanner
             VideoClip = SelectVideoForFirstAdapter(request)
         };
 
+        _runLog?.Log(
+            "router",
+            $"providers={string.Join(',', _adapters.Select(adapter => adapter.ProviderId))} " +
+            $"screenshots={request.Screenshots.Count} video={request.VideoClip is not null}");
+
         foreach (var adapter in _adapters)
         {
             ct.ThrowIfCancellationRequested();
@@ -91,20 +101,32 @@ public sealed class ProviderRouter : ICloudPlanner
 
                 if (response.Intents.Count > 0)
                 {
+                    _runLog?.Log(
+                        "router",
+                        $"provider={adapter.ProviderId} selected " +
+                        $"intents={response.Intents.Count} " +
+                        $"types={string.Join(',', response.Intents.Select(intent => intent.ActionType))}");
                     return response;
                 }
+
+                _runLog?.Log("router", $"provider={adapter.ProviderId} returned no intents");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Rate limit, transport failure or malformed output: try the
-                // next provider in the chain.
+                // Rate limit, transport failure or malformed output: log it and
+                // try the next provider in the chain.
+                _runLog?.LogException(
+                    "router",
+                    ex,
+                    $"provider={adapter.ProviderId} fallback=next");
             }
         }
 
+        _runLog?.Log("router", "all providers failed; returning noop");
         return new PlannerResponse(new[] { IntentGuard.CreateNoop() }, false, null);
     }
 

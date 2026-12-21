@@ -26,6 +26,11 @@ public interface IHud
     void SetRunning(string step, double? progress = null);
 
     void SetProgress(double progress);
+
+    /// <summary>
+    /// Surfaces the planner/model response text as the HUD's last answer.
+    /// </summary>
+    void ShowResult(string text);
 }
 
 /// <summary>
@@ -94,6 +99,18 @@ public sealed class HudAdapter
         try
         {
             _hud.SetProgress(progress);
+        }
+        catch
+        {
+            // UI errors must not break orchestration.
+        }
+    }
+
+    public void ShowResult(string text)
+    {
+        try
+        {
+            _hud.ShowResult(text ?? string.Empty);
         }
         catch
         {
