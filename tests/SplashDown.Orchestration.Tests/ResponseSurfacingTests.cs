@@ -14,22 +14,27 @@ public class ResponseSurfacingTests
         private readonly IReadOnlyList<ActionIntent> _intents;
         private readonly Exception? _error;
         private readonly Queue<Exception?>? _errorSequence;
+        private readonly Func<int, PlannerResponse>? _responder;
 
         public FakeDetailedPlanner(
             string? rawText = null,
             IReadOnlyList<ActionIntent>? intents = null,
             Exception? error = null,
-            IEnumerable<Exception?>? errorSequence = null)
+            IEnumerable<Exception?>? errorSequence = null,
+            Func<int, PlannerResponse>? responder = null)
         {
             _rawText = rawText;
             _intents = intents ?? new[] { TestData.ClickIntent() };
             _error = error;
             _errorSequence = errorSequence is null ? null : new Queue<Exception?>(errorSequence);
+            _responder = responder;
         }
 
         public bool IsAvailable => true;
 
         public int Calls { get; private set; }
+
+        public List<PlannerRequest> Requests { get; } = [];
 
         public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
         {
@@ -41,6 +46,12 @@ public class ResponseSurfacingTests
         public Task<PlannerResponse> PlanDetailedAsync(PlannerRequest request, CancellationToken ct)
         {
             Calls++;
+            Requests.Add(request);
+
+            if (_responder is not null)
+            {
+                return Task.FromResult(_responder(Calls));
+            }
 
             Exception? error = _error;
             if (_errorSequence is { Count: > 0 })
@@ -65,7 +76,9 @@ public class ResponseSurfacingTests
             RunLog = runLog ?? new FakeRunLog();
             var provider = new FakeWindowProvider(
                 [TestData.Window()],
-                [TestData.Frame([1, 2, 3]), TestData.Frame([4, 5, 6])]);
+                Enumerable.Range(0, 40)
+                    .Select(index => TestData.Frame([(byte)index, (byte)(index + 1), (byte)(index + 2)]))
+                    .ToList());
             var grounding = new FakeGrounding(
                 [
                     new UIElement
@@ -286,5 +299,65 @@ public class ResponseSurfacingTests
 
         Assert.Empty(harness.Hud.Results);
         Assert.Null(harness.Hud.LastAnswer);
+    }
+
+    private static PlannerResponse Step(string action, string target)
+    {
+        return new PlannerResponse(
+            new[]
+            {
+                new ActionIntent
+                {
+                    ActionType = action,
+                    Target = target,
+                    Parameters = new Dictionary<string, string>()
+                }
+            },
+            false,
+            null);
+    }
+
+    [Fact]
+    public async Task MultiStep_ReplansEachStep_WithHistory_UntilAnswer()
+    {
+        var planner = new FakeDetailedPlanner(
+            responder: call => call switch
+            {
+                1 => Step("click_element", "btn-one"),
+                2 => Step("click_element", "btn-two"),
+                _ => new PlannerResponse(Array.Empty<ActionIntent>(), false, "All done.")
+            });
+        var harness = new Harness(planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("do the two-step thing");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, planner.Calls);
+        Assert.Equal("All done.", harness.Hud.LastAnswer);
+        Assert.Contains("click_element btn-one", planner.Requests[1].History);
+        Assert.Contains("click_element btn-two", planner.Requests[2].History);
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[step] 1 action=click_element target=btn-one", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[step] 2 action=click_element target=btn-two", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MultiStep_StopsAtMaxSteps()
+    {
+        var planner = new FakeDetailedPlanner(
+            responder: call => Step("click_element", $"btn-{call}"));
+        var harness = new Harness(planner);
+        var limit = StatusNarrator.For(StatusPhase.StepLimit);
+        var done = NextTerminalAsync(harness.Hud, limit);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("never finish");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(10, planner.Calls);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == limit);
     }
 }

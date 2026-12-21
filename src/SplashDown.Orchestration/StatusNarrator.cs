@@ -25,7 +25,8 @@ public enum StatusPhase
     EmptyPlan,
     ServiceBusy,
     ExecuteFailed,
-    VerifyFailed
+    VerifyFailed,
+    StepLimit
 }
 
 /// <summary>
@@ -57,6 +58,7 @@ public static class StatusNarrator
                 "The AI service is busy right now. Try again, or add a backup AI in Settings.",
             StatusPhase.ExecuteFailed => "I couldn't perform that action.",
             StatusPhase.VerifyFailed => "I did it but couldn't confirm it worked.",
+            StatusPhase.StepLimit => "I took as many steps as I can. Try a smaller request.",
             _ => "Ready"
         };
     }

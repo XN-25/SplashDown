@@ -10,7 +10,20 @@ public sealed record PlannerRequest(
     string UserCommand,
     IReadOnlyList<UIElement> Grounding,
     IReadOnlyList<byte[]> Screenshots,
-    byte[]? VideoClip);
+    byte[]? VideoClip)
+{
+    /// <summary>
+    /// Short descriptions of actions already completed for this goal, oldest
+    /// first, so a multi-step plan does not repeat finished work.
+    /// </summary>
+    public IReadOnlyList<string> History { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Diagnostic ping: any parseable HTTP 200 reply counts as connected, so an
+    /// empty plan is not reported as a scary failure.
+    /// </summary>
+    public bool IsDiagnosticPing { get; init; }
+}
 
 /// <summary>
 /// Provider-neutral planner output. <see cref="UsedVideo"/> records whether the

@@ -72,7 +72,7 @@ public class BootstrapperTests : IDisposable
     }
 
     [Fact]
-    public void KeyPresent_ForDifferentProvider_StillUsesNoApiKeyPlanner()
+    public void KeyPresent_ForDifferentProvider_UsesFallbackChain()
     {
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
@@ -81,8 +81,9 @@ public class BootstrapperTests : IDisposable
             NewSettings("openrouter"),
             transport: new FakeTransport("{}"));
 
-        Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
-        Assert.False(bootstrapper.IsPlannerAvailable);
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.True(bootstrapper.IsPlannerAvailable);
+        Assert.Equal("gemini", planner.Router.ProviderIds[0]);
     }
 
     [Fact]
@@ -97,7 +98,46 @@ public class BootstrapperTests : IDisposable
             transport: new FakeTransport("{}"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal(["nemotron", "gemini"], planner.Router.ProviderIds);
+        Assert.Equal(["nemotron", "gemini", "gemini"], planner.Router.ProviderIds);
+    }
+
+    [Fact]
+    public async Task TestConnection_EmptyPlanReply_IsConnected_NotUnusableAction()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("""{"intents":[]}"""));
+
+        var result = await bootstrapper.TestConnectionAsync(
+            "gemini",
+            "gemini-helium",
+            string.Empty);
+
+        Assert.True(result.Success);
+        Assert.Equal("Connected.", result.Message);
+    }
+
+    [Fact]
+    public void CrossProviderFallbackOff_UsesSelectedProviderOnly()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        secrets.Save("nemotron", "sk-nemotron-test");
+        var settings = NewSettings("nemotron");
+        settings.Settings.AllowCrossProviderFallback = false;
+        settings.Save();
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            settings,
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.All(
+            planner.Router.ProviderIds,
+            providerId => Assert.Equal("nemotron", providerId));
     }
 
     [Fact]

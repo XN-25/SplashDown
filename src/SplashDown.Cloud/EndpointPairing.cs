@@ -1,0 +1,78 @@
+namespace SplashDown.Cloud;
+
+/// <summary>
+/// Prevents cross-sending: a provider's model id can only travel to that
+/// provider's host. Gemini ids are plain names; OpenRouter/Nemotron use
+/// vendor-prefixed slugs.
+/// </summary>
+public static class EndpointPairing
+{
+    private static readonly Dictionary<string, string> Hosts =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["gemini"] = "generativelanguage.googleapis.com",
+            ["openrouter"] = "openrouter.ai",
+            ["nemotron"] = "integrate.api.nvidia.com"
+        };
+
+    public static string? ExpectedHost(string providerId)
+    {
+        return Hosts.TryGetValue(providerId?.Trim() ?? string.Empty, out var host)
+            ? host
+            : null;
+    }
+
+    public static void Validate(string providerId, ProviderEndpoint endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+
+        var expected = ExpectedHost(providerId);
+        if (expected is null)
+        {
+            return;
+        }
+
+        Uri uri;
+        try
+        {
+            uri = new Uri(endpoint.BaseUrl, UriKind.Absolute);
+        }
+        catch (UriFormatException ex)
+        {
+            throw new ArgumentException(
+                $"Provider '{providerId}' has an invalid base url.",
+                nameof(endpoint),
+                ex);
+        }
+
+        if (!string.Equals(uri.Host, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Provider '{providerId}' must use host '{expected}', not '{uri.Host}'.",
+                nameof(endpoint));
+        }
+
+        var model = endpoint.Model?.Trim() ?? string.Empty;
+        if (model.Length == 0)
+        {
+            return;
+        }
+
+        if (string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase) &&
+            model.Contains('/', StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Gemini model '{model}' looks like an OpenRouter slug and cannot be sent to Gemini.",
+                nameof(endpoint));
+        }
+
+        if (!string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase) &&
+            model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) &&
+            !model.Contains('/', StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Model '{model}' is a Gemini id and cannot be sent to '{providerId}'.",
+                nameof(endpoint));
+        }
+    }
+}

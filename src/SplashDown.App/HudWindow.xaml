@@ -844,6 +844,21 @@
                                             <ColumnDefinition Width="64" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Backup" />
+                                        <ToggleSwitch
+                                            x:Name="AiCrossProviderFallbackToggle"
+                                            Grid.Column="1"
+                                            HorizontalAlignment="Left"
+                                            AutomationProperties.Name="Use backup providers"
+                                            IsOn="True"
+                                            OffContent="Selected provider only"
+                                            OnContent="Other providers too" />
+                                    </Grid>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="API key" />
                                         <PasswordBox
                                             x:Name="AiApiKeyPasswordBox"

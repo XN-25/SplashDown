@@ -114,6 +114,7 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal(
             [
                 "Access",
+                "AllowCrossProviderFallback",
                 "AskBefore",
                 "ModelIds",
                 "OpenAtLogin",

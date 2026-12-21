@@ -275,6 +275,7 @@ public class PlannerParsingTests
             entry => entry.Contains("[request:gemini]", StringComparison.Ordinal));
         Assert.Contains("Click the submit button", line, StringComparison.Ordinal);
         Assert.Contains("grounding=1", line, StringComparison.Ordinal);
+        Assert.Contains("host=generativelanguage.googleapis.com", line, StringComparison.Ordinal);
         Assert.Contains("schema=intents[actionType,target,parameters]", line, StringComparison.Ordinal);
         Assert.Contains("MUST return at least one concrete intent", line, StringComparison.Ordinal);
         Assert.Contains("thinking_level=medium", line, StringComparison.Ordinal);

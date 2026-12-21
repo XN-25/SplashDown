@@ -62,12 +62,18 @@ public partial class App : Application
         string providerId,
         string modelId,
         string? apiKey,
-        string? thinkingLevel)
+        string? thinkingLevel,
+        bool? allowCrossProviderFallback)
     {
         var orchestrator = _orchestrator;
         return orchestrator is null
             ? new AiSaveResult(false, false, "Couldn't save your settings. Try again.")
-            : orchestrator.SaveAiSettings(providerId, modelId, apiKey, thinkingLevel);
+            : orchestrator.SaveAiSettings(
+                providerId,
+                modelId,
+                apiKey,
+                thinkingLevel,
+                allowCrossProviderFallback);
     }
 
     private Task<AiTestResult> OnTestConnectionRequested(string providerId, string modelId, string? apiKey)

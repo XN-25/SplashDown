@@ -109,8 +109,8 @@ public class PersistenceTests : IDisposable
             explicitApiKey: "sk-explicit-fallback",
             transport: transport);
 
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "openrouter/saved-model", savedKey).Success);
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "openrouter/saved-model", string.Empty).Success);
+        Assert.True(bootstrapper.SaveAiSettings("openrouter", "deepseek/deepseek-v4.1-flash:free", savedKey).Success);
+        Assert.True(bootstrapper.SaveAiSettings("openrouter", "deepseek/deepseek-v4.1-flash:free", string.Empty).Success);
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
         Assert.Equal("openrouter", planner.Router.ProviderIds[0]);
@@ -118,7 +118,10 @@ public class PersistenceTests : IDisposable
         await planner.PlanAsync("click save", []);
 
         var request = Assert.Single(transport.Requests);
-        Assert.Contains("\"model\":\"openrouter/saved-model\"", request.Body, StringComparison.Ordinal);
+        Assert.Contains(
+            "\"model\":\"deepseek/deepseek-v4.1-flash:free\"",
+            request.Body,
+            StringComparison.Ordinal);
         Assert.Equal($"Bearer {savedKey}", request.Headers["Authorization"]);
         Assert.DoesNotContain("sk-explicit-fallback", request.Headers["Authorization"], StringComparison.Ordinal);
     }

@@ -7,13 +7,13 @@ namespace SplashDown.Cloud.Tests;
 internal static class TestSupport
 {
     public static readonly ProviderEndpoint GeminiEndpoint =
-        new("gemini", "test-gemini", "https://gemini.test/v1beta/models");
+        new("gemini", "test-gemini", "https://generativelanguage.googleapis.com/v1beta/models");
 
     public static readonly ProviderEndpoint OpenRouterEndpoint =
-        new("openrouter", "test/openrouter-model", "https://openrouter.test/api/v1");
+        new("openrouter", "test/openrouter-model", "https://openrouter.ai/api/v1");
 
     public static readonly ProviderEndpoint NemotronEndpoint =
-        new("nemotron", "test/nemotron-model", "https://nemotron.test/v1");
+        new("nemotron", "test/nemotron-model", "https://integrate.api.nvidia.com/v1");
 
     public static readonly byte[] ScreenshotBytes =
         [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];

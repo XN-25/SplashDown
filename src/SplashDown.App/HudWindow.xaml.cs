@@ -161,7 +161,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 #pragma warning restore CS0067
     public event Action<bool>? ConfirmationDecided;
     public event Action<string>? PlaceholderSettingClicked;
-    public event Func<string, string, string?, string?, AiSaveResult>? AiSaveRequested;
+    public event Func<string, string, string?, string?, bool?, AiSaveResult>? AiSaveRequested;
     public event Func<string, string, string?, Task<AiTestResult>>? TestConnectionRequested;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -815,6 +815,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         SelectProviderInCombo(provider);
         LoadModelChoices(provider);
         LoadThinkingChoices(provider);
+        if (AiCrossProviderFallbackToggle is not null)
+        {
+            AiCrossProviderFallbackToggle.IsOn = _settings.AllowCrossProviderFallback;
+        }
+
         AiApiKeyPasswordBox.Password = string.Empty;
         AiConnectionResultText.Text = string.Empty;
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
@@ -1124,6 +1129,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var thinking = AiThinkingRow?.Visibility == Visibility.Visible
             ? AiThinkingComboBox.SelectedItem as string
             : null;
+        var allowBackup = AiCrossProviderFallbackToggle?.IsOn;
         var apiKey = AiApiKeyPasswordBox.Password;
         var handler = AiSaveRequested;
 
@@ -1136,7 +1142,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                result = handler(provider, model, apiKey, thinking);
+                result = handler(provider, model, apiKey, thinking, allowBackup);
             }
             catch (Exception ex)
             {

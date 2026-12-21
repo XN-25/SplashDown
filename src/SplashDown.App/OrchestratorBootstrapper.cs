@@ -438,7 +438,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         string providerId,
         string modelId,
         string? apiKey,
-        string? thinkingLevel = null)
+        string? thinkingLevel = null,
+        bool? allowCrossProviderFallback = null)
     {
         if (!AiProviderCatalog.IsKnown(providerId))
         {
@@ -507,6 +508,11 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             if (!string.IsNullOrWhiteSpace(thinkingLevel))
             {
                 settings.ThinkingLevel = ModelCatalog.NormalizeThinkingLevel(thinkingLevel);
+            }
+
+            if (allowCrossProviderFallback.HasValue)
+            {
+                settings.AllowCrossProviderFallback = allowCrossProviderFallback.Value;
             }
 
             _settingsStore.Save();
@@ -588,7 +594,10 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 TestPrompt,
                 Array.Empty<UIElement>(),
                 Array.Empty<byte[]>(),
-                null);
+                null)
+            {
+                IsDiagnosticPing = true
+            };
             await adapter.PlanAsync(request, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -621,29 +630,24 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var selected = AiProviderCatalog.Normalize(settings.SelectedProvider);
         var explicitKey = string.IsNullOrWhiteSpace(explicitApiKey) ? null : explicitApiKey.Trim();
         runLog.RegisterSecret(explicitKey);
-        var isFreeAuto = string.Equals(selected, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase);
+        var isFreeAuto = string.Equals(
+            selected,
+            AiProviderCatalog.FreeAuto,
+            StringComparison.OrdinalIgnoreCase);
+        var allowCrossProvider = settings.AllowCrossProviderFallback || isFreeAuto;
 
-        var hasStoredSelected = false;
-        if (isFreeAuto)
+        var hasUsableKey = false;
+        foreach (var provider in ModelCatalog.ProviderIds)
         {
-            foreach (var provider in ModelCatalog.ProviderIds)
+            if (secretStore.TryRead(provider, out var stored) &&
+                !string.IsNullOrWhiteSpace(stored))
             {
-                if (secretStore.TryRead(provider, out var storedAny) &&
-                    !string.IsNullOrWhiteSpace(storedAny))
-                {
-                    hasStoredSelected = true;
-                    runLog.RegisterSecret(storedAny);
-                }
+                hasUsableKey = true;
+                runLog.RegisterSecret(stored);
             }
         }
-        else if (secretStore.TryRead(selected, out var storedSelected) &&
-                 !string.IsNullOrWhiteSpace(storedSelected))
-        {
-            hasStoredSelected = true;
-            runLog.RegisterSecret(storedSelected);
-        }
 
-        if (!hasStoredSelected && explicitKey is null)
+        if (!hasUsableKey && explicitKey is null)
         {
             runLog.Log(
                 "planner",
@@ -656,77 +660,60 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var adapters = new List<IProviderAdapter>();
         var adapterSummary = new List<string>();
 
-        if (isFreeAuto)
+        // Uniform chain for every selection: the selected provider's FREE
+        // models first, then every other keyed provider's free models. The
+        // router fails over on 429/5xx/timeout and no paid id can enter this
+        // chain because it only reads ModelCatalog.
+        var providerOrder = new List<string>();
+        if (!isFreeAuto)
         {
-            // Free auto: walk every keyed provider's curated FREE models in
-            // order. The router fails over on 429/5xx/timeout, and no paid id
-            // can enter this chain because it only reads ModelCatalog.
-            foreach (var providerId in ModelCatalog.ProviderIds)
-            {
-                ISecretStore keyStore;
-                if (secretStore.TryRead(providerId, out var candidate) &&
-                    !string.IsNullOrWhiteSpace(candidate))
-                {
-                    keyStore = new ProviderScopedSecretStore(secretStore, providerId);
-                    runLog.RegisterSecret(candidate);
-                }
-                else if (explicitKey is not null &&
-                         string.Equals(providerId, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase))
-                {
-                    keyStore = new StaticSecretStore(explicitKey);
-                }
-                else
-                {
-                    continue;
-                }
+            providerOrder.Add(selected);
+        }
 
-                foreach (var freeModel in ModelCatalog.ModelsFor(providerId))
-                {
-                    adapters.Add(
-                        CreateAdapter(
-                            providerId,
-                            transport,
-                            BuildEndpoint(providerId, freeModel),
-                            keyStore,
-                            runLog,
-                            settings.ThinkingLevel));
-                    adapterSummary.Add($"{providerId}:{freeModel}");
-                }
+        foreach (var provider in ModelCatalog.ProviderIds)
+        {
+            if (!providerOrder.Contains(provider, StringComparer.OrdinalIgnoreCase))
+            {
+                providerOrder.Add(provider);
             }
         }
-        else
-        {
-            // Selected provider first, then any other provider that also has a key
-            // stored as a fallback chain. Stored per-provider keys win over the
-            // optional explicit fallback key so Save/reload always uses the saved key.
-            foreach (var providerId in OrderedProviders(selected))
-            {
-                ISecretStore keyStore;
-                if (secretStore.TryRead(providerId, out var candidate) &&
-                    !string.IsNullOrWhiteSpace(candidate))
-                {
-                    keyStore = new ProviderScopedSecretStore(secretStore, providerId);
-                    runLog.RegisterSecret(candidate);
-                }
-                else if (providerId == selected && explicitKey is not null)
-                {
-                    keyStore = new StaticSecretStore(explicitKey);
-                }
-                else
-                {
-                    continue;
-                }
 
-                var model = settings.GetModelId(providerId);
+        if (!allowCrossProvider)
+        {
+            providerOrder = new List<string> { selected };
+        }
+
+        foreach (var providerId in providerOrder)
+        {
+            ISecretStore keyStore;
+            if (secretStore.TryRead(providerId, out var candidate) &&
+                !string.IsNullOrWhiteSpace(candidate))
+            {
+                keyStore = new ProviderScopedSecretStore(secretStore, providerId);
+                runLog.RegisterSecret(candidate);
+            }
+            else if (providerId == selected && explicitKey is not null)
+            {
+                keyStore = new StaticSecretStore(explicitKey);
+            }
+            else
+            {
+                continue;
+            }
+
+            foreach (var freeModel in FreeModelsInOrder(
+                         providerId,
+                         settings.GetModelId(providerId)))
+            {
                 adapters.Add(
                     CreateAdapter(
                         providerId,
                         transport,
-                        BuildEndpoint(providerId, model),
+                        BuildEndpoint(providerId, freeModel),
                         keyStore,
                         runLog,
                         settings.ThinkingLevel));
-                adapterSummary.Add($"{providerId}:{model}");
+                adapterSummary.Add($"{providerId}:{freeModel}");
             }
         }
 
@@ -740,8 +727,37 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             "planner",
             $"selected={selected} model=\"{settings.GetModelId(selected)}\" " +
             $"thinking=\"{settings.ThinkingLevel}\" keyPresent=true " +
+            $"crossProvider={allowCrossProvider} " +
             $"adapters=[{string.Join(",", adapterSummary)}]");
         return new CloudPlanner(new ProviderRouter(adapters, runLog: runLog));
+    }
+
+    /// <summary>
+    /// Free models for a provider, with the user's saved model promoted first
+    /// only when it is itself a curated free id. Paid or unknown ids are
+    /// ignored so routing can never cost money.
+    /// </summary>
+    private static IReadOnlyList<string> FreeModelsInOrder(
+        string providerId,
+        string? savedModel)
+    {
+        var models = ModelCatalog.ModelsFor(providerId);
+        if (models.Count == 0)
+        {
+            return models;
+        }
+
+        var saved = savedModel?.Trim();
+        if (string.IsNullOrEmpty(saved) ||
+            !models.Contains(saved, StringComparer.OrdinalIgnoreCase))
+        {
+            return models;
+        }
+
+        return new[] { saved }
+            .Concat(models.Where(model =>
+                !string.Equals(model, saved, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
     }
 
     private static IEnumerable<string> OrderedProviders(string selected)

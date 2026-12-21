@@ -31,6 +31,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IRunLog? _runLog;
 
     private const int MaxPlannerAttempts = 3;
+    private const int MaxSteps = 10;
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
@@ -265,82 +266,9 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
-                // Immediate feedback: show Thinking before the (fast)
-                // capture/grounding work, then narrate each phase.
-                var thinking = StatusNarrator.For(StatusPhase.Plan);
-                _hudAdapter.SetRunning(thinking);
-                RaiseStatus(thinking);
-                var looking = StatusNarrator.For(StatusPhase.Capture);
-                _hudAdapter.SetRunning(looking);
-                RaiseStatus(looking);
-
-                phase = "capture";
-                var (captured, hwnd) = CaptureTargetWindow(IntPtr.Zero);
-                LogCapture("plan", captured, hwnd);
-                if (captured is null)
-                {
-                    terminalHandled = true;
-                    _runLog?.Log("result", "status=cannot-see-window");
-                    var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
-                    RaiseStatus(cannotSee);
-                    _hudAdapter.SetIdle(cannotSee);
-                    return;
-                }
-
-                before = captured;
-                targetHwnd = hwnd;
-                ct.ThrowIfCancellationRequested();
-
-                var ground = StatusNarrator.For(StatusPhase.Ground);
-                _hudAdapter.SetRunning(ground);
-                RaiseStatus(ground);
-                phase = "ground";
-                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
-                _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
-                ct.ThrowIfCancellationRequested();
-
-                _hudAdapter.SetRunning(thinking);
-                RaiseStatus(thinking);
-                phase = "plan";
-                var planned = await PlanWithBoundedRetryAsync(command, groundings, before, ct)
-                    .ConfigureAwait(false);
-                if (planned is null)
-                {
-                    terminalHandled = true;
-                    _runLog?.Log("result", "status=transient-failure");
-                    var transient = StatusNarrator.For(StatusPhase.TransientFailure);
-                    RaiseStatus(transient);
-                    _hudAdapter.SetIdle(transient);
-                    return;
-                }
-
-                if (planned.FailurePhase is { } failurePhase)
-                {
-                    terminalHandled = true;
-                    var reason = failurePhase == StatusPhase.EmptyPlan
-                        ? "empty-intents"
-                        : "providers-busy";
-                    _runLog?.Log("result", $"status={reason} phase={failurePhase}");
-                    var failureCopy = StatusNarrator.For(failurePhase);
-                    RaiseStatus(failureCopy);
-                    _hudAdapter.SetIdle(failureCopy);
-                    return;
-                }
-
-                if (planned.Intents.Count == 0)
-                {
-                    // Natural-language answer: surface it, never treat it as a
-                    // failed plan.
-                    terminalHandled = true;
-                    _hudAdapter.ShowResult(planned.AnswerText!);
-                    _runLog?.Log("result", "status=answer");
-                    var answered = StatusNarrator.For(StatusPhase.Success);
-                    RaiseStatus(answered);
-                    _hudAdapter.SetIdle(answered);
-                    return;
-                }
-
-                intents = planned.Intents;
+                await ProcessCloudGoalAsync(command, ct).ConfigureAwait(false);
+                terminalHandled = true;
+                return;
             }
 
             if (intents.Count == 0)
@@ -443,6 +371,233 @@ public sealed class Orchestrator : IOrchestrator
                 _hudAdapter.SetIdle(idle);
             }
         }
+    }
+
+    /// <summary>
+    /// Iterative agent loop: capture -> ground -> plan(goal, history) ->
+    /// execute/verify -> repeat, until the planner answers/done, the plan is
+    /// empty, a safety/verification terminal occurs, the user stops, or the
+    /// step cap is reached.
+    /// </summary>
+    private async Task ProcessCloudGoalAsync(string goal, CancellationToken ct)
+    {
+        var history = new List<string>();
+        var targetHwnd = IntPtr.Zero;
+
+        for (var step = 1; step <= MaxSteps; step++)
+        {
+            ct.ThrowIfCancellationRequested();
+            _runLog?.Log("step", $"{step} begin history={history.Count}");
+
+            var looking = StatusNarrator.For(StatusPhase.Capture);
+            _hudAdapter.SetRunning(looking);
+            RaiseStatus(looking);
+            var (captured, hwnd) = CaptureTargetWindow(targetHwnd);
+            LogCapture("plan", captured, hwnd);
+            if (captured is null)
+            {
+                var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                _runLog?.Log("result", "status=cannot-see-window");
+                RaiseStatus(cannotSee);
+                _hudAdapter.SetIdle(cannotSee);
+                return;
+            }
+
+            targetHwnd = hwnd;
+            var groundCopy = StatusNarrator.For(StatusPhase.Ground);
+            _hudAdapter.SetRunning(groundCopy);
+            RaiseStatus(groundCopy);
+            var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+            _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
+            ct.ThrowIfCancellationRequested();
+
+            var thinking = StatusNarrator.For(StatusPhase.Plan);
+            _hudAdapter.SetRunning(thinking);
+            RaiseStatus(thinking);
+            var planned = await PlanWithBoundedRetryAsync(goal, groundings, captured, history, ct)
+                .ConfigureAwait(false);
+            if (planned is null)
+            {
+                var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                _runLog?.Log("result", "status=transient-failure");
+                RaiseStatus(transient);
+                _hudAdapter.SetIdle(transient);
+                return;
+            }
+
+            if (planned.FailurePhase is { } failurePhase)
+            {
+                var reason = failurePhase == StatusPhase.EmptyPlan
+                    ? "empty-intents"
+                    : "providers-busy";
+                _runLog?.Log("result", $"status={reason} phase={failurePhase}");
+                var failureCopy = StatusNarrator.For(failurePhase);
+                RaiseStatus(failureCopy);
+                _hudAdapter.SetIdle(failureCopy);
+                return;
+            }
+
+            if (TryGetCompletionMessage(planned, out var completion))
+            {
+                var answer = PlannerText.IsAnswer(completion) ? completion : "Done.";
+                _hudAdapter.ShowResult(answer);
+                _runLog?.Log("result", "status=completed");
+                var done = StatusNarrator.For(StatusPhase.Success);
+                RaiseStatus(done);
+                _hudAdapter.SetIdle(done);
+                return;
+            }
+
+            if (planned.Intents.Count == 0)
+            {
+                var empty = StatusNarrator.For(StatusPhase.EmptyPlan);
+                _runLog?.Log("result", "status=empty-intents");
+                RaiseStatus(empty);
+                _hudAdapter.SetIdle(empty);
+                return;
+            }
+
+            var stepCopy = $"Working on it… step {step}";
+            _hudAdapter.SetRunning(stepCopy);
+            RaiseStatus(stepCopy);
+
+            var executed = 0;
+            foreach (var intent in planned.Intents)
+            {
+                if (intent is null)
+                {
+                    continue;
+                }
+
+                var signature = $"{intent.ActionType} {intent.Target}";
+                if (history.Contains(signature, StringComparer.OrdinalIgnoreCase))
+                {
+                    // The model repeated a completed action: the previous step
+                    // already succeeded, so treat the goal as finished rather
+                    // than looping until the cap.
+                    _runLog?.Log("step", $"{step} repeat {signature}; stopping");
+                    var done = StatusNarrator.For(StatusPhase.Success);
+                    RaiseStatus(done);
+                    _hudAdapter.SetIdle(done);
+                    return;
+                }
+
+                var receipt = await ProcessIntentAsync(intent, captured, targetHwnd, groundings, ct)
+                    .ConfigureAwait(false);
+                if (receipt is null)
+                {
+                    var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                    _runLog?.Log("result", "status=transient-failure");
+                    RaiseStatus(transient);
+                    _hudAdapter.SetIdle(transient);
+                    return;
+                }
+
+                RecordReceipt(receipt);
+                if (receipt.Status != ActionStatus.Success || !receipt.Verified)
+                {
+                    var friendly = receipt.Blocked
+                        ? StatusNarrator.For(StatusPhase.Blocked)
+                        : IsCancellation(receipt)
+                            ? StatusNarrator.For(StatusPhase.Stopped)
+                            : receipt.Status != ActionStatus.Success
+                                ? StatusNarrator.For(StatusPhase.ExecuteFailed)
+                                : StatusNarrator.For(StatusPhase.VerifyFailed);
+                    var kind = receipt.Status != ActionStatus.Success
+                        ? "execute-failed"
+                        : "verify-failed";
+                    _runLog?.Log(
+                        "result",
+                        $"status=receipt-failure kind={kind} friendly=\"{friendly}\"");
+                    RaiseStatus(friendly);
+                    _hudAdapter.SetIdle(friendly);
+                    return;
+                }
+
+                history.Add(signature);
+                executed++;
+                _runLog?.Log(
+                    "step",
+                    $"{step} action={intent.ActionType} target={intent.Target} " +
+                    $"verified={receipt.Verified}");
+            }
+
+            if (executed == 0)
+            {
+                var empty = StatusNarrator.For(StatusPhase.EmptyPlan);
+                RaiseStatus(empty);
+                _hudAdapter.SetIdle(empty);
+                return;
+            }
+
+            if (_planner is not IDetailedCloudPlanner)
+            {
+                // Legacy single-shot planners have no way to describe the next
+                // step, so do not loop them.
+                var done = StatusNarrator.For(StatusPhase.Success);
+                _runLog?.Log("result", "status=success");
+                RaiseStatus(done);
+                _hudAdapter.SetIdle(done);
+                return;
+            }
+        }
+
+        _runLog?.Log("result", $"status=step-limit steps={MaxSteps}");
+        var limit = StatusNarrator.For(StatusPhase.StepLimit);
+        RaiseStatus(limit);
+        _hudAdapter.SetIdle(limit);
+    }
+
+    private static bool TryGetCompletionMessage(PlanOutcome outcome, out string message)
+    {
+        message = string.Empty;
+        if (outcome.AnswerText is { } answer)
+        {
+            message = answer;
+            return true;
+        }
+
+        var completion = outcome.Intents.FirstOrDefault(intent =>
+            intent is not null && IsCompletionAction(intent.ActionType));
+        if (completion is null)
+        {
+            return false;
+        }
+
+        var parameters = completion.Parameters ?? new Dictionary<string, string>();
+        message = FirstNonEmpty(
+                GetParameter(parameters, "text"),
+                GetParameter(parameters, "message"),
+                GetParameter(parameters, "value"),
+                completion.Target) ??
+            "Done.";
+        return true;
+    }
+
+    private static bool IsCompletionAction(string? actionType)
+    {
+        var normalized = actionType?.Trim().ToLowerInvariant();
+        return normalized is
+            "reply" or "answer" or "respond" or "message" or
+            "done" or "complete" or "completed" or "finish" or "finished";
+    }
+
+    private static string? GetParameter(IDictionary<string, string> parameters, string key)
+    {
+        foreach (var pair in parameters)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        return values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
     }
 
     private async Task<ExecutionReceipt?> ProcessIntentAsync(
@@ -741,6 +896,7 @@ public sealed class Orchestrator : IOrchestrator
         string command,
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
+        IReadOnlyList<string>? history,
         CancellationToken ct)
     {
         for (var attempt = 1; attempt <= MaxPlannerAttempts; attempt++)
@@ -764,7 +920,7 @@ public sealed class Orchestrator : IOrchestrator
 
             try
             {
-                var outcome = await PlanAsync(command, grounding, before, attemptCts.Token)
+                var outcome = await PlanAsync(command, grounding, before, history, attemptCts.Token)
                     .ConfigureAwait(false);
 
                 if (outcome.AnswerText is { } answer)
@@ -865,6 +1021,7 @@ public sealed class Orchestrator : IOrchestrator
         string command,
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
+        IReadOnlyList<string>? history,
         CancellationToken ct)
     {
         var context = grounding?.ToList() ?? new List<UIElement>();
@@ -878,7 +1035,10 @@ public sealed class Orchestrator : IOrchestrator
                 command,
                 context,
                 new[] { before.PngBytes },
-                null);
+                null)
+            {
+                History = history ?? Array.Empty<string>()
+            };
             var response = await detailed.PlanDetailedAsync(request, ct).ConfigureAwait(false);
             return new PlanOutcome(
                 response?.Intents ?? Array.Empty<ActionIntent>(),

@@ -12,13 +12,15 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
 {
     protected const string SystemInstructions =
         "You are SplashDown, a computer-use agent that operates the user's desktop through structured action intents. " +
-        "You receive the user's command, a UI element map (id, name, control type, bounding box) and a screenshot of the target window. " +
+        "You receive the user's goal, the actions already completed, a UI element map (id, name, control type, bounding box) and a screenshot of the CURRENT screen. " +
+        "Return the NEXT action(s) toward the goal given the current screen and the completed-steps history; do not repeat an action already listed as completed. " +
         "For an actionable command you MUST return at least one concrete intent in the \"intents\" array that makes progress toward the goal; never return an empty intents array for an actionable command. " +
-        "If the command cannot be acted on from this screen, return a short natural-language answer instead of an empty plan. " +
+        "When the goal is achieved (or cannot be acted on from this screen), return a short natural-language confirmation instead of more intents. " +
         "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. Never return raw screen coordinates. " +
         "Never return shell commands or shell text; use only structured action intents. " +
-        "Example: command \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
-        "{\"intents\":[{\"actionType\":\"click_element\",\"target\":\"btn-save\",\"parameters\":[]}]}.";
+        "Example: goal \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
+        "{\"intents\":[{\"actionType\":\"click_element\",\"target\":\"btn-save\",\"parameters\":[]}]}. " +
+        "After the button is clicked, the next call includes history [\"click_element btn-save\"] and you should return a confirmation like \"Saved.\".";
 
     protected ProviderAdapterBase(
         string providerId,
@@ -44,6 +46,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
                 nameof(endpoint));
         }
 
+        EndpointPairing.Validate(providerId, endpoint);
+
         ProviderId = providerId;
         Capabilities = capabilities;
         Transport = transport;
@@ -55,6 +59,9 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
     public string ProviderId { get; }
 
     public string Model => Endpoint.Model;
+
+    /// <summary>Host this adapter is allowed to talk to (logged for proof).</summary>
+    public string BaseUrlHost => new Uri(Endpoint.BaseUrl, UriKind.Absolute).Host;
 
     public ProviderCapabilities Capabilities { get; }
 
@@ -154,7 +161,12 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         }).ToList();
 
         var elementMapJson = SafeJson.Serialize(elementMap);
-        return $"User command: {request.UserCommand}\nUI element map: {elementMapJson}";
+        var history = request.History is { Count: > 0 }
+            ? string.Join("; ", request.History)
+            : "(none)";
+        return $"User goal: {request.UserCommand}\n" +
+               $"Completed steps: {history}\n" +
+               $"UI element map: {elementMapJson}";
     }
 
     /// <summary>
@@ -178,7 +190,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
 
         RunLog?.Log(
             $"request:{ProviderId}",
-            $"provider={ProviderId} model={Endpoint.Model}{thinking} " +
+            $"provider={ProviderId} model={Endpoint.Model}{thinking} host={BaseUrlHost} " +
             $"command=\"{command}\" grounding={request.Grounding.Count} " +
             $"screenshots={request.Screenshots.Count} screenshot=attached-bytes-omitted " +
             $"schema={schemaShape} system=\"{SystemInstructions}\"");
@@ -204,6 +216,22 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
                 $"provider:{ProviderId}",
                 $"provider={ProviderId} model={Endpoint.Model} answer chars={answer.Length}");
             return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, answer);
+        }
+
+        // A diagnostic ping only needs a parseable HTTP 200 reply: an empty
+        // plan is not an error there.
+        if (request.IsDiagnosticPing)
+        {
+            var pingIntents = IntentGuard.TryParseIntents(payload, request.Grounding, out _);
+            if (pingIntents.Count > 0 || PlannerText.IsAnswer(payload))
+            {
+                return new PlannerResponse(pingIntents, usedVideo, payload);
+            }
+
+            RunLog?.Log(
+                $"provider:{ProviderId}",
+                $"provider={ProviderId} model={Endpoint.Model} ping=connected-empty-reply");
+            return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, null);
         }
 
         RunLog?.Log(

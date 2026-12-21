@@ -78,6 +78,12 @@ public sealed class AppSettings
     /// </summary>
     public string ThinkingLevel { get; set; } = ModelCatalog.DefaultThinkingLevel;
 
+    /// <summary>
+    /// When true (default), the router may fail over to other keyed providers.
+    /// When false, only the selected provider is used.
+    /// </summary>
+    public bool AllowCrossProviderFallback { get; set; } = true;
+
     public string Theme { get; set; } = "System";
 
     public string Shortcut { get; set; } = "Ctrl+Alt+Space";

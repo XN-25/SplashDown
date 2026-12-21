@@ -82,7 +82,7 @@ public class ProviderAdapterTests
 
         var request = transport.LastRequest!;
         Assert.Equal(
-            "https://gemini.test/v1beta/models/test-gemini:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/test-gemini:generateContent",
             request.Endpoint.AbsoluteUri);
         Assert.Equal("gemini-key", request.Headers["x-goog-api-key"]);
         Assert.DoesNotContain("gemini-key", request.Body);
@@ -129,7 +129,7 @@ public class ProviderAdapterTests
             images[0]);
 
         Assert.Equal(
-            "https://openrouter.test/api/v1/chat/completions",
+            "https://openrouter.ai/api/v1/chat/completions",
             transport.LastRequest!.Endpoint.AbsoluteUri);
         Assert.Equal("Bearer openrouter-key", transport.LastRequest.Headers["Authorization"]);
     }
@@ -168,7 +168,7 @@ public class ProviderAdapterTests
             images[0]);
 
         Assert.Equal(
-            "https://nemotron.test/v1/chat/completions",
+            "https://integrate.api.nvidia.com/v1/chat/completions",
             transport.LastRequest!.Endpoint.AbsoluteUri);
         Assert.Equal("Bearer nemotron-key", transport.LastRequest.Headers["Authorization"]);
     }
