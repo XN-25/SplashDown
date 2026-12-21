@@ -177,15 +177,13 @@
                 </Setter>
             </Style>
 
-            <Style x:Key="HudSendStopIconStyle" TargetType="Button">
-                <Setter Property="Width" Value="32" />
-                <Setter Property="Height" Value="32" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="Background" Value="{ThemeResource HudAccentBlue}" />
+            <Style x:Key="SettingsRowButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="CornerRadius" Value="16" />
-                <Setter Property="HorizontalAlignment" Value="Center" />
-                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="8,9" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
                 <Setter Property="UseSystemFocusVisuals" Value="True" />
                 <Setter Property="FocusVisualMargin" Value="-2" />
@@ -203,12 +201,12 @@
                                         <VisualState x:Name="Normal" />
                                         <VisualState x:Name="PointerOver">
                                             <VisualState.Setters>
-                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBlueHover}" />
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudButtonHover}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
                                             <VisualState.Setters>
-                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBluePressed}" />
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudButtonPressed}" />
                                             </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Disabled">
@@ -219,6 +217,7 @@
                                     </VisualStateGroup>
                                 </VisualStateManager.VisualStateGroups>
                                 <ContentPresenter
+                                    Margin="{TemplateBinding Padding}"
                                     HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                     VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                     Content="{TemplateBinding Content}"
@@ -228,6 +227,41 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+
+            <Style x:Key="SettingsRowLabelStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextPrimary}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+            </Style>
+
+            <Style x:Key="SettingsRowValueStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontWeight" Value="Normal" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextSecondary}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="MaxWidth" Value="240" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+            </Style>
+
+            <Style x:Key="SettingsRowSeparatorStyle" TargetType="Border">
+                <Setter Property="Height" Value="1" />
+                <Setter Property="Margin" Value="8,0" />
+                <Setter Property="Background" Value="{ThemeResource HudHairline}" />
+            </Style>
+
+            <Style x:Key="SettingsChipStyle" TargetType="Border">
+                <Setter Property="Padding" Value="8,3" />
+                <Setter Property="CornerRadius" Value="9" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HudHairline}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
         </Grid.Resources>
 
@@ -259,7 +293,7 @@
                 IsHitTestVisible="False" />
             <Border
                 x:Name="PillBorder"
-                Height="56"
+                MinHeight="56"
                 Padding="14,10"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
@@ -268,164 +302,330 @@
                 BorderThickness="1"
                 CornerRadius="28"
                 PointerPressed="PillBorder_PointerPressed">
-                <Grid ColumnSpacing="14">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Vertical">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                    <Border
-                        x:Name="RocketDisc"
-                        Grid.Column="0"
-                        Width="36"
-                        Height="36"
-                        VerticalAlignment="Center"
-                        Background="#000000"
-                        CornerRadius="18">
-                        <Image
-                            x:Name="RocketImage"
-                            Width="26"
-                            Height="26"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Stretch="Uniform"
-                            AutomationProperties.Name="SplashDown"
-                            ImageFailed="RocketImage_ImageFailed"
-                            Source="ms-appx:///Assets/rocket.png" />
-                    </Border>
+                        <Border
+                            x:Name="RocketDisc"
+                            Grid.Column="0"
+                            Width="36"
+                            Height="36"
+                            VerticalAlignment="Top"
+                            Background="#000000"
+                            CornerRadius="18">
+                            <Image
+                                x:Name="RocketImage"
+                                Width="26"
+                                Height="26"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Stretch="Uniform"
+                                AutomationProperties.Name="SplashDown"
+                                ImageFailed="RocketImage_ImageFailed"
+                                Source="ms-appx:///Assets/rocket.png" />
+                        </Border>
 
-                    <Grid
-                        Grid.Column="1"
-                        VerticalAlignment="Center">
-                        <TextBlock
-                            x:Name="StatusTextBlock"
-                            VerticalAlignment="Center"
-                            FontFamily="Segoe UI Variable"
-                            FontSize="14"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource HudTextPrimary}"
-                            MaxLines="1"
-                            Text="Ready"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="NoWrap" />
                         <Grid
-                            x:Name="InputPanel"
-                            Visibility="Collapsed">
-                            <TextBox
-                                x:Name="PromptTextBox"
-                                Width="260"
-                                Height="32"
-                                Padding="8,0"
-                                AcceptsReturn="False"
-                                AutomationProperties.Name="Prompt"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                CornerRadius="8"
-                                FontFamily="Segoe UI Variable"
-                                FontSize="14"
-                                Foreground="{ThemeResource HudTextPrimary}"
-                                PlaceholderForeground="{ThemeResource HudTextSecondary}"
-                                PlaceholderText="Ask SplashDown…"
-                                PreviewKeyDown="PromptTextBox_PreviewKeyDown"
-                                ScrollViewer.HorizontalScrollBarVisibility="Hidden"
-                                TextWrapping="NoWrap"
-                                VerticalContentAlignment="Center">
-                                <TextBox.Resources>
-                                    <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="Transparent" />
-                                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="Transparent" />
-                                </TextBox.Resources>
-                            </TextBox>
-                        </Grid>
-                        <StackPanel
-                            x:Name="RunningPanel"
-                            Orientation="Vertical"
-                            VerticalAlignment="Center"
-                            Visibility="Collapsed">
+                            Grid.Column="1"
+                            VerticalAlignment="Top">
                             <TextBlock
-                                x:Name="RunningStepText"
+                                x:Name="StatusTextBlock"
                                 VerticalAlignment="Center"
                                 FontFamily="Segoe UI Variable"
                                 FontSize="14"
                                 FontWeight="SemiBold"
                                 Foreground="{ThemeResource HudTextPrimary}"
                                 MaxLines="1"
-                                Text="Working"
+                                Text="Ready"
                                 TextTrimming="CharacterEllipsis"
                                 TextWrapping="NoWrap" />
-                            <Rectangle
-                                x:Name="RunningProgressBar"
-                                Height="3"
-                                Width="160"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Top"
-                                Fill="{ThemeResource HudAccentBlue}" />
+                            <Grid
+                                x:Name="InputPanel"
+                                Visibility="Collapsed">
+                                <TextBox
+                                    x:Name="PromptTextBox"
+                                    Width="260"
+                                    Height="34"
+                                    Padding="8,0"
+                                    AcceptsReturn="False"
+                                    AutomationProperties.Name="Prompt"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    CornerRadius="8"
+                                    FontFamily="Segoe UI Variable"
+                                    FontSize="14"
+                                    Foreground="{ThemeResource HudTextPrimary}"
+                                    PlaceholderForeground="{ThemeResource HudTextSecondary}"
+                                    PlaceholderText="Ask SplashDown…"
+                                    PreviewKeyDown="PromptTextBox_PreviewKeyDown"
+                                    ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                                    TextWrapping="NoWrap"
+                                    VerticalContentAlignment="Center">
+                                    <TextBox.Resources>
+                                        <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="Transparent" />
+                                        <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="Transparent" />
+                                    </TextBox.Resources>
+                                </TextBox>
+                            </Grid>
+                            <StackPanel
+                                x:Name="RunningPanel"
+                                Orientation="Vertical"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed">
+                                <TextBlock
+                                    x:Name="RunningStepText"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Segoe UI Variable"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource HudTextPrimary}"
+                                    MaxLines="1"
+                                    Text="Working"
+                                    TextTrimming="CharacterEllipsis"
+                                    TextWrapping="NoWrap" />
+                                <Rectangle
+                                    x:Name="RunningProgressBar"
+                                    Height="3"
+                                    Width="160"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Fill="{ThemeResource HudAccentBlue}" />
+                            </StackPanel>
+                            <TextBlock
+                                x:Name="ConfirmationDescriptionText"
+                                MaxWidth="240"
+                                VerticalAlignment="Center"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="12"
+                                FontWeight="Normal"
+                                Foreground="{ThemeResource HudTextPrimary}"
+                                MaxLines="2"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="Wrap"
+                                Visibility="Collapsed" />
+                        </Grid>
+
+                        <StackPanel
+                            Grid.Column="2"
+                            VerticalAlignment="Top"
+                            Orientation="Horizontal"
+                            Spacing="4">
+                            <Button
+                                x:Name="SettingsToggleButton"
+                                AutomationProperties.Name="Settings"
+                                Click="OnSettingsToggle_Click"
+                                Width="32"
+                                Height="32"
+                                Padding="4"
+                                Style="{StaticResource HudIconButtonStyle}"
+                                Visibility="Collapsed">
+                                <FontIcon
+                                    x:Name="SettingsIcon"
+                                    FontFamily="Segoe MDL2 Assets"
+                                    FontSize="16"
+                                    Width="16"
+                                    Height="16" />
+                            </Button>
+                            <Button
+                                x:Name="ConfirmButton"
+                                AutomationProperties.Name="Confirm"
+                                Click="ConfirmButton_Click"
+                                Content="Confirm"
+                                Style="{StaticResource HudAccentButtonStyle}"
+                                Visibility="Collapsed" />
+                            <Button
+                                x:Name="CancelButton"
+                                AutomationProperties.Name="Cancel"
+                                Click="CancelButton_Click"
+                                Content="Cancel"
+                                Style="{StaticResource HudGhostButtonStyle}"
+                                Visibility="Collapsed" />
+                            <Button
+                                x:Name="CloseButton"
+                                AutomationProperties.Name="Close"
+                                Click="CloseButton_Click"
+                                Style="{StaticResource HudIconButtonStyle}"
+                                Visibility="Collapsed">
+                                <FontIcon
+                                    x:Name="CloseIcon"
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Width="16"
+                                    Height="16" />
+                            </Button>
                         </StackPanel>
-                        <TextBlock
-                            x:Name="ConfirmationDescriptionText"
-                            MaxWidth="240"
-                            VerticalAlignment="Center"
-                            FontFamily="Segoe UI Variable"
-                            FontSize="12"
-                            FontWeight="Normal"
-                            Foreground="{ThemeResource HudTextPrimary}"
-                            MaxLines="2"
-                            TextTrimming="CharacterEllipsis"
-                            TextWrapping="Wrap"
-                            Visibility="Collapsed" />
                     </Grid>
 
-                    <StackPanel
-                        Grid.Column="2"
-                        VerticalAlignment="Center"
-                        Orientation="Horizontal"
-                        Spacing="4">
-                        <Button
-                            x:Name="SendStopButton"
-                            AutomationProperties.Name="Send or stop"
-                            Click="SendStopButton_Click"
-                            Style="{StaticResource HudSendStopIconStyle}"
-                            Visibility="Collapsed">
-                            <FontIcon
-                                x:Name="SendStopIcon"
-                                FontFamily="Segoe MDL2 Assets"
-                                Width="16"
-                                Height="16" />
-                        </Button>
-                        <Button
-                            x:Name="ConfirmButton"
-                            AutomationProperties.Name="Confirm"
-                            Click="ConfirmButton_Click"
-                            Content="Confirm"
-                            Style="{StaticResource HudAccentButtonStyle}"
-                            Visibility="Collapsed" />
-                        <Button
-                            x:Name="CancelButton"
-                            AutomationProperties.Name="Cancel"
-                            Click="CancelButton_Click"
-                            Content="Cancel"
-                            Style="{StaticResource HudGhostButtonStyle}"
-                            Visibility="Collapsed" />
-                        <Button
-                            x:Name="CloseButton"
-                            AutomationProperties.Name="Close"
-                            Click="CloseButton_Click"
-                            Style="{StaticResource HudIconButtonStyle}"
-                            Visibility="Collapsed">
-                            <FontIcon
-                                x:Name="CloseIcon"
-                                FontFamily="Segoe MDL2 Assets"
-                                Width="16"
-                                Height="16" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
+                    <!-- Settings panel: scrollable placeholder rows, shown only while expanded and not running. -->
+                    <Border
+                        x:Name="SettingsPanel"
+                        Margin="0,8,0,0"
+                        BorderBrush="{ThemeResource HudHairline}"
+                        BorderThickness="0,1,0,0"
+                        Visibility="Collapsed">
+                        <ScrollViewer
+                            x:Name="SettingsScrollViewer"
+                            MaxHeight="180"
+                            Margin="0,6,0,0"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <Button
+                                    Tag="ai"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Your AI" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Google Gemini 4 Live" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="voice"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Voice" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Off" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="askBefore"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Ask before" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Moving, sending, buying, deleting" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="access"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Access" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Everything is on" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="shortcut"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Shortcut" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Ctrl+Alt+Space" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="showIn"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Show SplashDown in" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4">
+                                            <Border Style="{StaticResource SettingsChipStyle}">
+                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Tray" />
+                                            </Border>
+                                            <Border Style="{StaticResource SettingsChipStyle}">
+                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Taskbar" />
+                                            </Border>
+                                            <Border Style="{StaticResource SettingsChipStyle}" Background="{ThemeResource HudAccentBlue}" BorderBrush="{ThemeResource HudAccentBlue}">
+                                                <TextBlock FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudAccentForeground}" Text="Both" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Grid Padding="8,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Open at login" />
+                                    <ToggleSwitch
+                                        x:Name="OpenAtLoginToggle"
+                                        Grid.Column="1"
+                                        MinWidth="0"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        OffContent=""
+                                        OnContent=""
+                                        Toggled="PlaceholderToggle_Toggled" />
+                                </Grid>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="more"
+                                    Click="PlaceholderSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="More" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="Version 0.0.1" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
             </Border>
 
             <Path

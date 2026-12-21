@@ -35,6 +35,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double MorphDurationMs = 200;
     private const double BorderTraceSeconds = 5;
     private const double BorderTraceThickness = 1.5;
+    private const double PillRadius = 28;
+    private const double SettingsPanelMaxHeight = 180;
     private const double RunningProgressBarDefaultWidth = 160;
 
     private const int GwlWndProc = -4;
@@ -105,6 +107,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private Color _effectiveStatusColor = HudStatusColors.Ready;
     private double _progressPercent;
     private bool _isRunning;
+    private bool _isSettingsOpen;
     private string? _runningStep;
     private double? _runningProgress;
     private Storyboard? _runningProgressStoryboard;
@@ -131,12 +134,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? PromptSubmitted;
+    // Retained for orchestrator compatibility; the HUD no longer has a stop control.
+#pragma warning disable CS0067 // Intentionally unused until the orchestrator wires stop handling.
     public event Action? StopRequested;
+#pragma warning restore CS0067
     // Retained but no longer raised by the HUD; settings are opened via the system tray / main window in a future task.
 #pragma warning disable CS0067 // Intentionally unused until the tray/main-window settings flow lands.
     public event Action? SettingsRequested;
 #pragma warning restore CS0067
     public event Action<bool>? ConfirmationDecided;
+    public event Action<string>? PlaceholderSettingClicked;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -152,8 +159,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public HudWindow()
     {
         InitializeComponent();
+        SettingsIcon.Glyph = "\uE9E9";
         CloseIcon.Glyph = "\uE711";
-        SendStopIcon.Glyph = "\uE724";
         SystemBackdrop = null;
         ExtendsContentIntoTitleBar = true;
 
@@ -223,14 +230,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _isRunning = true;
         _runningStep = step ?? string.Empty;
         _runningProgress = progress;
-        if (RunningStepText != null)
-        {
-            RunningStepText.Text = _runningStep;
-        }
+        RunningStepText.Text = _runningStep;
         UpdateRunningVisual();
-        // While running, the send/stop control becomes "stop".
-        _isWorking = true;
-        UpdateActionLabels();
+        ApplyStateVisuals(State);
     }
 
     public void SetProgress(double? progress)
@@ -302,14 +304,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public void SetWorking(bool working)
     {
         _isWorking = working;
-        UpdateActionLabels();
-        _effectiveStatusColor = working ? HudStatusColors.Working : _statusColor;
-        ApplyStatusBrush(_effectiveStatusColor);
-
-        if (State == HudState.ExpandedInput && working)
-        {
-            SendStopButton.Focus(FocusState.Programmatic);
-        }
+        // No-op retained for orchestrator compatibility; visual working-state shown via progress bar (item #5).
     }
 
     private void ApplyStatusBrush(Color color)
@@ -381,6 +376,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        _isSettingsOpen = false;
         TransitionTo(HudState.Collapsed);
     }
 
@@ -402,21 +398,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void UpdateActionLabels()
     {
-        SendStopButton.Visibility = State == HudState.ExpandedInput
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        ConfirmButton.Visibility = State == HudState.ExpandedConfirm
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        CancelButton.Visibility = State == HudState.ExpandedConfirm
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
         ConfirmButton.Content = "Confirm";
         CancelButton.Content = "Cancel";
-
-        // The send/stop button is icon-only; the glyph follows SetWorking.
-        SendStopIcon.Glyph = _isWorking ? "\uE71A" : "\uE724";
     }
 
     private void TransitionTo(HudState state)
@@ -451,7 +434,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ConfirmationDescriptionText.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        SendStopButton.Visibility = state == HudState.ExpandedInput
+        SettingsToggleButton.Visibility = state == HudState.ExpandedInput
             ? Visibility.Visible
             : Visibility.Collapsed;
         ConfirmButton.Visibility = state == HudState.ExpandedConfirm
@@ -461,6 +444,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ? Visibility.Visible
             : Visibility.Collapsed;
         CloseButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+
+        // Running feedback wins over settings browsing; the panel returns after the run.
+        SettingsPanel.Visibility = (_isSettingsOpen && state == HudState.ExpandedInput && !_isRunning)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void FocusActiveInputControl()
@@ -476,9 +464,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        if (_isWorking || _isRunning)
+        if (_isRunning)
         {
-            SendStopButton.Focus(FocusState.Programmatic);
+            CloseButton.Focus(FocusState.Programmatic);
         }
         else
         {
@@ -546,20 +534,31 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         return (state & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
     }
 
-    private void SendStopButton_Click(object sender, RoutedEventArgs e)
+    private void OnSettingsToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (State != HudState.ExpandedInput)
-        {
-            return;
-        }
+        _isSettingsOpen = !_isSettingsOpen;
+        UpdateLayoutForState();
+    }
 
-        if (_isWorking)
+    private void UpdateLayoutForState()
+    {
+        ApplyStateVisuals(State);
+        MorphPillToState();
+    }
+
+    private void PlaceholderSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string key })
         {
-            StopRequested?.Invoke();
+            PlaceholderSettingClicked?.Invoke(key);
         }
-        else
+    }
+
+    private void PlaceholderToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleSwitch toggle)
         {
-            SubmitPrompt();
+            PlaceholderSettingClicked?.Invoke(toggle.IsOn ? "login:on" : "login:off");
         }
     }
 
@@ -945,7 +944,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        var radius = height / 2;
+        // True stadium when idle; cap the radius once the settings panel makes the pill taller.
+        var radius = Math.Min(height / 2, PillRadius);
         PillBorder.CornerRadius = new CornerRadius(radius);
 
         var inset = BorderTraceThickness / 2;
@@ -953,7 +953,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var rectHeight = Math.Max(0, height - (2 * inset));
         var traceRadius = Math.Max(0, radius - inset);
 
-        BorderTracePath.Data = CreateStadiumGeometry(width, height, inset);
+        BorderTracePath.Data = CreateStadiumGeometry(width, height, inset, radius);
 
         var perimeter = (2 * (rectWidth - (2 * traceRadius))) +
             (2 * (rectHeight - (2 * traceRadius))) +
@@ -978,13 +978,17 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private static PathGeometry CreateStadiumGeometry(double width, double height, double inset)
+    private static PathGeometry CreateStadiumGeometry(
+        double width,
+        double height,
+        double inset,
+        double radius)
     {
         var left = inset;
         var top = inset;
         var right = Math.Max(left, width - inset);
         var bottom = Math.Max(top, height - inset);
-        var radius = Math.Max(0, (bottom - top) / 2);
+        radius = Math.Max(0, Math.Min(radius, (bottom - top) / 2));
 
         var figure = new PathFigure
         {
@@ -1163,6 +1167,20 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var workArea = displayArea.WorkArea;
         var scale = GetRasterizationScale(hwnd);
 
+        // The pill expands upward, so keep the whole expanded height inside the work
+        // area. Trade-off: if the screen is short, the settings list scrolls in a
+        // shorter region instead of letting the pill's top edge leave the screen.
+        var availableLogicalHeight =
+            (workArea.Height / scale) - (HudMarginBottom + HudShadowPadding + 8);
+        var panelMaxHeight = Math.Clamp(
+            availableLogicalHeight - PillHeight - 60,
+            60,
+            SettingsPanelMaxHeight);
+        if (Math.Abs(SettingsScrollViewer.MaxHeight - panelMaxHeight) > 0.5)
+        {
+            SettingsScrollViewer.MaxHeight = panelMaxHeight;
+        }
+
         PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
         var desired = PillBorder.DesiredSize;
         var logicalWidth = desired.Width > 0 ? desired.Width : 0;
@@ -1184,7 +1202,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var clientX = workArea.X + leftGap - shadowPadding;
         var clientY = workArea.Y + workArea.Height - bottomGap + shadowPadding - height;
         clientX = Math.Clamp(clientX, workArea.X, workArea.X + workArea.Width - width);
-        clientY = Math.Clamp(clientY, workArea.Y, workArea.Y + workArea.Height - height);
+        // Keep the expanded top edge on-screen; shadowPadding is the 8 DIP shadow margin.
+        clientY = Math.Clamp(
+            clientY,
+            workArea.Y + shadowPadding,
+            Math.Max(workArea.Y + shadowPadding, workArea.Y + workArea.Height - height));
 
         AppWindow.ResizeClient(new SizeInt32(width, height));
 
