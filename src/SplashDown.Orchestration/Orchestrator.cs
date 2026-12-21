@@ -455,6 +455,7 @@ public sealed class Orchestrator : IOrchestrator
         _runLog?.Log(
             "intent",
             $"action={intent.ActionType} target={intent.Target} " +
+            $"targetName=\"{DescribeTarget(intent, grounding)}\" " +
             $"grounding={grounding?.Count ?? 0}");
         PolicyResult policy;
         try
@@ -1174,6 +1175,28 @@ public sealed class Orchestrator : IOrchestrator
     /// Carries the delivered click point from the execution receipt into the
     /// verification intent so UIA focus can be checked against it.
     /// </summary>
+    private static string DescribeTarget(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        if (grounding is null || string.IsNullOrWhiteSpace(intent.Target))
+        {
+            return "-";
+        }
+
+        var match = grounding.FirstOrDefault(element =>
+            element is not null &&
+            (string.Equals(element.Id, intent.Target, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(element.Name, intent.Target, StringComparison.OrdinalIgnoreCase)));
+        if (match is null)
+        {
+            return "-";
+        }
+
+        var name = string.IsNullOrWhiteSpace(match.Name) ? "-" : match.Name;
+        return $"{name} [{match.ControlType}]";
+    }
+
     private static ActionIntent EnrichVerificationIntent(
         ActionIntent intent,
         string? executionMessage)

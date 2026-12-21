@@ -15,7 +15,7 @@ public class DefaultModelTests
     }
 
     [Theory]
-    [InlineData("openrouter", "google/gemini-helium")]
+    [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free")]
     [InlineData("nemotron", "nvidia/nemotron-3.5-lightning")]
     public void EveryProvider_HasCatalogDefaultModel(string providerId, string expected)
     {
@@ -42,7 +42,7 @@ public class DefaultModelTests
             var loaded = new SettingsStore(path).Load();
 
             Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
-            Assert.Equal("google/gemini-helium", loaded.GetModelId("openrouter"));
+            Assert.Equal("nvidia/nemotron-3.5-lightning:free", loaded.GetModelId("openrouter"));
             Assert.Equal("nvidia/nemotron-3.5-lightning", loaded.GetModelId("nemotron"));
             Assert.True(loaded.ModelIds.ContainsKey("openrouter"));
             Assert.True(loaded.ModelIds.ContainsKey("nemotron"));

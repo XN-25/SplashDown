@@ -1,13 +1,18 @@
 namespace SplashDown.Cloud;
 
 /// <summary>
-/// Suggested model ids and thinking levels per provider. The lists are
+/// Suggested FREE model ids and thinking levels per provider. The lists are
 /// suggestions only: the settings UI keeps the model combo editable so exact or
-/// newly released ids can always be typed in.
+/// newly released ids can always be typed in. Free slugs change over time, so
+/// treat these as curated hints rather than a guarantee of zero cost.
 /// </summary>
 public static class ModelCatalog
 {
     public const string DefaultThinkingLevel = "medium";
+    public const string FreeAutoProvider = "free-auto";
+
+    public static IReadOnlyList<string> ProviderIds { get; } =
+        ["gemini", "openrouter", "nemotron"];
 
     private static readonly Dictionary<string, string[]> ModelsByProvider =
         new(StringComparer.OrdinalIgnoreCase)
@@ -15,23 +20,17 @@ public static class ModelCatalog
             ["gemini"] =
             [
                 "gemini-helium",
-                "gemini-4-carbon",
-                "gemini-4-neon",
-                "gemini-4-hydrogen",
-                "gemini-3.8-flash",
                 "gemini-3.5-flash-lite"
             ],
             ["openrouter"] =
             [
-                "google/gemini-helium",
-                "nvidia/nemotron-3.5-lightning",
-                "deepseek/deepseek-v4.1-flash",
-                "google/gemini-3.5-flash-lite"
+                "nvidia/nemotron-3.5-lightning:free",
+                "deepseek/deepseek-v4.1-flash:free",
+                "google/gemini-3.5-flash-lite:free"
             ],
             ["nemotron"] =
             [
-                "nvidia/nemotron-3.5-lightning",
-                "nvidia/nemotron-3.5-super-vl"
+                "nvidia/nemotron-3.5-lightning"
             ]
         };
 
@@ -40,8 +39,20 @@ public static class ModelCatalog
 
     public static IReadOnlyList<string> ModelsFor(string? providerId)
     {
-        return ModelsByProvider.TryGetValue(Normalize(providerId), out var models)
-            ? models
+        var normalized = Normalize(providerId);
+        if (string.Equals(normalized, FreeAutoProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            // The auto router only ever walks the curated free list.
+            return ProviderIds
+                .SelectMany(provider => ModelsByProvider.TryGetValue(provider, out var models)
+                    ? models
+                    : Array.Empty<string>())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        return ModelsByProvider.TryGetValue(normalized, out var providerModels)
+            ? providerModels
             : Array.Empty<string>();
     }
 

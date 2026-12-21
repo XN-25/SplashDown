@@ -1054,12 +1054,17 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         var hasKey = HasStoredKey(provider);
-        AiKeyStatusText.Text = hasKey ? "Key saved." : "No key saved.";
+        var isFreeAuto = string.Equals(provider, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase);
+        AiKeyStatusText.Text = isFreeAuto
+            ? (hasKey ? "Uses your saved provider keys." : "No provider key saved.")
+            : (hasKey ? "Key saved." : "No key saved.");
         if (AiApiKeyPasswordBox is not null)
         {
-            AiApiKeyPasswordBox.PlaceholderText = hasKey
-                ? "Key saved \u2014 leave blank to keep"
-                : "API key";
+            AiApiKeyPasswordBox.PlaceholderText = isFreeAuto
+                ? "Not used for Free auto"
+                : hasKey
+                    ? "Key saved \u2014 leave blank to keep"
+                    : "API key";
         }
     }
 

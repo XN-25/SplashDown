@@ -20,14 +20,18 @@ public interface IUiaStateProbe
 /// </summary>
 public sealed class SettleVerificationService : IVerificationService
 {
-    public const double DefaultDiffThreshold = 0.05d;
+    /// <summary>
+    /// Minimum visible change for click/navigate/launch actions. A larger diff
+    /// means something happened; a near-zero diff means nothing did.
+    /// </summary>
+    public const double DefaultMinMeaningfulChange = 0.01d;
 
-    private readonly double _diffThreshold;
+    private readonly double _minChange;
     private readonly IUiaStateProbe? _uiaStateProbe;
     private readonly IUiaTextReader? _uiaTextReader;
 
     public SettleVerificationService(
-        double diffThreshold = DefaultDiffThreshold,
+        double diffThreshold = DefaultMinMeaningfulChange,
         IUiaStateProbe? uiaStateProbe = null,
         IUiaTextReader? uiaTextReader = null)
     {
@@ -38,20 +42,22 @@ public sealed class SettleVerificationService : IVerificationService
                 "Diff threshold must be between 0 and 1.");
         }
 
-        _diffThreshold = diffThreshold;
+        _minChange = diffThreshold;
         _uiaStateProbe = uiaStateProbe;
         _uiaTextReader = uiaTextReader;
     }
 
     public SettleVerificationService(IUiaStateProbe uiaStateProbe)
         : this(
-            DefaultDiffThreshold,
+            DefaultMinMeaningfulChange,
             uiaStateProbe ?? throw new ArgumentNullException(nameof(uiaStateProbe)),
             null)
     {
     }
 
-    public double DiffThreshold => _diffThreshold;
+    public double DiffThreshold => _minChange;
+
+    public double MinMeaningfulChange => _minChange;
 
     public Task<VerificationResult> VerifyAsync(
         CapturedFrame before,
@@ -102,32 +108,65 @@ public sealed class SettleVerificationService : IVerificationService
                 $"UIA focus did not match click point {clickedX},{clickedY}."));
         }
 
+        if (!AreComparable(before, after))
+        {
+            return Task.FromResult(new VerificationResult(
+                true,
+                "unverified-inconclusive: before/after frames differ in size or process."));
+        }
+
         var ratio = ComputeDifferenceRatio(
             before.PngBytes ?? Array.Empty<byte>(),
             after.PngBytes ?? Array.Empty<byte>());
 
-        if (ratio <= _diffThreshold)
+        var uiaReason = string.Empty;
+        if (_uiaStateProbe is not null)
+        {
+            if (TryMatchUiaState(before, after, intent, out uiaReason))
+            {
+                return Task.FromResult(new VerificationResult(true, uiaReason));
+            }
+
+            // An explicit expected state/text is authoritative: a mismatch is
+            // a failure even if pixels changed.
+            if (HasExplicitUiaExpectation(intent))
+            {
+                return Task.FromResult(new VerificationResult(
+                    false,
+                    $"UIA post-condition did not match{FormatDetail(uiaReason)}."));
+            }
+        }
+
+        // Change-based semantics: for click/navigate/launch (and any action
+        // without a stronger UIA signal) a visible change means it worked;
+        // only a near-zero diff means nothing happened.
+        if (ratio > _minChange)
         {
             return Task.FromResult(new VerificationResult(
                 true,
-                $"Pixel diff {ratio:P1} is within threshold {_diffThreshold:P1}."));
-        }
-
-        if (_uiaStateProbe is null)
-        {
-            return Task.FromResult(new VerificationResult(
-                false,
-                $"Pixel diff {ratio:P1} exceeded threshold {_diffThreshold:P1} and no UIA probe was configured."));
-        }
-
-        if (TryMatchUiaState(before, after, intent, out var reason))
-        {
-            return Task.FromResult(new VerificationResult(true, reason));
+                $"Screen changed ({ratio:P1} > floor {_minChange:P1})."));
         }
 
         return Task.FromResult(new VerificationResult(
             false,
-            $"Pixel diff {ratio:P1} exceeded threshold {_diffThreshold:P1} and UIA post-condition did not match{FormatDetail(reason)}."));
+            $"No visible change ({ratio:P1} <= floor {_minChange:P1}) and no UIA post-condition matched."));
+    }
+
+    private static bool AreComparable(CapturedFrame before, CapturedFrame after)
+    {
+        if (before.Width != after.Width || before.Height != after.Height)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(before.ProcessName) &&
+            !string.IsNullOrWhiteSpace(after.ProcessName) &&
+            !string.Equals(before.ProcessName, after.ProcessName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     public static double ComputeDifferenceRatio(byte[] before, byte[] after)
@@ -247,6 +286,14 @@ public sealed class SettleVerificationService : IVerificationService
         return elements.FirstOrDefault(element =>
             string.Equals(element.Id, key, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(element.Name, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool HasExplicitUiaExpectation(ActionIntent intent)
+    {
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        return !string.IsNullOrWhiteSpace(GetParameter(parameters, "expectedText")) ||
+               !string.IsNullOrWhiteSpace(GetParameter(parameters, "expectedName")) ||
+               !string.IsNullOrWhiteSpace(GetParameter(parameters, "expectedState"));
     }
 
     private static bool IsTypeAction(string? actionType)

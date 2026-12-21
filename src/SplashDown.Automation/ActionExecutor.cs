@@ -77,7 +77,10 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
         Mechanism? mechanism = null;
         try
         {
-            var target = ResolveTarget(command, grounding);
+            var target = PreferEditableTarget(
+                command,
+                ResolveTarget(command, grounding),
+                grounding);
             if (target is null &&
                 !string.IsNullOrWhiteSpace(command.ElementId) &&
                 !command.HasCanvasCoords)
@@ -177,6 +180,42 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
                 element.ControlType.Contains(controlType, StringComparison.OrdinalIgnoreCase))
             .ToList();
         return byType.Count == 1 ? byType[0] : null;
+    }
+
+    /// <summary>
+    /// For type actions the destination must be an editable element. If the
+    /// model's target is missing or not editable but exactly one editable
+    /// element exists in the grounding map, use it instead of pasting blindly.
+    /// </summary>
+    private static UIElement? PreferEditableTarget(
+        SafeCommand command,
+        UIElement? resolved,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        if (command.Kind != SafeCommandKind.UiType ||
+            grounding is null ||
+            grounding.Count == 0 ||
+            IsEditable(resolved))
+        {
+            return resolved;
+        }
+
+        var editable = grounding
+            .Where(element => element is not null && IsEditable(element))
+            .ToList();
+        return editable.Count == 1 ? editable[0] : resolved;
+    }
+
+    private static bool IsEditable(UIElement? element)
+    {
+        if (element is null)
+        {
+            return false;
+        }
+
+        return element.ControlType.Contains("Edit", StringComparison.OrdinalIgnoreCase) ||
+               element.ControlType.Contains("Document", StringComparison.OrdinalIgnoreCase) ||
+               element.ControlType.Contains("TextInput", StringComparison.OrdinalIgnoreCase);
     }
 
     private static ActionReceipt Failed(

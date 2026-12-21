@@ -201,7 +201,7 @@ public class ProviderRouterTests
         Assert.Equal(1, second.CallCount);
         Assert.Contains(
             runLog.Lines,
-            line => line.Contains("fallback gemini->openrouter reason=503", StringComparison.Ordinal));
+            line => line.Contains("hop gemini/gemini-model -> openrouter/openrouter-model reason=503", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -221,7 +221,7 @@ public class ProviderRouterTests
         Assert.Equal("noop", response.Intents[0].ActionType);
         Assert.Contains(
             runLog.Lines,
-            line => line.Contains("fallback gemini->none reason=503", StringComparison.Ordinal));
+            line => line.Contains("hop gemini/gemini-model -> none reason=503", StringComparison.Ordinal));
     }
 
     [Fact]

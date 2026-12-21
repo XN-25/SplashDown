@@ -8,7 +8,7 @@ namespace SplashDown.Cloud.Adapters;
 /// serialization and structured-response validation. Derived adapters only own
 /// their wire format.
 /// </summary>
-public abstract class ProviderAdapterBase : IProviderAdapter
+public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
 {
     protected const string SystemInstructions =
         "You are SplashDown, a computer-use agent that operates the user's desktop through structured action intents. " +
@@ -53,6 +53,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter
     }
 
     public string ProviderId { get; }
+
+    public string Model => Endpoint.Model;
 
     public ProviderCapabilities Capabilities { get; }
 

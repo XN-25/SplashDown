@@ -150,7 +150,7 @@ internal sealed class FakeSecretStore : ISecretStore
     }
 }
 
-internal sealed class FakeProviderAdapter : IProviderAdapter
+internal sealed class FakeProviderAdapter : IProviderAdapter, IProviderModel
 {
     private readonly Func<PlannerRequest, PlannerResponse>? _handler;
     private readonly Exception? _exception;
@@ -168,6 +168,8 @@ internal sealed class FakeProviderAdapter : IProviderAdapter
     }
 
     public string ProviderId { get; }
+
+    public string Model => ProviderId + "-model";
 
     public ProviderCapabilities Capabilities { get; }
 

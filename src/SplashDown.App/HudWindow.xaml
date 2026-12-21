@@ -806,6 +806,7 @@
                                             Grid.Column="1"
                                             HorizontalAlignment="Stretch"
                                             SelectionChanged="AiProviderComboBox_SelectionChanged">
+                                            <ComboBoxItem Content="Free auto (recommended)" Tag="free-auto" />
                                             <ComboBoxItem Content="Gemini" Tag="gemini" />
                                             <ComboBoxItem Content="OpenRouter" Tag="openrouter" />
                                             <ComboBoxItem Content="Nemotron" Tag="nemotron" />

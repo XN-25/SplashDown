@@ -205,6 +205,11 @@ public abstract class InputSimulatorBase : IInputSimulator
         try
         {
             KeyCombo(new[] { "Ctrl", "V" });
+
+            // SendInput only posts the keystroke; the target processes it
+            // asynchronously. Restoring the clipboard immediately would make
+            // the app paste the previous contents instead.
+            Thread.Sleep(200);
         }
         finally
         {

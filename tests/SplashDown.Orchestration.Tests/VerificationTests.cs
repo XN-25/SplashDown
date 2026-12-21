@@ -23,22 +23,22 @@ public class VerificationTests
     }
 
     [Fact]
-    public async Task Verify_PixelDiffBelowThreshold_Success()
+    public async Task Verify_SmallDiffBelowFloor_NoUia_Failure()
     {
         var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
         var afterBytes = Enumerable.Repeat((byte)0, 100).ToArray();
-        afterBytes[0] = 1; // 1/100 = 1% difference, below 5% threshold
+        afterBytes[0] = 1; // 1/100 = 1% difference, at the 5% floor
         var after = Frame(afterBytes);
         var service = new SettleVerificationService(diffThreshold: 0.05);
 
         var result = await service.VerifyAsync(before, after, TestData.ClickIntent());
 
-        Assert.True(result.Success);
-        Assert.Contains("within threshold", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.False(result.Success);
+        Assert.Contains("No visible change", result.Reason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Verify_PixelDiffAboveThreshold_NoUia_SuccessFalse()
+    public async Task Verify_LargeDiff_NoUia_Success()
     {
         var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
         var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
@@ -46,9 +46,21 @@ public class VerificationTests
 
         var result = await service.VerifyAsync(before, after, TestData.ClickIntent());
 
-        Assert.False(result.Success);
-        Assert.Contains("exceeded threshold", result.Reason, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("no UIA probe", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.True(result.Success);
+        Assert.Contains("Screen changed", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Verify_IncomparableFrames_IsInconclusiveNotFailure()
+    {
+        var before = TestData.Frame(new byte[100], width: 10, height: 10, processName: "A");
+        var after = TestData.Frame(new byte[100], width: 20, height: 10, processName: "A");
+        var service = new SettleVerificationService(diffThreshold: 0.01);
+
+        var result = await service.VerifyAsync(before, after, TestData.ClickIntent());
+
+        Assert.True(result.Success);
+        Assert.Contains("unverified-inconclusive", result.Reason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -226,10 +238,10 @@ public class VerificationTests
     }
 
     [Fact]
-    public async Task Verify_TypeAction_WithoutUiaText_FallsBackToPixelDiff()
+    public async Task Verify_TypeAction_WithoutUiaText_FallsBackToPixelSemantics()
     {
         var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
-        var after = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
         var intent = new ActionIntent
         {
             ActionType = "type_text",
@@ -243,7 +255,7 @@ public class VerificationTests
         var result = await service.VerifyAsync(before, after, intent);
 
         Assert.True(result.Success);
-        Assert.Contains("Pixel diff", result.Reason, StringComparison.Ordinal);
+        Assert.Contains("Screen changed", result.Reason, StringComparison.Ordinal);
     }
 
     [Fact]

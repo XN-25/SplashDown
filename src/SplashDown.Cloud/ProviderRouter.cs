@@ -3,6 +3,12 @@ using SplashDown.Core.Models;
 
 namespace SplashDown.Cloud;
 
+/// <summary>Optional adapter capability exposing the model id for hop logs.</summary>
+public interface IProviderModel
+{
+    string Model { get; }
+}
+
 /// <summary>
 /// Ordered, provider-agnostic planner. The first adapter that returns at least
 /// one safe intent wins. Rate limits, transport failures and malformed output
@@ -92,9 +98,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         for (var index = 0; index < _adapters.Count; index++)
         {
             var adapter = _adapters[index];
-            var nextProvider = index + 1 < _adapters.Count
-                ? _adapters[index + 1].ProviderId
-                : null;
+            var nextAdapter = index + 1 < _adapters.Count ? _adapters[index + 1] : null;
             ct.ThrowIfCancellationRequested();
 
             try
@@ -159,16 +163,29 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                 };
                 _runLog?.Log(
                     "router",
-                    $"fallback {adapter.ProviderId}->{nextProvider ?? "none"} reason={reason}");
+                    $"hop {Describe(adapter)} -> {Describe(nextAdapter)} reason={reason}");
                 _runLog?.LogException(
                     "router",
                     ex,
-                    $"provider={adapter.ProviderId} fallback={(nextProvider is null ? "none" : "next")}");
+                    $"provider={adapter.ProviderId} fallback={(nextAdapter is null ? "none" : "next")}");
             }
         }
 
         _runLog?.Log("router", "all providers failed; returning noop");
         return new PlannerResponse(new[] { IntentGuard.CreateNoop() }, false, null);
+    }
+
+    private static string Describe(IProviderAdapter? adapter)
+    {
+        if (adapter is null)
+        {
+            return "none";
+        }
+
+        var model = adapter is IProviderModel withModel && !string.IsNullOrWhiteSpace(withModel.Model)
+            ? withModel.Model
+            : "-";
+        return $"{adapter.ProviderId}/{model}";
     }
 
     private byte[]? SelectVideoForFirstAdapter(PlannerRequest request)

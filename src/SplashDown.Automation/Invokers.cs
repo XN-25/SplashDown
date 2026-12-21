@@ -297,6 +297,7 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                 case SafeCommandKind.DocInsert:
                 {
                     FocusTarget(target);
+                    TryClickTarget(target);
                     _input.Paste(command.Text);
                     return Task.FromResult(new InvocationResult(
                         true,
@@ -357,6 +358,28 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
         {
             focuser.FocusTarget(target);
         }
+    }
+
+    /// <summary>
+    /// Places the caret in the target before typing. Focusing the window is not
+    /// enough: the text control itself must receive a click.
+    /// </summary>
+    private void TryClickTarget(UIElement? target)
+    {
+        if (target?.BoundingBox is not { } box ||
+            !double.IsFinite(box.X) ||
+            !double.IsFinite(box.Y) ||
+            !double.IsFinite(box.Width) ||
+            !double.IsFinite(box.Height))
+        {
+            return;
+        }
+
+        var logical = new Point(
+            (int)Math.Round(box.X + (box.Width / 2.0)),
+            (int)Math.Round(box.Y + (box.Height / 2.0)));
+        _input.Click(DpiScaling.ToPhysical(logical, _dpiScale));
+        Thread.Sleep(60);
     }
 
     private bool TryResolvePoint(SafeCommand command, UIElement? target, out Point point)

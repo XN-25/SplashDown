@@ -15,7 +15,7 @@ public sealed class ProviderConfig
     private static readonly ProviderEndpoint[] DefaultProviders =
     [
         new("gemini", "gemini-helium", "https://generativelanguage.googleapis.com/v1beta/models"),
-        new("openrouter", "google/gemini-helium", "https://openrouter.ai/api/v1"),
+        new("openrouter", "nvidia/nemotron-3.5-lightning:free", "https://openrouter.ai/api/v1"),
         new("nemotron", "nvidia/nemotron-3.5-lightning", "https://integrate.api.nvidia.com/v1")
     ];
 
