@@ -1,0 +1,31 @@
+using SplashDown.Core.Models;
+
+namespace SplashDown.Cloud;
+
+/// <summary>
+/// Provider-neutral planner input. Video is optional and only forwarded by
+/// adapters whose capabilities allow it.
+/// </summary>
+public sealed record PlannerRequest(
+    string UserCommand,
+    IReadOnlyList<UIElement> Grounding,
+    IReadOnlyList<byte[]> Screenshots,
+    byte[]? VideoClip);
+
+/// <summary>
+/// Provider-neutral planner output. <see cref="UsedVideo"/> records whether the
+/// adapter actually attached the video clip so callers can log the choice.
+/// </summary>
+public sealed record PlannerResponse(
+    IReadOnlyList<ActionIntent> Intents,
+    bool UsedVideo,
+    string? RawText);
+
+public interface IProviderAdapter
+{
+    string ProviderId { get; }
+
+    ProviderCapabilities Capabilities { get; }
+
+    Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct);
+}

@@ -1,5 +1,6 @@
 using System.Text.Json;
-using SplashDown.Core.Models;
+using SplashDown.Cloud.Adapters;
+using SplashDown.Core.Interfaces;
 
 namespace SplashDown.Cloud.Tests;
 
@@ -8,11 +9,9 @@ public class CloudPlannerTests
     [Fact]
     public async Task PlanAsync_ValidJson_ReturnsExpectedActionIntent()
     {
-        var transport = new FakeCloudTransport(
-            """{"actionType":"click_element","target":"btn-submit","parameters":{"reason":"user requested"}}""");
-        var planner = new CloudPlanner(transport);
+        var planner = CreatePlanner(new RecordingTransport(TestSupport.PlanJson));
 
-        var intent = await planner.PlanAsync("Click the submit button", CreateContext());
+        var intent = await planner.PlanAsync("Click the submit button", TestSupport.Grounding());
 
         Assert.Equal("click_element", intent.ActionType);
         Assert.Equal("btn-submit", intent.Target);
@@ -22,10 +21,9 @@ public class CloudPlannerTests
     [Fact]
     public async Task PlanAsync_MalformedJson_ReturnsNoop()
     {
-        var transport = new FakeCloudTransport("this is not valid json");
-        var planner = new CloudPlanner(transport);
+        var planner = CreatePlanner(new RecordingTransport("this is not valid json"));
 
-        var intent = await planner.PlanAsync("Click the submit button", CreateContext());
+        var intent = await planner.PlanAsync("Click the submit button", TestSupport.Grounding());
 
         Assert.Equal("noop", intent.ActionType);
         Assert.Equal(string.Empty, intent.Target);
@@ -35,41 +33,38 @@ public class CloudPlannerTests
     [Fact]
     public async Task PlanAsync_TransportThrows_ReturnsNoopWithoutCrashing()
     {
-        var transport = new FakeCloudTransport(new HttpRequestException("simulated transport failure"));
-        var planner = new CloudPlanner(transport);
+        var transport = new RecordingTransport(new HttpRequestException("simulated transport failure"));
+        var planner = CreatePlanner(transport);
 
-        var intent = await planner.PlanAsync("Click the submit button", CreateContext());
+        var intent = await planner.PlanAsync("Click the submit button", TestSupport.Grounding());
 
         Assert.Equal("noop", intent.ActionType);
         Assert.Equal(1, transport.CallCount);
     }
 
     [Theory]
-    [InlineData("""{"actionType":"","target":"btn-submit","parameters":{}}""")]
-    [InlineData("""{"actionType":"click_element","target":"999,250","parameters":{}}""")]
-    [InlineData("""{"actionType":"click_element","target":"unknown-id","parameters":{}}""")]
-    [InlineData("""{"actionType":"run_shell","target":"btn-submit","parameters":{"command":"dir"}}""")]
+    [InlineData("""{"intents":[{"actionType":"","target":"btn-submit","parameters":{}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"click_element","target":"999,250","parameters":{}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"click_element","target":"unknown-id","parameters":{}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"run_shell","target":"btn-submit","parameters":{"command":"dir"}}]}""")]
     public async Task PlanAsync_InvalidOrUnsafeIntent_ReturnsNoop(string response)
     {
-        var transport = new FakeCloudTransport(response);
-        var planner = new CloudPlanner(transport);
+        var planner = CreatePlanner(new RecordingTransport(response));
 
-        var intent = await planner.PlanAsync("Do something on screen", CreateContext());
+        var intent = await planner.PlanAsync("Do something on screen", TestSupport.Grounding());
 
         Assert.Equal("noop", intent.ActionType);
     }
 
     [Fact]
-    public async Task PlanAsync_RequestIncludesElementMapAndNoHardcodedKey()
+    public async Task PlanAsync_RequestDeclaresSchemaAndIncludesElementMapWithoutKey()
     {
-        var transport = new FakeCloudTransport(
-            """{"actionType":"click_element","target":"btn-submit","parameters":{}}""");
-        var planner = new CloudPlanner(transport);
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+        var planner = CreatePlanner(transport);
 
-        await planner.PlanAsync("Click the submit button", CreateContext());
+        await planner.PlanAsync("Click the submit button", TestSupport.Grounding());
 
         var requestBody = transport.LastRequestBody!;
-
         using var requestDocument = JsonDocument.Parse(requestBody);
         var root = requestDocument.RootElement;
         var instruction = root
@@ -82,8 +77,10 @@ public class CloudPlannerTests
             .GetProperty("parts")[0]
             .GetProperty("text")
             .GetString()!;
+        var schema = root
+            .GetProperty("generationConfig")
+            .GetProperty("responseSchema");
 
-        Assert.Contains("ONLY", instruction);
         Assert.Contains("element Id", instruction);
         Assert.Contains("Never return raw screen coordinates", instruction);
         Assert.Contains("Never return shell commands or shell text", instruction);
@@ -93,50 +90,37 @@ public class CloudPlannerTests
         Assert.Contains("\"name\":\"Submit\"", userText);
         Assert.Contains("\"controlType\":\"Button\"", userText);
         Assert.Contains("\"boundingBox\":{\"x\":10,\"y\":20,\"width\":100,\"height\":30}", userText);
+
+        Assert.Equal("OBJECT", schema.GetProperty("type").GetString());
+        Assert.True(schema.GetProperty("properties").TryGetProperty("intents", out var intents));
+        Assert.Equal("ARRAY", intents.GetProperty("type").GetString());
+
         Assert.DoesNotContain("AIza", requestBody);
         Assert.DoesNotContain("test-only-secret-key", requestBody);
+        Assert.DoesNotContain("test-key", requestBody);
     }
 
-    private static List<UIElement> CreateContext()
+    [Fact]
+    public async Task LegacyConstructor_DelegatesToGeminiAdapter()
     {
-        return
-        [
-            new UIElement
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+        var planner = new CloudPlanner(transport, new FakeSecretStore("test-key"));
+
+        var intent = await planner.PlanAsync("Click the submit button", TestSupport.Grounding());
+
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("btn-submit", intent.Target);
+    }
+
+    private static CloudPlanner CreatePlanner(ICloudTransport transport)
+    {
+        return new CloudPlanner(
+            new ProviderRouter(new IProviderAdapter[]
             {
-                Id = "btn-submit",
-                Name = "Submit",
-                ControlType = "Button",
-                BoundingBox = new BoundingBox { X = 10, Y = 20, Width = 100, Height = 30 }
-            }
-        ];
-    }
-
-    private sealed class FakeCloudTransport : ICloudTransport
-    {
-        private readonly string? _response;
-        private readonly Exception? _exception;
-
-        public FakeCloudTransport(string response)
-        {
-            _response = response;
-        }
-
-        public FakeCloudTransport(Exception exception)
-        {
-            _exception = exception;
-        }
-
-        public string? LastRequestBody { get; private set; }
-        public int CallCount { get; private set; }
-
-        public Task<string> SendAsync(string requestBody, CancellationToken ct)
-        {
-            LastRequestBody = requestBody;
-            CallCount++;
-
-            return _exception is not null
-                ? Task.FromException<string>(_exception)
-                : Task.FromResult(_response!);
-        }
+                new GeminiProviderAdapter(
+                    transport,
+                    TestSupport.GeminiEndpoint,
+                    new FakeSecretStore("test-key"))
+            }));
     }
 }

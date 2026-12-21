@@ -1,6 +1,6 @@
 namespace SplashDown.Cloud;
 
-public sealed class CloudPlannerException : Exception
+public class CloudPlannerException : Exception
 {
     public CloudPlannerException(string message)
         : base(message)

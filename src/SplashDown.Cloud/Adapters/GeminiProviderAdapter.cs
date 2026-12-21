@@ -1,0 +1,225 @@
+using System.Text;
+using System.Text.Json;
+using SplashDown.Core.Interfaces;
+
+namespace SplashDown.Cloud.Adapters;
+
+/// <summary>
+/// Gemini planner adapter. Uses a declared response schema (and structured
+/// contents) instead of asking the model for raw JSON in a prompt. Gemini is
+/// the only adapter allowed to attach video.
+/// </summary>
+public sealed class GeminiProviderAdapter : ProviderAdapterBase
+{
+    private static readonly ProviderCapabilities CapabilitySet = new(
+        SupportsImages: true,
+        SupportsVideo: true,
+        SupportsLiveAudio: false,
+        SupportsStructuredOutput: true,
+        SupportsToolCalling: true);
+
+    public GeminiProviderAdapter(
+        ICloudTransport transport,
+        ProviderEndpoint? endpoint = null,
+        ISecretStore? secretStore = null)
+        : base(
+            "gemini",
+            CapabilitySet,
+            transport,
+            endpoint ?? ProviderConfig.Default.Get("gemini"),
+            secretStore)
+    {
+    }
+
+    public override async Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
+    {
+        ValidateRequest(request);
+
+        var apiKey = ReadApiKey();
+        if (SecretStore is not null && apiKey is null)
+        {
+            throw new CloudPlannerException("Gemini API key is not configured.");
+        }
+
+        var video = SelectVideo(request);
+        var body = JsonSerializer.Serialize(BuildRequestBody(request, video), JsonOptions);
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (apiKey is not null)
+        {
+            headers["x-goog-api-key"] = apiKey;
+        }
+
+        var endpoint = new Uri(
+            $"{Endpoint.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(Endpoint.Model)}:generateContent");
+
+        var responseText = await Transport
+            .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
+            .ConfigureAwait(false);
+
+        var payload = ExtractPayload(responseText);
+        return ParsePlannerResponse(payload, request, video is not null);
+    }
+
+    private object BuildRequestBody(PlannerRequest request, byte[]? video)
+    {
+        var parts = new List<object>
+        {
+            new { text = BuildUserText(request) }
+        };
+
+        foreach (var screenshot in request.Screenshots)
+        {
+            parts.Add(new
+            {
+                inlineData = new
+                {
+                    mimeType = "image/png",
+                    data = Convert.ToBase64String(screenshot)
+                }
+            });
+        }
+
+        if (video is not null)
+        {
+            parts.Add(new
+            {
+                inlineData = new
+                {
+                    mimeType = "video/mp4",
+                    data = Convert.ToBase64String(video)
+                }
+            });
+        }
+
+        return new
+        {
+            systemInstruction = new
+            {
+                parts = new[] { new { text = SystemInstructions } }
+            },
+            contents = new[]
+            {
+                new
+                {
+                    role = "user",
+                    parts
+                }
+            },
+            generationConfig = new
+            {
+                responseMimeType = "application/json",
+                responseSchema = BuildResponseSchema(),
+                temperature = 0
+            }
+        };
+    }
+
+    /// <summary>
+    /// Declared Gemini response schema. Parameters are an array of name/value
+    /// pairs because Gemini's schema subset does not support free-form maps.
+    /// </summary>
+    private static object BuildResponseSchema()
+    {
+        return new
+        {
+            type = "OBJECT",
+            properties = new
+            {
+                intents = new
+                {
+                    type = "ARRAY",
+                    items = new
+                    {
+                        type = "OBJECT",
+                        properties = new
+                        {
+                            actionType = new { type = "STRING" },
+                            target = new { type = "STRING" },
+                            parameters = new
+                            {
+                                type = "ARRAY",
+                                items = new
+                                {
+                                    type = "OBJECT",
+                                    properties = new
+                                    {
+                                        name = new { type = "STRING" },
+                                        value = new { type = "STRING" }
+                                    },
+                                    required = new[] { "name", "value" }
+                                }
+                            }
+                        },
+                        required = new[] { "actionType", "target" }
+                    }
+                }
+            },
+            required = new[] { "intents" }
+        };
+    }
+
+    /// <summary>
+    /// Accepts either a full generateContent envelope or a bare plan payload.
+    /// </summary>
+    private static string ExtractPayload(string? responseText)
+    {
+        if (string.IsNullOrWhiteSpace(responseText))
+        {
+            throw new CloudPlannerException("Planner response was empty.");
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(responseText);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudPlannerException("Planner returned malformed JSON.", ex);
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !IntentGuard.TryGetPropertyIgnoreCase(root, "candidates", out var candidates))
+            {
+                return responseText;
+            }
+
+            if (candidates.ValueKind != JsonValueKind.Array || candidates.GetArrayLength() == 0)
+            {
+                throw new CloudPlannerException("Gemini response did not contain a candidate.");
+            }
+
+            var builder = new StringBuilder();
+            foreach (var candidate in candidates.EnumerateArray())
+            {
+                if (!IntentGuard.TryGetPropertyIgnoreCase(candidate, "content", out var content) ||
+                    !IntentGuard.TryGetPropertyIgnoreCase(content, "parts", out var parts) ||
+                    parts.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var part in parts.EnumerateArray())
+                {
+                    if (part.ValueKind == JsonValueKind.Object &&
+                        IntentGuard.TryGetPropertyIgnoreCase(part, "text", out var text) &&
+                        text.ValueKind == JsonValueKind.String)
+                    {
+                        builder.Append(text.GetString());
+                    }
+                }
+            }
+
+            if (builder.Length == 0)
+            {
+                throw new CloudPlannerException("Gemini response did not contain model text.");
+            }
+
+            return builder.ToString();
+        }
+    }
+}

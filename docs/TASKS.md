@@ -44,3 +44,5 @@ S-007l: HUD micro-fix — vertical centering of status/input/icons/medallion (alig
 S-007m: HUD micro-fix — vertical-align input TextBox content internally (one property, no layout changes). Allowed: src/SplashDown.App only.
 
 S-007n: HUD micro-fix — custom minimal TextBox template so placeholder/typed text center vertically (default template top-aligns presenters). Allowed: src/SplashDown.App only.
+
+S-008 provider adapters+capability flags (NOW); S-008b hybrid executor; S-008c real capture+grounding; S-009 orchestrator; S-010 settings+tray (deferred). Prior S-008/S-009 settings/tray placeholders are superseded by S-010.
