@@ -379,3 +379,27 @@ internal sealed class FakeUiaStateProbe : IUiaStateProbe
 
     public IReadOnlyList<UIElement> Read(byte[] pngBytes) => _reader(pngBytes);
 }
+
+internal sealed class FakeUiaTextReader : IUiaTextReader
+{
+    private readonly string? _text;
+    private readonly BoundingBox? _bounds;
+
+    public FakeUiaTextReader(string? text, BoundingBox? bounds = null)
+    {
+        _text = text;
+        _bounds = bounds;
+    }
+
+    public bool TryReadFocusedText(out string text)
+    {
+        text = _text ?? string.Empty;
+        return _text is not null;
+    }
+
+    public bool TryReadFocusedBounds(out BoundingBox bounds)
+    {
+        bounds = _bounds ?? new BoundingBox();
+        return _bounds is not null;
+    }
+}

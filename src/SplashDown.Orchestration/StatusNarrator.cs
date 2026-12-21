@@ -23,7 +23,9 @@ public enum StatusPhase
     Settings,
     CannotSeeWindow,
     EmptyPlan,
-    ServiceBusy
+    ServiceBusy,
+    ExecuteFailed,
+    VerifyFailed
 }
 
 /// <summary>
@@ -53,6 +55,8 @@ public static class StatusNarrator
             StatusPhase.EmptyPlan => "I couldn't work out how to do that on this screen.",
             StatusPhase.ServiceBusy =>
                 "The AI service is busy right now. Try again, or add a backup AI in Settings.",
+            StatusPhase.ExecuteFailed => "I couldn't perform that action.",
+            StatusPhase.VerifyFailed => "I did it but couldn't confirm it worked.",
             _ => "Ready"
         };
     }

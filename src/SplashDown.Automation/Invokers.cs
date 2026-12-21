@@ -8,6 +8,15 @@ public interface IElementLookup
     UIElement? Find(string elementId);
 }
 
+/// <summary>
+/// Optional input capability: bring the target element's window to the
+/// foreground before synthesized input. API/COM/UIA paths do not use it.
+/// </summary>
+public interface ITargetFocuser
+{
+    void FocusTarget(UIElement? target);
+}
+
 public sealed class NullElementLookup : IElementLookup
 {
     public UIElement? Find(string elementId) => null;
@@ -277,6 +286,7 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                             "No element bounds or canvas coordinates available for click."));
                     }
 
+                    FocusTarget(target);
                     _input.Click(point);
                     return Task.FromResult(new InvocationResult(
                         true,
@@ -286,6 +296,7 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                 case SafeCommandKind.UiType:
                 case SafeCommandKind.DocInsert:
                 {
+                    FocusTarget(target);
                     _input.Paste(command.Text);
                     return Task.FromResult(new InvocationResult(
                         true,
@@ -294,6 +305,7 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
 
                 case SafeCommandKind.Scroll:
                 {
+                    FocusTarget(target);
                     var direction = command.Direction.ToLowerInvariant();
                     var sign = direction is "up" or "left" ? 1 : -1;
                     _input.Wheel(sign * command.Amount * WheelDeltaStep, null);
@@ -336,6 +348,14 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return Task.FromResult(new InvocationResult(false, ex.Message));
+        }
+    }
+
+    private void FocusTarget(UIElement? target)
+    {
+        if (target is not null && _input is ITargetFocuser focuser)
+        {
+            focuser.FocusTarget(target);
         }
     }
 

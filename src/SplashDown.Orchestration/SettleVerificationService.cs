@@ -1,3 +1,4 @@
+using System.Globalization;
 using SplashDown.Core.Models;
 using SplashDown.Screen;
 
@@ -23,10 +24,12 @@ public sealed class SettleVerificationService : IVerificationService
 
     private readonly double _diffThreshold;
     private readonly IUiaStateProbe? _uiaStateProbe;
+    private readonly IUiaTextReader? _uiaTextReader;
 
     public SettleVerificationService(
         double diffThreshold = DefaultDiffThreshold,
-        IUiaStateProbe? uiaStateProbe = null)
+        IUiaStateProbe? uiaStateProbe = null,
+        IUiaTextReader? uiaTextReader = null)
     {
         if (!double.IsFinite(diffThreshold) || diffThreshold < 0d || diffThreshold > 1d)
         {
@@ -37,12 +40,14 @@ public sealed class SettleVerificationService : IVerificationService
 
         _diffThreshold = diffThreshold;
         _uiaStateProbe = uiaStateProbe;
+        _uiaTextReader = uiaTextReader;
     }
 
     public SettleVerificationService(IUiaStateProbe uiaStateProbe)
         : this(
             DefaultDiffThreshold,
-            uiaStateProbe ?? throw new ArgumentNullException(nameof(uiaStateProbe)))
+            uiaStateProbe ?? throw new ArgumentNullException(nameof(uiaStateProbe)),
+            null)
     {
     }
 
@@ -56,6 +61,46 @@ public sealed class SettleVerificationService : IVerificationService
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
         ArgumentNullException.ThrowIfNull(intent);
+
+        // Type actions are verified primarily against the focused element's
+        // real UIA text; pixel diff is only the fallback when text is
+        // unavailable.
+        if (IsTypeAction(intent.ActionType) &&
+            _uiaTextReader is not null &&
+            TryGetExpectedTypedText(intent, out var expectedTyped) &&
+            _uiaTextReader.TryReadFocusedText(out var actualText))
+        {
+            if (Contains(actualText, expectedTyped))
+            {
+                return Task.FromResult(new VerificationResult(
+                    true,
+                    $"UIA text contains '{expectedTyped}'."));
+            }
+
+            return Task.FromResult(new VerificationResult(
+                false,
+                $"UIA text did not contain '{expectedTyped}'."));
+        }
+
+        // Synthesized clicks carry the delivered point. If UIA can report the
+        // focused element, require it to be at that point before falling back
+        // to a whole-frame pixel diff.
+        if (IsClickAction(intent.ActionType) &&
+            _uiaTextReader is not null &&
+            TryGetClickedPoint(intent, out var clickedX, out var clickedY) &&
+            _uiaTextReader.TryReadFocusedBounds(out var focusedBounds))
+        {
+            if (ContainsPoint(focusedBounds, clickedX, clickedY))
+            {
+                return Task.FromResult(new VerificationResult(
+                    true,
+                    $"UIA focus matches click point {clickedX},{clickedY}."));
+            }
+
+            return Task.FromResult(new VerificationResult(
+                false,
+                $"UIA focus did not match click point {clickedX},{clickedY}."));
+        }
 
         var ratio = ComputeDifferenceRatio(
             before.PngBytes ?? Array.Empty<byte>(),
@@ -202,6 +247,57 @@ public sealed class SettleVerificationService : IVerificationService
         return elements.FirstOrDefault(element =>
             string.Equals(element.Id, key, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(element.Name, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsTypeAction(string? actionType)
+    {
+        return !string.IsNullOrWhiteSpace(actionType) &&
+               (actionType.Contains("type", StringComparison.OrdinalIgnoreCase) ||
+                actionType.Contains("input", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool TryGetExpectedTypedText(ActionIntent intent, out string expected)
+    {
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        expected = FirstNonEmpty(
+            GetParameter(parameters, "text"),
+            GetParameter(parameters, "value")) ?? string.Empty;
+        return !string.IsNullOrWhiteSpace(expected);
+    }
+
+    private static bool IsClickAction(string? actionType)
+    {
+        return !string.IsNullOrWhiteSpace(actionType) &&
+               (actionType.Contains("click", StringComparison.OrdinalIgnoreCase) ||
+                actionType.Contains("toggle", StringComparison.OrdinalIgnoreCase) ||
+                actionType.Contains("check", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool TryGetClickedPoint(ActionIntent intent, out double x, out double y)
+    {
+        x = 0;
+        y = 0;
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        return double.TryParse(
+                   GetParameter(parameters, "clickedX"),
+                   NumberStyles.Float,
+                   CultureInfo.InvariantCulture,
+                   out x) &&
+               double.TryParse(
+                   GetParameter(parameters, "clickedY"),
+                   NumberStyles.Float,
+                   CultureInfo.InvariantCulture,
+                   out y) &&
+               double.IsFinite(x) &&
+               double.IsFinite(y);
+    }
+
+    private static bool ContainsPoint(BoundingBox box, double x, double y)
+    {
+        return x >= box.X &&
+               x <= box.X + box.Width &&
+               y >= box.Y &&
+               y <= box.Y + box.Height;
     }
 
     private static bool IsStateChangingAction(string? actionType)

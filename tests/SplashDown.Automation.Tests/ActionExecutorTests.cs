@@ -332,6 +332,110 @@ public class ActionExecutorTests
         Assert.True(receipt.ElapsedMs >= 0);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ResolvesTargetByNameFromGrounding()
+    {
+        var target = TestData.Button();
+        var uiaInvoker = new FakeMechanismInvoker(Mechanism.Uia);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { uiaInvoker });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new NullElementLookup());
+        var intent = TestData.Intent("click_element", "Save");
+        var grounding = new List<UIElement>
+        {
+            new UIElement
+            {
+                Id = "uia-7",
+                Name = "Save",
+                ControlType = "ControlType.Button",
+                BoundingBox = target.BoundingBox
+            }
+        };
+
+        var receipt = await executor.ExecuteAsync(intent, grounding, CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Equal(1, uiaInvoker.CallCount);
+        Assert.Equal("uia-7", uiaInvoker.Targets[0]!.Id);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_UnresolvedTarget_FailsWithClearReason()
+    {
+        var invokers = AllFakes();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            invokers);
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new NullElementLookup());
+        var intent = TestData.Intent("click_element", "missing-element");
+
+        var receipt = await executor.ExecuteAsync(intent, Array.Empty<UIElement>(), CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("could not resolve target 'missing-element'", receipt.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.All(invokers, invoker => Assert.Equal(0, invoker.CallCount));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_NoElementButCanvasCoords_StillUsesVisionCoords()
+    {
+        var input = new FakeInputSimulator();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new SynthesizedInputInvoker(input),
+                new VisionCoordsInvoker(input, new CanvasRect(0, 0, 100, 100))
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new NullElementLookup());
+        var intent = TestData.Intent(
+            "click_coords",
+            string.Empty,
+            new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.5" });
+
+        var receipt = await executor.ExecuteAsync(intent, Array.Empty<UIElement>(), CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VisionCoords", receipt.Message);
+        var click = Assert.Single(input.Clicks);
+        Assert.Equal(50, click.X);
+        Assert.Equal(50, click.Y);
+    }
+
+    [Fact]
+    public async Task SynthesizedType_FocusesTargetBeforeSendingInput()
+    {
+        var target = TestData.Button();
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+        var command = new SafeCommand { Kind = SafeCommandKind.UiType, Text = "hello" };
+
+        var result = await invoker.InvokeAsync(command, target, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("focus", input.Events[0]);
+        Assert.Contains("keycombo", input.Events);
+        Assert.Same(target, Assert.Single(input.FocusedTargets));
+    }
+
+    [Fact]
+    public async Task SynthesizedClick_FocusesTargetBeforeClick()
+    {
+        var target = TestData.Button();
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+        var command = new SafeCommand { Kind = SafeCommandKind.UiClick };
+
+        var result = await invoker.InvokeAsync(command, target, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(["focus", "click"], input.Events);
+    }
+
     private static List<FakeMechanismInvoker> AllFakes()
     {
         return Enum.GetValues<Mechanism>()

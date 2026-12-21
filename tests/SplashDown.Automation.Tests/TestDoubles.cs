@@ -55,7 +55,7 @@ internal sealed class FakeClipboard : IClipboard
     }
 }
 
-internal sealed class FakeInputSimulator : InputSimulatorBase
+internal sealed class FakeInputSimulator : InputSimulatorBase, ITargetFocuser
 {
     public FakeInputSimulator(IClipboard? clipboard = null)
         : base(clipboard)
@@ -74,17 +74,43 @@ internal sealed class FakeInputSimulator : InputSimulatorBase
 
     public List<string[]> KeyCombos { get; } = [];
 
+    public List<UIElement?> FocusedTargets { get; } = [];
+
+    public List<string> Events { get; } = [];
+
     public int MouseDownCount { get; private set; }
 
     public int MouseUpCount { get; private set; }
 
-    public override void Click(Point point) => Clicks.Add(point);
+    public void FocusTarget(UIElement? target)
+    {
+        FocusedTargets.Add(target);
+        Events.Add("focus");
+    }
 
-    public override void Wheel(int delta, Point? at) => Wheels.Add((delta, at));
+    public override void Click(Point point)
+    {
+        Events.Add("click");
+        Clicks.Add(point);
+    }
 
-    public override void SendKeys(string keys) => TypedKeys.Add(keys);
+    public override void Wheel(int delta, Point? at)
+    {
+        Events.Add("wheel");
+        Wheels.Add((delta, at));
+    }
 
-    public override void KeyCombo(string[] keys) => KeyCombos.Add(keys.ToArray());
+    public override void SendKeys(string keys)
+    {
+        Events.Add("sendkeys");
+        TypedKeys.Add(keys);
+    }
+
+    public override void KeyCombo(string[] keys)
+    {
+        Events.Add("keycombo");
+        KeyCombos.Add(keys.ToArray());
+    }
 
     protected override void MovePointer(Point point) => PointerMoves.Add(point);
 

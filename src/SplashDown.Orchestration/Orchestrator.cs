@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Core.Interfaces;
@@ -222,6 +223,7 @@ public sealed class Orchestrator : IOrchestrator
             IReadOnlyList<ActionIntent> intents;
             CapturedFrame before;
             var targetHwnd = IntPtr.Zero;
+            IReadOnlyList<UIElement>? groundings = null;
 
             if (_localRouter.TryRoute(command, out var localIntents) && localIntents.Count > 0)
             {
@@ -293,7 +295,7 @@ public sealed class Orchestrator : IOrchestrator
                 _hudAdapter.SetRunning(ground);
                 RaiseStatus(ground);
                 phase = "ground";
-                var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
                 _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
                 ct.ThrowIfCancellationRequested();
 
@@ -360,7 +362,8 @@ public sealed class Orchestrator : IOrchestrator
                     continue;
                 }
 
-                var receipt = await ProcessIntentAsync(intent, before, targetHwnd, ct).ConfigureAwait(false);
+                var receipt = await ProcessIntentAsync(intent, before, targetHwnd, groundings, ct)
+                    .ConfigureAwait(false);
                 if (receipt is null)
                 {
                     terminalHandled = true;
@@ -380,8 +383,15 @@ public sealed class Orchestrator : IOrchestrator
                         ? StatusNarrator.For(StatusPhase.Blocked)
                         : IsCancellation(receipt)
                             ? StatusNarrator.For(StatusPhase.Stopped)
-                            : StatusNarrator.For(StatusPhase.TransientFailure);
-                    _runLog?.Log("result", $"status=receipt-failure friendly=\"{friendly}\"");
+                            : receipt.Status != ActionStatus.Success
+                                ? StatusNarrator.For(StatusPhase.ExecuteFailed)
+                                : StatusNarrator.For(StatusPhase.VerifyFailed);
+                    var kind = receipt.Status != ActionStatus.Success
+                        ? "execute-failed"
+                        : "verify-failed";
+                    _runLog?.Log(
+                        "result",
+                        $"status=receipt-failure kind={kind} friendly=\"{friendly}\"");
                     RaiseStatus(friendly);
                     _hudAdapter.SetIdle(friendly);
                     return;
@@ -439,8 +449,13 @@ public sealed class Orchestrator : IOrchestrator
         ActionIntent intent,
         CapturedFrame before,
         IntPtr targetHwnd,
+        IReadOnlyList<UIElement>? grounding,
         CancellationToken ct)
     {
+        _runLog?.Log(
+            "intent",
+            $"action={intent.ActionType} target={intent.Target} " +
+            $"grounding={grounding?.Count ?? 0}");
         PolicyResult policy;
         try
         {
@@ -533,7 +548,7 @@ public sealed class Orchestrator : IOrchestrator
             _hudAdapter.SetRunning(working);
             RaiseStatus(working);
             _runLog?.Log("execute", $"start action={intent.ActionType} target={intent.Target}");
-            actionReceipt = await ExecuteAsync(intent, ct).ConfigureAwait(false);
+            actionReceipt = await ExecuteAsync(intent, grounding, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -564,6 +579,14 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var mechanism = ExtractMechanism(actionReceipt.Message);
+        _runLog?.Log(
+            "mechanism",
+            $"action={intent.ActionType} target={intent.Target} mechanism={mechanism?.ToString() ?? "none"}");
+        _runLog?.Log(
+            "invoke",
+            $"action={intent.ActionType} status={actionReceipt.Status} " +
+            $"success={(actionReceipt.Status == ActionStatus.Success)} " +
+            $"detail=\"{Truncate(actionReceipt.Message, 300)}\"");
         _runLog?.Log(
             "execute",
             $"action={intent.ActionType} status={actionReceipt.Status} " +
@@ -637,7 +660,10 @@ public sealed class Orchestrator : IOrchestrator
             try
             {
                 verification = await _verification
-                    .VerifyAsync(before, after, intent)
+                    .VerifyAsync(
+                        before,
+                        after,
+                        EnrichVerificationIntent(intent, actionReceipt.Message))
                     .ConfigureAwait(false)
                     ?? new VerificationResult(false, "Verification returned no result.");
                 ct.ThrowIfCancellationRequested();
@@ -876,8 +902,16 @@ public sealed class Orchestrator : IOrchestrator
                 : null;
     }
 
-    private Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
+    private Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct)
     {
+        if (_executor is IGroundedActionExecutor grounded)
+        {
+            return grounded.ExecuteAsync(intent, grounding, ct);
+        }
+
         if (_executor is ICancellableActionExecutor cancellable)
         {
             return cancellable.ExecuteAsync(intent, ct);
@@ -1134,6 +1168,36 @@ public sealed class Orchestrator : IOrchestrator
             "capture",
             $"source={source} success={frame is not null} hwnd=0x{hwnd.ToInt64():X} " +
             $"bytes={frame?.PngBytes?.Length ?? 0}");
+    }
+
+    /// <summary>
+    /// Carries the delivered click point from the execution receipt into the
+    /// verification intent so UIA focus can be checked against it.
+    /// </summary>
+    private static ActionIntent EnrichVerificationIntent(
+        ActionIntent intent,
+        string? executionMessage)
+    {
+        if (string.IsNullOrWhiteSpace(executionMessage))
+        {
+            return intent;
+        }
+
+        var match = Regex.Match(
+            executionMessage,
+            @"Clicked at\s+(-?\d+)\s*,\s*(-?\d+)",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return intent;
+        }
+
+        var parameters = intent.Parameters is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(intent.Parameters);
+        parameters["clickedX"] = match.Groups[1].Value;
+        parameters["clickedY"] = match.Groups[2].Value;
+        return intent with { Parameters = parameters };
     }
 
     private static string Truncate(string? value, int maxLength)

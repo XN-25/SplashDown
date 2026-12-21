@@ -52,6 +52,9 @@ public class StatusCopyTests
     [InlineData(StatusPhase.Blocked, "I can't do that safely.")]
     [InlineData(StatusPhase.NoKey, "Add an AI key in Settings to get started.")]
     [InlineData(StatusPhase.TransientFailure, "That didn't work. Try again.")]
+    [InlineData(StatusPhase.ExecuteFailed, "I couldn't perform that action.")]
+    [InlineData(StatusPhase.VerifyFailed, "I did it but couldn't confirm it worked.")]
+    [InlineData(StatusPhase.ServiceBusy, "The AI service is busy right now. Try again, or add a backup AI in Settings.")]
     [InlineData(StatusPhase.ReadyNoKey, "Ready — add an AI key in Settings")]
     [InlineData(StatusPhase.Stopped, "Stopped.")]
     public void PhaseMap_UsesExpectedFriendlyCopy(StatusPhase phase, string expected)

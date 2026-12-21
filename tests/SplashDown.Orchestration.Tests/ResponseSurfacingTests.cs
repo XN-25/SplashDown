@@ -144,6 +144,10 @@ public class ResponseSurfacingTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("types=click", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[intent]", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[mechanism]", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[invoke]", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[verify]", StringComparison.Ordinal));
     }
 
     [Fact]

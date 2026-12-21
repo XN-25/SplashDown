@@ -5,13 +5,26 @@ using SplashDown.Core.Models;
 namespace SplashDown.Automation;
 
 /// <summary>
+/// Optional executor capability: the orchestrator supplies the grounded
+/// element map so an intent target can be resolved to a real UI element
+/// (id, then name, then control type) instead of being dropped.
+/// </summary>
+public interface IGroundedActionExecutor
+{
+    Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct);
+}
+
+/// <summary>
 /// Hybrid, direct-first action executor. Every intent goes through the
 /// <see cref="SafeCatalog"/> and the <see cref="MechanismResolver"/> ladder;
 /// blocked/unknown intents fail closed with a failed receipt and never invoke
 /// anything. The mechanism used is recorded in the receipt message as
 /// <c>Mechanism=&lt;name&gt;</c>.
 /// </summary>
-public class ActionExecutor : IActionExecutor
+public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
 {
     private readonly SafeCatalog _catalog;
     private readonly MechanismResolver _resolver;
@@ -40,6 +53,14 @@ public class ActionExecutor : IActionExecutor
 
     public async Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
     {
+        return await ExecuteAsync(intent, null, ct).ConfigureAwait(false);
+    }
+
+    public async Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct)
+    {
         ArgumentNullException.ThrowIfNull(intent);
 
         var stopwatch = Stopwatch.StartNew();
@@ -56,7 +77,18 @@ public class ActionExecutor : IActionExecutor
         Mechanism? mechanism = null;
         try
         {
-            var target = ResolveTarget(command);
+            var target = ResolveTarget(command, grounding);
+            if (target is null &&
+                !string.IsNullOrWhiteSpace(command.ElementId) &&
+                !command.HasCanvasCoords)
+            {
+                stopwatch.Stop();
+                return Failed(
+                    mechanism: null,
+                    $"Blocked: could not resolve target '{command.ElementId}' to a UI element.",
+                    stopwatch);
+            }
+
             var decision = _resolver.Resolve(command, target);
             mechanism = decision.Mechanism;
 
@@ -83,14 +115,68 @@ public class ActionExecutor : IActionExecutor
         }
     }
 
-    private UIElement? ResolveTarget(SafeCommand command)
+    /// <summary>
+    /// Resolves an intent target against the grounding map. Order: exact id,
+    /// case-insensitive id, exact name, contained name, then a unique raw
+    /// control type. Returns null rather than guessing when ambiguous.
+    /// </summary>
+    private UIElement? ResolveTarget(SafeCommand command, IReadOnlyList<UIElement>? grounding)
     {
         if (string.IsNullOrWhiteSpace(command.ElementId))
         {
             return null;
         }
 
-        return _elementLookup.Find(command.ElementId);
+        var key = command.ElementId.Trim();
+
+        var byId = _elementLookup.Find(key);
+        if (byId is not null)
+        {
+            return byId;
+        }
+
+        if (grounding is null || grounding.Count == 0)
+        {
+            return null;
+        }
+
+        var valid = grounding.Where(element => element is not null).ToList();
+
+        var exactId = valid.FirstOrDefault(element =>
+            string.Equals(element.Id, key, StringComparison.Ordinal)) ??
+            valid.FirstOrDefault(element =>
+                string.Equals(element.Id, key, StringComparison.OrdinalIgnoreCase));
+        if (exactId is not null)
+        {
+            return exactId;
+        }
+
+        var exactName = valid.FirstOrDefault(element =>
+            string.Equals(element.Name, key, StringComparison.OrdinalIgnoreCase));
+        if (exactName is not null)
+        {
+            return exactName;
+        }
+
+        var contained = valid
+            .Where(element =>
+                !string.IsNullOrWhiteSpace(element.Name) &&
+                (element.Name.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                 key.Contains(element.Name, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (contained.Count == 1)
+        {
+            return contained[0];
+        }
+
+        var controlType = key.StartsWith("ControlType.", StringComparison.OrdinalIgnoreCase)
+            ? key["ControlType.".Length..]
+            : key;
+        var byType = valid
+            .Where(element =>
+                element.ControlType.Contains(controlType, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return byType.Count == 1 ? byType[0] : null;
     }
 
     private static ActionReceipt Failed(

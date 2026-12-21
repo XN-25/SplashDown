@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
+using SplashDown.Core.Models;
 
 namespace SplashDown.Automation;
 
@@ -7,7 +8,7 @@ namespace SplashDown.Automation;
 /// Win32 synthesized input via SendInput and clipboard. Pointer positions are
 /// physical screen pixels; callers apply DPI/canvas mapping first.
 /// </summary>
-public sealed class Win32InputSimulator : InputSimulatorBase
+public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 {
     private const uint InputMouse = 0;
     private const uint InputKeyboard = 1;
@@ -34,6 +35,49 @@ public sealed class Win32InputSimulator : InputSimulatorBase
         MovePointer(point);
         MouseButtonDown();
         MouseButtonUp();
+    }
+
+    /// <summary>
+    /// Brings the window under the target element to the foreground so
+    /// synthesized clicks/keystrokes land in the intended app.
+    /// </summary>
+    public void FocusTarget(UIElement? target)
+    {
+        if (target?.BoundingBox is not { } box)
+        {
+            return;
+        }
+
+        if (!double.IsFinite(box.X) ||
+            !double.IsFinite(box.Y) ||
+            !double.IsFinite(box.Width) ||
+            !double.IsFinite(box.Height))
+        {
+            return;
+        }
+
+        var x = (int)Math.Round(box.X + (box.Width / 2.0));
+        var y = (int)Math.Round(box.Y + (box.Height / 2.0));
+
+        var hwnd = WindowFromPoint(new POINT { X = x, Y = y });
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var root = GetAncestor(hwnd, GaRoot);
+        if (root == IntPtr.Zero)
+        {
+            root = hwnd;
+        }
+
+        if (IsIconic(root))
+        {
+            ShowWindow(root, SwRestore);
+        }
+
+        SetForegroundWindow(root);
+        Thread.Sleep(120);
     }
 
     public override void Wheel(int delta, Point? at)
@@ -200,6 +244,34 @@ public sealed class Win32InputSimulator : InputSimulatorBase
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetCursorPos(int x, int y);
+
+    private const uint GaRoot = 2;
+    private const int SwRestore = 9;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hwnd, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hwnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT

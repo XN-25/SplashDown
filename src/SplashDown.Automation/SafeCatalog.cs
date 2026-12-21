@@ -360,7 +360,8 @@ public sealed class SafeCatalog
         command = new SafeCommand
         {
             Kind = SafeCommandKind.UiType,
-            Text = text
+            Text = text,
+            ElementId = (intent.Target ?? string.Empty).Trim()
         };
         return true;
     }

@@ -184,6 +184,123 @@ public class VerificationTests
     }
 
     [Fact]
+    public async Task Verify_TypeAction_UsesFocusedUiaText_PrimaryOverPixelDiff()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "type_text",
+            Target = "editor",
+            Parameters = new Dictionary<string, string> { ["text"] = "hello" }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.01,
+            uiaTextReader: new FakeUiaTextReader("hello world"));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("UIA text contains 'hello'", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_TypeAction_UiaTextMissingExpected_FailsWithReason()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "type_text",
+            Target = "editor",
+            Parameters = new Dictionary<string, string> { ["text"] = "hello" }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.01,
+            uiaTextReader: new FakeUiaTextReader("something else"));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.False(result.Success);
+        Assert.Contains("did not contain 'hello'", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_TypeAction_WithoutUiaText_FallsBackToPixelDiff()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "type_text",
+            Target = "editor",
+            Parameters = new Dictionary<string, string> { ["text"] = "hello" }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.05,
+            uiaTextReader: new FakeUiaTextReader(null));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("Pixel diff", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_ClickAction_UsesFocusedBoundsAtClickedPoint()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "editor",
+            Parameters = new Dictionary<string, string>
+            {
+                ["clickedX"] = "60",
+                ["clickedY"] = "35"
+            }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.01,
+            uiaTextReader: new FakeUiaTextReader(
+                "ignored",
+                new BoundingBox { X = 10, Y = 20, Width = 100, Height = 30 }));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("UIA focus matches click point 60,35", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_ClickAction_FocusOutsidePoint_FailsWithReason()
+    {
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "editor",
+            Parameters = new Dictionary<string, string>
+            {
+                ["clickedX"] = "500",
+                ["clickedY"] = "500"
+            }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.01,
+            uiaTextReader: new FakeUiaTextReader(
+                "ignored",
+                new BoundingBox { X = 10, Y = 20, Width = 100, Height = 30 }));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.False(result.Success);
+        Assert.Contains("did not match click point", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ComputeDifferenceRatio_IdenticalIsZero_DifferentLengthsCountAsDifferent()
     {
         Assert.Equal(0d, SettleVerificationService.ComputeDifferenceRatio([1, 2, 3], [1, 2, 3]));

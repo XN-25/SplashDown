@@ -318,7 +318,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         // TODO(S-004 follow-up): Replace the placeholder frame source with real
         // target-window sampling when available.
         var settleWatcher = new SplashDown.SettleWatcher.SettleWatcher(new NoopFrameSource());
-        var verification = new SettleVerificationService();
+        var verification = new SettleVerificationService(uiaTextReader: new UiaTextReader());
         var hud = new HudOrchestratorAdapter(hudWindow);
 
         var orchestrator = new Orchestrator(
