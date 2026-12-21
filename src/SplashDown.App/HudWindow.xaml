@@ -10,6 +10,40 @@
         PointerPressed="RootGrid_PointerPressed"
         PreviewKeyDown="RootGrid_PreviewKeyDown">
         <Grid.Resources>
+            <Style x:Key="HudTextBoxStyle" TargetType="TextBox">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Grid>
+                                <Border x:Name="BorderElement"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        CornerRadius="{TemplateBinding CornerRadius}"/>
+                                <ScrollViewer x:Name="ContentElement"
+                                                  HorizontalScrollMode="Disabled"
+                                                  VerticalScrollMode="Disabled"
+                                                  HorizontalScrollBarVisibility="Hidden"
+                                                  VerticalScrollBarVisibility="Hidden"
+                                                  IsTabStop="False"
+                                                  ZoomMode="Disabled"
+                                                  VerticalAlignment="Center"
+                                                  Padding="{TemplateBinding Padding}"/>
+                                <TextBlock x:Name="PlaceholderTextContentPresenter"
+                                           Text="{TemplateBinding PlaceholderText}"
+                                           Foreground="{TemplateBinding PlaceholderForeground}"
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="{TemplateBinding Padding}"
+                                           Visibility="Collapsed"/>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="HudIconButtonStyle" TargetType="Button">
                 <Setter Property="Width" Value="32" />
                 <Setter Property="Height" Value="32" />
@@ -349,6 +383,7 @@
                                 Visibility="Collapsed">
                                 <TextBox
                                     x:Name="PromptTextBox"
+                                    Style="{StaticResource HudTextBoxStyle}"
                                     Width="260"
                                     Height="34"
                                     Padding="8,0"
