@@ -38,5 +38,6 @@
     <ProjectReference Include="..\SplashDown.SettleWatcher\SplashDown.SettleWatcher.csproj" />
     <ProjectReference Include="..\SplashDown.Automation\SplashDown.Automation.csproj" />
     <ProjectReference Include="..\SplashDown.Cloud\SplashDown.Cloud.csproj" />
+    <ProjectReference Include="..\SplashDown.Orchestration\SplashDown.Orchestration.csproj" />
   </ItemGroup>
 </Project>

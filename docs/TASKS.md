@@ -52,3 +52,5 @@ S-008b: hybrid executor complete (SafeCatalog structured intents, direct-first m
 S-008c: per-window capture + measurement-only grounding complete (Win32WindowProvider per-HWND Windows.Graphics.Capture with PrintWindow fallback, ExclusionList for terminals/IDEs/OpenCode/own HUD, UIA raw measurements + OCR confidence merge, GroundingService orchestration); next S-009 orchestrator. Allowed: src/SplashDown.Screen + tests/SplashDown.Screen.Tests only.
 
 S-009: orchestrator loop complete (HUD events -> per-window capture -> grounding -> planner -> SafetyPolicy gate -> executor -> settle -> re-capture + diff/UIA verification; stop cancels current execution); next S-010 settings+tray (deferred). Allowed: src/SplashDown.Orchestration + tests/SplashDown.Orchestration.Tests + solution/docs only.
+
+S-009b orchestrator wired to HUD; next S-010 settings+tray+live-key.

@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Orchestrator Loop Wiring (S-009) Complete
+- Phase: Orchestrator Wired to Live HUD (S-009b) Complete
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 245/245 passed across 7 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
@@ -42,10 +42,11 @@
 - S-008b: Hybrid ActionExecutor — SafeCatalog structured intents (no free-form shell), direct-first mechanism ladder (API/COM -> vetted launch -> UIA -> Win32 message -> synthesized input/clipboard -> vision coords), DPI-scaled canvas-relative mapping, multi-step drag, clipboard-restoring paste; blocked/unknown intents return failed receipts without invoking
 - S-008c: Real per-window capture + measurement-only grounding — target-HWND-only capture (Windows.Graphics.Capture with PrintWindow fallback, positive per-window bounds, no desktop capture), ExclusionList (terminals/editors/OpenCode/own HUD never captured), UIA raw measurements (raw ControlType, no role guessing, no pressable set) + OCR via existing ScreenMapper, UIA-first IoU merge preserving boxes/confidence/provenance, GroundingService orchestration
 - S-009: Orchestrator loop — HUD events (PromptSubmitted/StopRequested/ConfirmationDecided/SettingsRequested) wire per-window capture -> grounding -> provider-router planning -> mandatory SafetyPolicy gate (Blocked stops, NeedsConfirmation awaits HUD decision) -> executor -> SettleWatcher -> target-window re-capture + diff/UIA-state verification; stop cancels current execution cleanly; all tests use in-memory fakes (no network/keys)
+- S-009b: Orchestrator wired to live HUD — OrchestratorBootstrapper composes real Win32WindowProvider/GroundingService/SafetyPolicy/ActionExecutor/SettleWatcher/SettleVerificationService + HudOrchestratorAdapter bridging HudWindow events/status; App.OnLaunched starts orchestrator and stops on exit; missing API key degrades to safe no-op planner (no crash)
 
 ## Planned
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — DEFERRED indefinitely: settings are now self-contained in the pill (S-007k).
 
 ## Next Task
-- S-010: settings + system tray (deferred; HUD/App wiring)
-- S-009 (orchestrator loop) completed in this pass; see Completed Tasks
+- S-010: settings + system tray + live API key entry (deferred; HUD/App wiring)
+- S-009b (orchestrator wired to HUD) completed in this pass; see Completed Tasks
