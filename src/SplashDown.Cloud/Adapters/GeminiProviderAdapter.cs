@@ -220,6 +220,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             }
 
             var builder = new StringBuilder();
+            string? functionPayload = null;
             foreach (var candidate in candidates.EnumerateArray())
             {
                 if (!IntentGuard.TryGetPropertyIgnoreCase(candidate, "content", out var content) ||
@@ -231,13 +232,41 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
                 foreach (var part in parts.EnumerateArray())
                 {
-                    if (part.ValueKind == JsonValueKind.Object &&
-                        IntentGuard.TryGetPropertyIgnoreCase(part, "text", out var text) &&
+                    if (part.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    // Thinking models may emit reasoning parts; they are not
+                    // the plan and must not be concatenated into the payload.
+                    if (IntentGuard.TryGetPropertyIgnoreCase(part, "thought", out var thought) &&
+                        thought.ValueKind == JsonValueKind.True)
+                    {
+                        continue;
+                    }
+
+                    if (IntentGuard.TryGetPropertyIgnoreCase(part, "functionCall", out var functionCall) &&
+                        functionCall.ValueKind == JsonValueKind.Object)
+                    {
+                        if (IntentGuard.TryGetPropertyIgnoreCase(functionCall, "args", out var args))
+                        {
+                            functionPayload = args.ValueKind == JsonValueKind.String
+                                ? args.GetString()
+                                : args.GetRawText();
+                        }
+                    }
+
+                    if (IntentGuard.TryGetPropertyIgnoreCase(part, "text", out var text) &&
                         text.ValueKind == JsonValueKind.String)
                     {
                         builder.Append(text.GetString());
                     }
                 }
+            }
+
+            if (!string.IsNullOrWhiteSpace(functionPayload))
+            {
+                return functionPayload;
             }
 
             if (builder.Length == 0)

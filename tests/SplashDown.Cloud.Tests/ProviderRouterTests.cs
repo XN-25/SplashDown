@@ -1,4 +1,5 @@
 using SplashDown.Core.Interfaces;
+using SplashDown.Core.Models;
 
 namespace SplashDown.Cloud.Tests;
 
@@ -115,6 +116,67 @@ public class ProviderRouterTests
             () => router.PlanAsync("Click the submit button", TestSupport.Grounding(), cts.Token));
 
         Assert.Equal(0, adapter.CallCount);
+    }
+
+    [Fact]
+    public async Task PlanAsync_NonRetryableHttpError_FailsFastWithoutFallback()
+    {
+        var first = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerHttpException(404, "Provider 'gemini' request failed with status 404."));
+        var second = FakeProviderAdapter.Success("openrouter");
+        var router = new ProviderRouter(new IProviderAdapter[] { first, second });
+
+        var ex = await Assert.ThrowsAsync<CloudPlannerHttpException>(
+            () => router.PlanAsync("Click the submit button", TestSupport.Grounding()));
+
+        Assert.Equal(404, ex.StatusCode);
+        Assert.False(ex.IsRetryable);
+        Assert.Equal(1, first.CallCount);
+        Assert.Equal(0, second.CallCount);
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_AnswerWithNoIntents_IsReturnedWithoutFallback()
+    {
+        var first = FakeProviderAdapter.Capture(
+            "gemini",
+            _ => new PlannerResponse(
+                Array.Empty<ActionIntent>(),
+                false,
+                "I couldn't find that button."));
+        var second = FakeProviderAdapter.Success("openrouter");
+        var router = new ProviderRouter(new IProviderAdapter[] { first, second });
+
+        var response = await router.PlanDetailedAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        Assert.True(response.IsAnswer);
+        Assert.Equal("I couldn't find that button.", response.AnswerText);
+        Assert.Equal(1, first.CallCount);
+        Assert.Equal(0, second.CallCount);
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_JsonWithNoIntents_FallsBackToNextProvider()
+    {
+        var first = FakeProviderAdapter.Capture(
+            "gemini",
+            _ => new PlannerResponse(
+                Array.Empty<ActionIntent>(),
+                false,
+                """{"intents":[]}"""));
+        var second = FakeProviderAdapter.Success("openrouter");
+        var router = new ProviderRouter(new IProviderAdapter[] { first, second });
+
+        var response = await router.PlanDetailedAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        Assert.Equal(1, first.CallCount);
+        Assert.Equal(1, second.CallCount);
     }
 
     [Fact]

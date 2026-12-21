@@ -88,7 +88,8 @@ public sealed class HttpCloudTransport : ICloudTransport
             if (!response.IsSuccessStatusCode)
             {
                 _runLog?.LogRawResponse(request.ProviderId, string.Empty, responseBody);
-                throw new CloudPlannerException(
+                throw new CloudPlannerHttpException(
+                    (int)response.StatusCode,
                     $"Provider '{request.ProviderId}' request failed with status {(int)response.StatusCode}.");
             }
 

@@ -152,12 +152,33 @@ public abstract class ProviderAdapterBase : IProviderAdapter
         return $"User command: {request.UserCommand}\nUI element map: {elementMapJson}";
     }
 
-    protected static PlannerResponse ParsePlannerResponse(
+    protected PlannerResponse ParsePlannerResponse(
         string? payload,
         PlannerRequest request,
         bool usedVideo)
     {
-        var intents = IntentGuard.ParseIntents(payload, request.Grounding);
-        return new PlannerResponse(intents, usedVideo, payload);
+        var intents = IntentGuard.TryParseIntents(payload, request.Grounding, out var failureReason);
+        if (intents.Count > 0)
+        {
+            return new PlannerResponse(intents, usedVideo, payload);
+        }
+
+        // A natural-language reply is an answer, not a failure. Raw JSON is
+        // never treated as an answer and never surfaced.
+        if (PlannerText.IsAnswer(payload))
+        {
+            var answer = payload!.Trim();
+            RunLog?.Log(
+                $"provider:{ProviderId}",
+                $"provider={ProviderId} model={Endpoint.Model} answer chars={answer.Length}");
+            return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, answer);
+        }
+
+        RunLog?.Log(
+            $"provider:{ProviderId}",
+            $"provider={ProviderId} model={Endpoint.Model} unusable-reply " +
+            $"reason=\"{failureReason}\"");
+        throw new CloudPlannerException(
+            failureReason ?? "The planner reply didn't contain a usable action.");
     }
 }

@@ -19,7 +19,20 @@ public sealed record PlannerRequest(
 public sealed record PlannerResponse(
     IReadOnlyList<ActionIntent> Intents,
     bool UsedVideo,
-    string? RawText);
+    string? RawText)
+{
+    /// <summary>True when the response carries at least one executable intent.</summary>
+    public bool HasIntents => Intents is { Count: > 0 };
+
+    /// <summary>
+    /// True when the model replied with natural language instead of a plan.
+    /// Raw JSON is never treated as an answer.
+    /// </summary>
+    public bool IsAnswer => !HasIntents && PlannerText.IsAnswer(RawText);
+
+    /// <summary>Natural-language answer text safe to surface, or null.</summary>
+    public string? AnswerText => IsAnswer ? RawText!.Trim() : null;
+}
 
 public interface IProviderAdapter
 {

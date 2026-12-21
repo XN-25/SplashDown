@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SplashDown.Cloud;
 using SplashDown.Orchestration;
 using WinRT;
 using Windows.Graphics;
@@ -282,7 +283,15 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     /// </summary>
     public void ShowResult(string text)
     {
-        LastAnswer = text ?? string.Empty;
+        // Final defense: never render raw planner JSON (or empty text) in the
+        // pill. JSON stays in the run log for diagnostics.
+        if (string.IsNullOrWhiteSpace(text) || PlannerText.LooksLikeJson(text))
+        {
+            _runLog?.Log("hud", "suppressed non-answer result text");
+            return;
+        }
+
+        LastAnswer = text.Trim();
         if (ResultTextBlock is not null)
         {
             ResultTextBlock.Text = LastAnswer;

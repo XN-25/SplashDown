@@ -109,10 +109,31 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                     return response;
                 }
 
+                if (response.IsAnswer)
+                {
+                    _runLog?.Log(
+                        "router",
+                        $"provider={adapter.ProviderId} answer " +
+                        $"chars={response.AnswerText!.Length}");
+                    return response;
+                }
+
                 _runLog?.Log("router", $"provider={adapter.ProviderId} returned no intents");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                throw;
+            }
+            catch (CloudPlannerHttpException ex) when (!ex.IsRetryable)
+            {
+                // Auth, missing model or bad request: the next provider would
+                // fail the same way, so stop immediately instead of stacking
+                // timeouts. The orchestrator turns this into a friendly
+                // terminal status with details from the run log.
+                _runLog?.LogException(
+                    "router",
+                    ex,
+                    $"provider={adapter.ProviderId} fallback=none");
                 throw;
             }
             catch (Exception ex)

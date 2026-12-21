@@ -30,6 +30,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IRunLog? _runLog;
 
     private const int MaxPlannerAttempts = 2;
+    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(20);
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
@@ -259,6 +260,11 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
+                // Immediate feedback: show Thinking before the (fast)
+                // capture/grounding work, then narrate each phase.
+                var thinking = StatusNarrator.For(StatusPhase.Plan);
+                _hudAdapter.SetRunning(thinking);
+                RaiseStatus(thinking);
                 var looking = StatusNarrator.For(StatusPhase.Capture);
                 _hudAdapter.SetRunning(looking);
                 RaiseStatus(looking);
@@ -288,7 +294,6 @@ public sealed class Orchestrator : IOrchestrator
                 _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
                 ct.ThrowIfCancellationRequested();
 
-                var thinking = StatusNarrator.For(StatusPhase.Plan);
                 _hudAdapter.SetRunning(thinking);
                 RaiseStatus(thinking);
                 phase = "plan";
@@ -304,7 +309,20 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
-                intents = planned;
+                if (planned.Intents.Count == 0)
+                {
+                    // Natural-language answer: surface it, never treat it as a
+                    // failed plan.
+                    terminalHandled = true;
+                    _hudAdapter.ShowResult(planned.AnswerText!);
+                    _runLog?.Log("result", "status=answer");
+                    var answered = StatusNarrator.For(StatusPhase.Success);
+                    RaiseStatus(answered);
+                    _hudAdapter.SetIdle(answered);
+                    return;
+                }
+
+                intents = planned.Intents;
             }
 
             if (intents.Count == 0)
@@ -676,7 +694,7 @@ public sealed class Orchestrator : IOrchestrator
         }
     }
 
-    private async Task<IReadOnlyList<ActionIntent>?> PlanWithBoundedRetryAsync(
+    private async Task<PlanOutcome?> PlanWithBoundedRetryAsync(
         string command,
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
@@ -685,21 +703,30 @@ public sealed class Orchestrator : IOrchestrator
         for (var attempt = 1; attempt <= MaxPlannerAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
+
+            // Bound each attempt individually so retries can never stack long
+            // transport timeouts.
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attemptCts.CancelAfter(PerAttemptTimeout);
+
             try
             {
-                var outcome = await PlanAsync(command, grounding, before, ct).ConfigureAwait(false);
+                var outcome = await PlanAsync(command, grounding, before, attemptCts.Token)
+                    .ConfigureAwait(false);
+
+                if (outcome.AnswerText is { } answer)
+                {
+                    _runLog?.Log("plan", $"attempt={attempt} answer chars={answer.Length}");
+                    return outcome;
+                }
+
                 if (outcome.Intents.Count > 0 && !IsPlannerFallbackNoop(outcome.Intents))
                 {
                     _runLog?.Log(
                         "plan",
                         $"attempt={attempt} intents={outcome.Intents.Count} " +
                         $"types={string.Join(',', outcome.Intents.Select(intent => intent.ActionType))}");
-                    if (!string.IsNullOrWhiteSpace(outcome.RawText))
-                    {
-                        _hudAdapter.ShowResult(outcome.RawText!);
-                    }
-
-                    return outcome.Intents;
+                    return outcome;
                 }
 
                 _runLog?.Log("plan", $"attempt={attempt} empty_or_noop");
@@ -707,6 +734,21 @@ public sealed class Orchestrator : IOrchestrator
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (OperationCanceledException)
+            {
+                // Per-attempt timeout, not a user stop.
+                _runLog?.Log(
+                    "plan",
+                    $"attempt={attempt} timeout after {PerAttemptTimeout.TotalSeconds:0}s");
+            }
+            catch (Exception ex) when (!IsRetryable(ex))
+            {
+                // Non-retryable (auth/model/bad request): terminal immediately,
+                // real reason only in the run log for the Details affordance.
+                _runLog?.LogException("plan", ex, $"attempt={attempt} retryable=false");
+                Debug.WriteLine($"SplashDown planner attempt {attempt} failed (no retry): {ex.Message}");
+                return null;
             }
             catch (Exception ex)
             {
@@ -719,6 +761,29 @@ public sealed class Orchestrator : IOrchestrator
 
         _runLog?.Log("plan", "all attempts failed");
         return null;
+    }
+
+    /// <summary>
+    /// Only rate limits, server errors and transport faults get another
+    /// attempt. Client errors are deterministic and fail fast.
+    /// </summary>
+    private static bool IsRetryable(Exception exception)
+    {
+        return exception switch
+        {
+            CloudPlannerHttpException http => http.IsRetryable,
+            CloudPlannerRateLimitException => true,
+            CloudPlannerException planner => !ContainsNonRetryableReason(planner.Message),
+            _ => true
+        };
+    }
+
+    private static bool ContainsNonRetryableReason(string message)
+    {
+        return message.Contains("not configured", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("API key", StringComparison.OrdinalIgnoreCase) ||
+               (message.Contains("model", StringComparison.OrdinalIgnoreCase) &&
+                message.Contains("not", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsPlannerFallbackNoop(IReadOnlyList<ActionIntent> intents)
@@ -765,7 +830,14 @@ public sealed class Orchestrator : IOrchestrator
             null);
     }
 
-    private sealed record PlanOutcome(IReadOnlyList<ActionIntent> Intents, string? RawText);
+    private sealed record PlanOutcome(IReadOnlyList<ActionIntent> Intents, string? RawText)
+    {
+        /// <summary>Natural-language answer text, or null for plans and JSON.</summary>
+        public string? AnswerText =>
+            Intents.Count == 0 && PlannerText.IsAnswer(RawText)
+                ? RawText!.Trim()
+                : null;
+    }
 
     private Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
     {

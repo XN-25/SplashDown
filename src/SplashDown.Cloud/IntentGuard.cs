@@ -40,30 +40,63 @@ internal static class IntentGuard
 
     /// <summary>
     /// Parses a structured plan. Accepts an <c>intents</c> envelope, a bare
-    /// intent object, or an intent array. Throws <see cref="CloudPlannerException"/>
-    /// when nothing safe can be parsed so the router can fall back.
+    /// intent object, an intent array, a JSON string literal wrapping any of
+    /// those, or a markdown-fenced payload. Never throws for a well-formed but
+    /// unusable reply: callers decide whether the text is an answer or a
+    /// failure.
     /// </summary>
-    public static IReadOnlyList<ActionIntent> ParseIntents(
+    public static IReadOnlyList<ActionIntent> TryParseIntents(
         string? payload,
-        IReadOnlyList<UIElement> grounding)
+        IReadOnlyList<UIElement> grounding,
+        out string? failureReason)
     {
+        failureReason = null;
         if (string.IsNullOrWhiteSpace(payload))
         {
-            throw new CloudPlannerException("Planner response was empty.");
+            failureReason = "The planner reply was empty.";
+            return Array.Empty<ActionIntent>();
         }
 
-        JsonDocument document;
+        JsonDocument? document = null;
         try
         {
-            document = JsonDocument.Parse(payload);
-        }
-        catch (JsonException ex)
-        {
-            throw new CloudPlannerException("Planner returned malformed JSON.", ex);
-        }
+            var text = PlannerText.StripCodeFence(payload);
+            for (var depth = 0; depth < 3; depth++)
+            {
+                document?.Dispose();
+                try
+                {
+                    document = JsonDocument.Parse(text);
+                }
+                catch (JsonException)
+                {
+                    failureReason = "The planner reply wasn't valid JSON.";
+                    return Array.Empty<ActionIntent>();
+                }
 
-        using (document)
-        {
+                // The model may return a JSON string literal that itself
+                // contains the plan ("{\"intents\":[...]}").
+                if (document.RootElement.ValueKind != JsonValueKind.String)
+                {
+                    break;
+                }
+
+                var inner = document.RootElement.GetString();
+                if (string.IsNullOrWhiteSpace(inner))
+                {
+                    failureReason = "The planner reply was empty.";
+                    return Array.Empty<ActionIntent>();
+                }
+
+                text = PlannerText.StripCodeFence(inner);
+            }
+
+            if (document is null)
+            {
+                failureReason = "The planner reply was empty.";
+                return Array.Empty<ActionIntent>();
+            }
+
             var intents = new List<ActionIntent>();
             foreach (var candidate in EnumerateCandidates(document.RootElement))
             {
@@ -76,11 +109,32 @@ internal static class IntentGuard
 
             if (intents.Count == 0)
             {
-                throw new CloudPlannerException("Planner returned no safe intents.");
+                failureReason = "The planner reply didn't contain a usable action.";
             }
 
             return intents;
         }
+        finally
+        {
+            document?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Throwing wrapper over <see cref="TryParseIntents"/> for callers that
+    /// require at least one safe intent.
+    /// </summary>
+    public static IReadOnlyList<ActionIntent> ParseIntents(
+        string? payload,
+        IReadOnlyList<UIElement> grounding)
+    {
+        var intents = TryParseIntents(payload, grounding, out var failureReason);
+        if (intents.Count == 0)
+        {
+            throw new CloudPlannerException(failureReason ?? "Planner returned no safe intents.");
+        }
+
+        return intents;
     }
 
     public static bool TryGetPropertyIgnoreCase(
@@ -118,7 +172,10 @@ internal static class IntentGuard
         {
             foreach (var item in root.EnumerateArray())
             {
-                yield return item;
+                foreach (var candidate in EnumerateCandidates(item))
+                {
+                    yield return candidate;
+                }
             }
 
             yield break;
@@ -129,22 +186,64 @@ internal static class IntentGuard
             yield break;
         }
 
-        if (TryGetPropertyIgnoreCase(root, "intents", out var intents) &&
-            intents.ValueKind == JsonValueKind.Array)
+        if (TryGetPropertyIgnoreCase(root, "intents", out var intents))
         {
-            foreach (var item in intents.EnumerateArray())
+            if (intents.ValueKind == JsonValueKind.Array)
             {
-                yield return item;
+                foreach (var item in intents.EnumerateArray())
+                {
+                    foreach (var candidate in EnumerateCandidates(item))
+                    {
+                        yield return candidate;
+                    }
+                }
+
+                yield break;
             }
 
+            if (intents.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var candidate in EnumerateCandidates(intents))
+                {
+                    yield return candidate;
+                }
+
+                yield break;
+            }
+        }
+
+        if (TryGetPropertyIgnoreCase(root, "actionType", out _) ||
+            TryGetPropertyIgnoreCase(root, "action_type", out _) ||
+            TryGetPropertyIgnoreCase(root, "action", out _))
+        {
+            yield return root;
             yield break;
         }
 
-        if (TryGetPropertyIgnoreCase(root, "actionType", out _))
+        // Provider/gateway wrappers occasionally nest the plan one level deep.
+        foreach (var property in root.EnumerateObject())
         {
-            yield return root;
+            if (WrapperNames.Contains(property.Name) &&
+                property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                foreach (var candidate in EnumerateCandidates(property.Value))
+                {
+                    yield return candidate;
+                }
+            }
         }
     }
+
+    private static readonly HashSet<string> WrapperNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "response",
+        "plan",
+        "result",
+        "output",
+        "data",
+        "content",
+        "message"
+    };
 
     private static ActionIntent? TryReadIntent(JsonElement element, IReadOnlyList<UIElement> grounding)
     {
@@ -153,21 +252,32 @@ internal static class IntentGuard
             return null;
         }
 
-        var actionType = ReadStringProperty(element, "actionType")?.Trim() ?? string.Empty;
+        var actionType = FirstNonEmpty(
+            ReadStringProperty(element, "actionType"),
+            ReadStringProperty(element, "action_type"),
+            ReadStringProperty(element, "action"),
+            ReadStringProperty(element, "type"));
         if (actionType.Length == 0 || ShellActionTypes.Contains(actionType))
         {
             return null;
         }
 
-        var target = ReadStringProperty(element, "target")?.Trim() ?? string.Empty;
+        var target = FirstNonEmpty(
+            ReadStringProperty(element, "target"),
+            ReadStringProperty(element, "elementId"),
+            ReadStringProperty(element, "element_id"),
+            ReadStringProperty(element, "element"),
+            ReadStringProperty(element, "ref"),
+            ReadStringProperty(element, "id"));
         if (LooksLikeRawCoordinates(target))
         {
             return null;
         }
 
         if (ElementActionTypes.Contains(actionType) &&
-            !grounding.Any(elementInMap =>
-                string.Equals(elementInMap.Id, target, StringComparison.Ordinal)))
+            (target.Length == 0 ||
+             !grounding.Any(elementInMap =>
+                 string.Equals(elementInMap.Id, target, StringComparison.Ordinal))))
         {
             return null;
         }
@@ -180,48 +290,77 @@ internal static class IntentGuard
         };
     }
 
+    private static string FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            var trimmed = value?.Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                return trimmed;
+            }
+        }
+
+        return string.Empty;
+    }
+
     private static Dictionary<string, string> ReadParameters(JsonElement intent)
     {
         var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        if (!TryGetPropertyIgnoreCase(intent, "parameters", out var parametersElement))
+        if (TryGetPropertyIgnoreCase(intent, "parameters", out var parametersElement))
         {
-            return parameters;
-        }
-
-        if (parametersElement.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in parametersElement.EnumerateObject())
+            if (parametersElement.ValueKind == JsonValueKind.Object)
             {
-                parameters[property.Name] = JsonValueToString(property.Value);
+                foreach (var property in parametersElement.EnumerateObject())
+                {
+                    parameters[property.Name] = JsonValueToString(property.Value);
+                }
             }
+            else if (parametersElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in parametersElement.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
 
-            return parameters;
+                    var name = ReadStringProperty(item, "name")?.Trim();
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        continue;
+                    }
+
+                    parameters[name] = TryGetPropertyIgnoreCase(item, "value", out var value)
+                        ? JsonValueToString(value)
+                        : string.Empty;
+                }
+            }
         }
 
-        if (parametersElement.ValueKind == JsonValueKind.Array)
+        // Tolerate models that put optional arguments at the intent's top level
+        // instead of inside "parameters".
+        foreach (var optional in OptionalParameterNames)
         {
-            foreach (var item in parametersElement.EnumerateArray())
+            if (!parameters.ContainsKey(optional) &&
+                TryGetPropertyIgnoreCase(intent, optional, out var value) &&
+                value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.Null or JsonValueKind.Undefined))
             {
-                if (item.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-
-                var name = ReadStringProperty(item, "name")?.Trim();
-                if (string.IsNullOrWhiteSpace(name))
-                {
-                    continue;
-                }
-
-                parameters[name] = TryGetPropertyIgnoreCase(item, "value", out var value)
-                    ? JsonValueToString(value)
-                    : string.Empty;
+                parameters[optional] = JsonValueToString(value);
             }
         }
 
         return parameters;
     }
+
+    private static readonly string[] OptionalParameterNames =
+    [
+        "text",
+        "value",
+        "url",
+        "keys"
+    ];
 
     private static string JsonValueToString(JsonElement value)
     {

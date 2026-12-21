@@ -11,12 +11,20 @@ public class ResponseSurfacingTests
     private sealed class FakeDetailedPlanner : ICloudPlanner, IPlannerAvailability, IDetailedCloudPlanner
     {
         private readonly string? _rawText;
+        private readonly IReadOnlyList<ActionIntent> _intents;
         private readonly Exception? _error;
+        private readonly Queue<Exception?>? _errorSequence;
 
-        public FakeDetailedPlanner(string? rawText = null, Exception? error = null)
+        public FakeDetailedPlanner(
+            string? rawText = null,
+            IReadOnlyList<ActionIntent>? intents = null,
+            Exception? error = null,
+            IEnumerable<Exception?>? errorSequence = null)
         {
             _rawText = rawText;
+            _intents = intents ?? new[] { TestData.ClickIntent() };
             _error = error;
+            _errorSequence = errorSequence is null ? null : new Queue<Exception?>(errorSequence);
         }
 
         public bool IsAvailable => true;
@@ -26,26 +34,26 @@ public class ResponseSurfacingTests
         public Task<ActionIntent> PlanAsync(string userCommand, List<UIElement> context)
         {
             Calls++;
-            if (_error is not null)
-            {
-                return Task.FromException<ActionIntent>(_error);
-            }
-
-            return Task.FromResult(TestData.ClickIntent());
+            return Task.FromResult(
+                _intents.Count > 0 ? _intents[0] : TestData.ClickIntent());
         }
 
         public Task<PlannerResponse> PlanDetailedAsync(PlannerRequest request, CancellationToken ct)
         {
             Calls++;
-            if (_error is not null)
+
+            Exception? error = _error;
+            if (_errorSequence is { Count: > 0 })
             {
-                return Task.FromException<PlannerResponse>(_error);
+                error = _errorSequence.Dequeue();
             }
 
-            return Task.FromResult(new PlannerResponse(
-                new[] { TestData.ClickIntent() },
-                false,
-                _rawText));
+            if (error is not null)
+            {
+                return Task.FromException<PlannerResponse>(error);
+            }
+
+            return Task.FromResult(new PlannerResponse(_intents, false, _rawText));
         }
     }
 
@@ -99,7 +107,27 @@ public class ResponseSurfacingTests
     }
 
     [Fact]
-    public async Task PlannerRawText_IsSurfacedAsLastAnswer()
+    public async Task NaturalLanguageRawText_IsSurfacedAsLastAnswer()
+    {
+        const string answer = "The Save button is in the top-right corner.";
+        var planner = new FakeDetailedPlanner(
+            rawText: answer,
+            intents: Array.Empty<ActionIntent>());
+        var harness = new Harness(planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("where is save?");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(answer, harness.Hud.LastAnswer);
+        Assert.Contains(answer, harness.Hud.Results);
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("answer", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task IntentPlan_DoesNotSurfaceRawJson()
     {
         const string raw = """{"intents":[{"actionType":"click_element","target":"btn-save"}]}""";
         var planner = new FakeDetailedPlanner(raw);
@@ -111,12 +139,32 @@ public class ResponseSurfacingTests
         await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(raw, harness.Hud.LastAnswer);
-        Assert.Contains(raw, harness.Hud.Results);
-        Assert.Contains(harness.RunLog.Lines, line => line.Contains("[plan]", StringComparison.Ordinal));
+        Assert.Empty(harness.Hud.Results);
+        Assert.Null(harness.Hud.LastAnswer);
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("types=click", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task JsonOnlyRawText_WithNoIntents_IsNeverSurfaced()
+    {
+        const string raw = """{"intents":[]}""";
+        var planner = new FakeDetailedPlanner(
+            rawText: raw,
+            intents: Array.Empty<ActionIntent>());
+        var harness = new Harness(planner);
+        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+        var failed = NextTerminalAsync(harness.Hud, transient);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(harness.Hud.Results);
+        Assert.Null(harness.Hud.LastAnswer);
+        Assert.Equal(2, planner.Calls);
     }
 
     [Fact]
@@ -144,6 +192,47 @@ public class ResponseSurfacingTests
         Assert.Contains("InvalidOperationException", harness.RunLog.LastError, StringComparison.Ordinal);
         Assert.Contains("transport offline", harness.RunLog.LastError, StringComparison.Ordinal);
         Assert.Empty(harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task NonRetryable404_TerminatesAfterSingleAttempt()
+    {
+        var planner = new FakeDetailedPlanner(
+            error: new CloudPlannerHttpException(404, "Provider 'gemini' request failed with status 404."));
+        var harness = new Harness(planner);
+        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+        var failed = NextTerminalAsync(harness.Hud, transient);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, planner.Calls);
+        Assert.Contains("404", harness.RunLog.LastError, StringComparison.Ordinal);
+        Assert.Contains("CloudPlannerHttpException", harness.RunLog.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RateLimit429_RetriesBoundedThenTerminates()
+    {
+        var planner = new FakeDetailedPlanner(
+            errorSequence:
+            [
+                new CloudPlannerRateLimitException("Provider 'gemini' rate-limited the request."),
+                new CloudPlannerRateLimitException("Provider 'gemini' rate-limited the request.")
+            ]);
+        var harness = new Harness(planner);
+        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+        var failed = NextTerminalAsync(harness.Hud, transient);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, planner.Calls);
+        Assert.Single(harness.Hud.IdleStatuses.Where(status => status == transient));
     }
 
     [Fact]
