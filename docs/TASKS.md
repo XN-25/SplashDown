@@ -38,3 +38,5 @@ S-007i: HUD micro-fix (settings drawn 2x2 grid, icon cutoff fix, pure-white prim
 S-007j: HUD micro-fix — remove settings button from pill (supersedes/cancels S-007i). Settings access relocated to a future system-tray + main-window task. Allowed: src/SplashDown.App only.
 
 S-007k: HUD settings-in-pill redesign (equalizer toggle, scrollable placeholder panel, Enter-submits replaces send button, upward expansion clamp). Allowed: src/SplashDown.App only.
+
+S-007l: HUD micro-fix — vertical centering of status/input/icons/medallion (alignment only, no sizing/behavior change). Allowed: src/SplashDown.App only.

@@ -35,6 +35,7 @@
 - S-007i: HUD micro-fix (settings drawn 2x2 grid, icon cutoff fix, pure-white primary) [CANCELLED — superseded by S-007j; the settings control was deleted so the grid/cutoff work was not needed]
 - S-007j: HUD micro-fix — remove settings button from pill (settings move to system tray / main window) [superseded by S-007k: settings reintroduced inside the pill with a redesign]
 - S-007k: HUD settings-in-pill redesign (equalizer toggle, scrollable placeholder panel, Enter-submits replaces send button, upward expansion clamp)
+- S-007l: HUD micro-fix — vertical centering of status/input/icons/medallion (alignment only, no sizing/behavior change)
 
 ## Planned
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — DEFERRED indefinitely: settings are now self-contained in the pill (S-007k).
