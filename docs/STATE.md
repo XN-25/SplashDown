@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: Hybrid Action Executor (S-008b) Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 171/171 passed across 6 test projects)
+- Phase: Real Per-Window Capture + Measurement-Only Grounding (S-008c) Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 225/225 passed across 6 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -40,10 +40,11 @@
 - S-007n: HUD micro-fix - custom minimal TextBox template so placeholder/typed text center vertically (TEMPLATE path; BorderElement, ContentElement, PlaceholderTextContentPresenter part names exact; no FALLBACK)
 - S-008: Provider-agnostic planner adapters + capability flags (Gemini/OpenRouter/Nemotron adapters, video gated to Gemini only, ProviderRouter fallback chain on rate-limit/error, all-fail -> noop; ICloudPlanner facade kept)
 - S-008b: Hybrid ActionExecutor — SafeCatalog structured intents (no free-form shell), direct-first mechanism ladder (API/COM -> vetted launch -> UIA -> Win32 message -> synthesized input/clipboard -> vision coords), DPI-scaled canvas-relative mapping, multi-step drag, clipboard-restoring paste; blocked/unknown intents return failed receipts without invoking
+- S-008c: Real per-window capture + measurement-only grounding — target-HWND-only capture (Windows.Graphics.Capture with PrintWindow fallback, positive per-window bounds, no desktop capture), ExclusionList (terminals/editors/OpenCode/own HUD never captured), UIA raw measurements (raw ControlType, no role guessing, no pressable set) + OCR via existing ScreenMapper, UIA-first IoU merge preserving boxes/confidence/provenance, GroundingService orchestration
 
 ## Planned
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) — DEFERRED indefinitely: settings are now self-contained in the pill (S-007k).
 
 ## Next Task
-- S-008c: real per-window capture + grounding (then S-009 orchestrator; S-010 settings window + tray deferred; supersedes earlier S-008/S-009 settings/tray placeholders)
-- S-008b (hybrid executor) completed in this pass; see Completed Tasks
+- S-009: orchestrator (owns subagent/parallel structure; SafetyPolicy + SettleWatcher + verification stay deterministic authority; settings/tray deferred to S-010)
+- S-008c (per-window capture + measurement-only grounding) completed in this pass; see Completed Tasks

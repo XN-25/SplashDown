@@ -48,3 +48,5 @@ S-007n: HUD micro-fix — custom minimal TextBox template so placeholder/typed tex
 S-008 provider adapters+capability flags (NOW); S-008b hybrid executor; S-008c real capture+grounding; S-009 orchestrator; S-010 settings+tray (deferred). Prior S-008/S-009 settings/tray placeholders are superseded by S-010.
 
 S-008b: hybrid executor complete (SafeCatalog structured intents, direct-first mechanism ladder API/COM -> vetted launch -> UIA -> Win32 -> synthesized input/clipboard -> vision coords, DPI/canvas-relative mapping, multi-step drag); next S-008c real capture+grounding. Allowed: src/SplashDown.Automation + tests/SplashDown.Automation.Tests only.
+
+S-008c: per-window capture + measurement-only grounding complete (Win32WindowProvider per-HWND Windows.Graphics.Capture with PrintWindow fallback, ExclusionList for terminals/IDEs/OpenCode/own HUD, UIA raw measurements + OCR confidence merge, GroundingService orchestration); next S-009 orchestrator. Allowed: src/SplashDown.Screen + tests/SplashDown.Screen.Tests only.

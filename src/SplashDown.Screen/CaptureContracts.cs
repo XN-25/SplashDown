@@ -1,0 +1,54 @@
+using SplashDown.Core.Models;
+
+namespace SplashDown.Screen;
+
+public sealed record CapturedWindow(
+    IntPtr Hwnd,
+    string ProcessName,
+    string Title,
+    int X,
+    int Y,
+    int Width,
+    int Height);
+
+public sealed record CapturedFrame(
+    byte[] PngBytes,
+    int X,
+    int Y,
+    int Width,
+    int Height,
+    string ProcessName);
+
+public interface IWindowProvider
+{
+    IReadOnlyList<CapturedWindow> Enumerate();
+
+    CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter);
+}
+
+/// <summary>
+/// Measurement-only finding: a <see cref="UIElement"/> plus provenance and the
+/// confidence reported by the measuring source (UIA or OCR). No semantic role
+/// is inferred here; <see cref="UIElement.ControlType"/> is always the raw
+/// source value.
+/// </summary>
+public record GroundedElement : UIElement
+{
+    public double Confidence { get; init; }
+    public string Source { get; init; } = string.Empty;
+}
+
+public static class GroundedElementExtensions
+{
+    public static double GetConfidence(this UIElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return element is GroundedElement grounded ? grounded.Confidence : 0d;
+    }
+
+    public static string GetSource(this UIElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return element is GroundedElement grounded ? grounded.Source : string.Empty;
+    }
+}
