@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-016 - Live-to-Doer Handoff + Groq Adapter + Difficulty Router + Hydrogen Rescue Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 595/595 passed across 8 test projects)
+- Phase: S-016b - Decisions API v1beta Schema Fix + Unverified Done Guard + Set-of-Marks Interactive Priority Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 598/598 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -61,6 +61,8 @@
 
 - S-016: Live-to-Doer handoff + Groq adapter + Decision 2 difficulty router + Hydrogen rescue - Live resets its plain-text nudge budget on every tool call, supports atomic `type_at_coords` (and optional x/y on `type_text`), and only auto-clicks editable/text controls before typing (never Pane/Window/Group). Live failures now escalate to the REST Doer (`[live] escalate=doer reason=...`) for `cannot_do`, nudge limit, consecutive action failures (2 for Hard goals), unverified `done`, and Judge rejection limit, while safety Blocked, user cancellation and CannotSeeWindow stay terminal; the 5-minute Live cooldown applies only to transport/connection/socket/goAway/quota/timeout failures. Groq (`openai/gpt-oss-120b`, `api.groq.com`) is a text-only adapter: the router skips it when grounding is empty (`[router] skip groq/openai/gpt-oss-120b reason=no-grounding-for-text-only-model`) and otherwise strips screenshots/video, and `EndpointPairing` prevents cross-sending Groq and Gemini-native ids. Decision 2 classifies Simple/Hard before Live (`[judge] difficulty=...`), adding multi-step explore guidance and a tighter fail threshold for Hard. Hydrogen Rescue (`gemini-4-hydrogen`, rescue-only, never in `ModelCatalog`) runs once after two Doer failures with a fresh annotated frame, grounding, history and failure reasons, and still executes through SafetyPolicy -> ActionExecutor -> SettleWatcher -> Judge. Offline tests added; build 0 warnings/0 errors; 595/595 tests passed; no new NuGet packages.
 
+- S-016b: Decisions API v1beta schema fix + unverified done guard + Set-of-Marks interactive priority - `GeminiDecisionClient` now sends Decisions API v1beta snake_case parts: every text input is `{type:"text",text}` and every image is `{type:"image",data,mime_type}` (never bare strings, `inlineData` or `mimeType`), and the difficulty `choice` question uses a `criteria` map instead of a `choices` array, fixing the HTTP 400s seen from the Decision 2 judge. The Live `done` path tracks `anyActionVerified` and never reports `live-done` when the Judge returned `WasEvaluated=false` and no action succeeded/verified (or the last action failed / no action ran), escalating with `reason=judge-unavailable`; `DecideRestCompletionAsync` applies the same rule with per-goal failure/verified-success tracking instead of silently reporting `Done.`. `SetOfMarksAnnotator` caps at 80 tags and scores UIA text inputs `+6`, other interactive UIA controls `+4`, non-empty names `+1`, and OCR elements only `+1`, so tiny OCR labels can no longer displace real textboxes/buttons; badge font scale is 2/1. Offline tests cover the exact wire vocabulary, OCR-vs-UIA priority, the 80 cap and the unverified-done escalation; an opt-in `SPLASHDOWN_DECISION_SMOKE` smoke test stays skipped by default. Build 0 warnings/0 errors; 598/598 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -72,4 +74,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-016 complete.
+- S-016b complete.

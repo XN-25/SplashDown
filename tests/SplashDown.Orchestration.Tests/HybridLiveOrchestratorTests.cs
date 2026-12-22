@@ -955,6 +955,30 @@ public class HybridLiveOrchestratorTests
         Assert.True(harness.Live.SentFrames.Count >= 2);
     }
 
+    [Fact]
+    public async Task LiveGoal_JudgeUnavailableWithoutAnyAction_EscalatesInsteadOfReportingDone()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0d, 0d, "judge down", WasEvaluated: false));
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=judge-unavailable", StringComparison.Ordinal));
+        Assert.DoesNotContain("Done.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("status=live-done", StringComparison.Ordinal));
+    }
+
     private static LiveServerContentEvent TextTurn(string text)
     {
         return new LiveServerContentEvent(

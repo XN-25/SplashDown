@@ -173,7 +173,13 @@ public sealed class GeminiDecisionClient : IGoalJudge
             {
                 type = "choice",
                 instructions = "Choose whether the task is Simple or Hard.",
-                choices = new[] { nameof(TaskDifficulty.Simple), nameof(TaskDifficulty.Hard) }
+                // Decisions API v1beta choice questions take a criteria map,
+                // not a generateContent-style choices array.
+                criteria = new Dictionary<string, string>
+                {
+                    [nameof(TaskDifficulty.Simple)] = "One obvious control or short direct action.",
+                    [nameof(TaskDifficulty.Hard)] = "Multi-step workflow, ambiguity, scrolling, or composed input."
+                }
             }
         };
 
@@ -238,14 +244,14 @@ public sealed class GeminiDecisionClient : IGoalJudge
 
         _runLog?.RegisterSecret(apiKey);
 
-        var input = new List<object> { promptText };
+        var input = new List<object> { new { type = "text", text = promptText } };
         for (var index = 0; index < images.Count; index++)
         {
             var (bytes, _) = images[index];
             input.Add(await BuildImagePartAsync(bytes, ct).ConfigureAwait(false));
             if (includeAfterLabel && index == 0)
             {
-                input.Add("AFTER screenshot:");
+                input.Add(new { type = "text", text = "AFTER screenshot:" });
             }
         }
 
@@ -326,11 +332,11 @@ public sealed class GeminiDecisionClient : IGoalJudge
             .ConfigureAwait(false);
         return new
         {
-            inlineData = new
-            {
-                mimeType,
-                data = Convert.ToBase64String(bytes ?? Array.Empty<byte>())
-            }
+            // Google Decisions API v1beta: image parts are snake_case with
+            // inline base64 data, never Gemini generateContent inlineData.
+            type = "image",
+            data = Convert.ToBase64String(bytes ?? Array.Empty<byte>()),
+            mime_type = mimeType
         };
     }
 

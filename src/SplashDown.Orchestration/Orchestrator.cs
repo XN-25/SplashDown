@@ -591,6 +591,7 @@ public sealed class Orchestrator : IOrchestrator
             var actionsTaken = 0;
             var actionAttempts = 0;
             var lastActionFailed = false;
+            var anyActionVerified = false;
             // Hard goals get a tighter budget before the Doer takes over.
             var maxConsecutiveFailures = difficulty == TaskDifficulty.Hard
                 ? 2
@@ -676,6 +677,10 @@ public sealed class Orchestrator : IOrchestrator
                     history.Add($"{intent.ActionType} {intent.Target}");
                     actionsTaken++;
                     lastActionFailed = false;
+                    if (receipt.Verified)
+                    {
+                        anyActionVerified = true;
+                    }
                 }
                 else
                 {
@@ -952,7 +957,22 @@ public sealed class Orchestrator : IOrchestrator
                                                 WasEvaluated: false);
                                         }
 
-                                        if (judgment.WasEvaluated && !judgment.Achieved)
+                                        if (!judgment.WasEvaluated)
+                                        {
+                                            if (actionsTaken == 0 ||
+                                                lastActionFailed ||
+                                                !anyActionVerified)
+                                            {
+                                                // No verified success means an
+                                                // unevaluated Judge is not
+                                                // evidence of completion.
+                                                _runLog?.Log(
+                                                    "judge",
+                                                    "phase=live-verify-goal evaluated=false reason=judge-unavailable");
+                                                return EscalateToDoer("judge-unavailable");
+                                            }
+                                        }
+                                        else if (!judgment.Achieved)
                                         {
                                             judgeRejections++;
                                             _runLog?.Log(
@@ -1531,6 +1551,8 @@ public sealed class Orchestrator : IOrchestrator
         var restFailures = 0;
         var rescueAttempted = false;
         var failureReasons = new List<string>();
+        var restHadFailure = false;
+        var restAnyVerifiedSuccess = false;
 
         async Task<RestCompletionDecision> DecideRestCompletionAsync(
             CapturedFrame afterFrame,
@@ -1575,7 +1597,30 @@ public sealed class Orchestrator : IOrchestrator
                 $"achieved={judgment.Achieved} " +
                 $"probability={judgment.Probability:0.###}");
 
-            if (!judgment.WasEvaluated || judgment.Achieved)
+            if (!judgment.WasEvaluated)
+            {
+                if (!restHadFailure || restAnyVerifiedSuccess)
+                {
+                    return RestCompletionDecision.Allow;
+                }
+
+                _runLog?.Log(
+                    "judge",
+                    "rest completion unverified after failures; continuing planning");
+                if (step < MaxSteps)
+                {
+                    history.Add("Judge check: goal not yet visibly achieved");
+                    return RestCompletionDecision.ContinuePlanning;
+                }
+
+                var unverified = StatusNarrator.For(StatusPhase.VerifyFailed);
+                _runLog?.Log("result", "status=judge-unavailable kind=verify-failed");
+                RaiseStatus(unverified);
+                _hudAdapter.SetIdle(unverified);
+                return RestCompletionDecision.Terminate;
+            }
+
+            if (judgment.Achieved)
             {
                 return RestCompletionDecision.Allow;
             }
@@ -1788,6 +1833,7 @@ public sealed class Orchestrator : IOrchestrator
                 if (receipt.Status != ActionStatus.Success || !receipt.Verified)
                 {
                     restFailures++;
+                    restHadFailure = true;
                     failureReasons.Add(
                         $"{intent.ActionType} {intent.Target}: " +
                         $"{receipt.Error ?? receipt.Status.ToString()}");
@@ -1808,6 +1854,7 @@ public sealed class Orchestrator : IOrchestrator
                                 .ConfigureAwait(false);
                             if (rescued)
                             {
+                                restAnyVerifiedSuccess = true;
                                 judgeWantsReplan = true;
                                 break;
                             }
@@ -1841,6 +1888,11 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 restFailures = 0;
+                if (receipt.Status == ActionStatus.Success && receipt.Verified)
+                {
+                    restAnyVerifiedSuccess = true;
+                }
+
                 history.Add(signature);
                 executed++;
                 _runLog?.Log(
@@ -1988,11 +2040,11 @@ public sealed class Orchestrator : IOrchestrator
 
             RecordReceipt(receipt);
             history.Add($"{intent.ActionType} {intent.Target}");
-            if (receipt.Status != ActionStatus.Success)
+            if (receipt.Status != ActionStatus.Success || !receipt.Verified)
             {
                 _runLog?.Log(
                     "rescue",
-                    $"intent failed action={intent.ActionType} target={intent.Target}");
+                    $"intent action={intent.ActionType} target={intent.Target} status={receipt.Status} verified={receipt.Verified}");
                 return false;
             }
 

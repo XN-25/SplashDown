@@ -18,22 +18,27 @@ public sealed record AnnotatedFrame(byte[] PngBytes, IReadOnlyList<TaggedElement
 /// </summary>
 public static class SetOfMarksAnnotator
 {
-    public const int MaxTags = 50;
+    public const int MaxTags = 80;
 
     private const int BorderThickness = 2;
     private const double GiantWrapperRatio = 0.70;
 
-    private static readonly string[] InteractiveControlHints =
+    private static readonly string[] TextInputHints =
     [
         "Edit",
         "Document",
         "TextBox",
+        "RichEdit",
+        "ComboBox"
+    ];
+
+    private static readonly string[] InteractiveControlHints =
+    [
         "Button",
         "Hyperlink",
         "Link",
-        "MenuItem",
         "TabItem",
-        "ComboBox",
+        "MenuItem",
         "CheckBox",
         "RadioButton",
         "Slider",
@@ -118,15 +123,35 @@ public static class SetOfMarksAnnotator
                 continue;
             }
 
+            var isOcr = string.Equals(
+                element.GetSource(),
+                "ocr",
+                StringComparison.OrdinalIgnoreCase);
             var priority = 0;
-            if (ContainsAny(element.ControlType, InteractiveControlHints))
+            if (isOcr)
             {
-                priority += 2;
+                // OCR only fills gaps: a tiny text label must never displace a
+                // real UIA textbox or button from the 80-tag budget.
+                if (!string.IsNullOrWhiteSpace(element.Name))
+                {
+                    priority += 1;
+                }
             }
-
-            if (!string.IsNullOrWhiteSpace(element.Name))
+            else
             {
-                priority += 1;
+                if (ContainsAny(element.ControlType, TextInputHints))
+                {
+                    priority += 6;
+                }
+                else if (ContainsAny(element.ControlType, InteractiveControlHints))
+                {
+                    priority += 4;
+                }
+
+                if (!string.IsNullOrWhiteSpace(element.Name))
+                {
+                    priority += 1;
+                }
             }
 
             candidates.Add(new Candidate(element, localBox, priority, area));
@@ -274,7 +299,7 @@ public static class SetOfMarksAnnotator
 
         var scaleX = pixelWidth / (double)frame.Width;
         var scaleY = pixelHeight / (double)frame.Height;
-        var fontScale = Math.Min(pixelWidth, pixelHeight) >= 720 ? 3 : 2;
+        var fontScale = Math.Min(pixelWidth, pixelHeight) >= 720 ? 2 : 1;
 
         foreach (var tagged in tags)
         {

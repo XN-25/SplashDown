@@ -72,19 +72,30 @@ public class GeminiDecisionClientTests
 
         var input = root.GetProperty("input");
         Assert.Equal(4, input.GetArrayLength());
-        Assert.Equal(JsonValueKind.String, input[0].ValueKind);
-        Assert.Contains("Save the note", input[0].GetString()!, StringComparison.Ordinal);
-        Assert.Contains("click_element btn-save", input[0].GetString()!, StringComparison.Ordinal);
+        Assert.Equal("text", input[0].GetProperty("type").GetString());
+        Assert.Contains("Save the note", input[0].GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("click_element btn-save", input[0].GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Equal("image", input[1].GetProperty("type").GetString());
         Assert.Equal(
             Convert.ToBase64String(before),
-            input[1].GetProperty("inlineData").GetProperty("data").GetString());
+            input[1].GetProperty("data").GetString());
         Assert.Equal(
             "image/png",
-            input[1].GetProperty("inlineData").GetProperty("mimeType").GetString());
-        Assert.Equal("AFTER screenshot:", input[2].GetString());
+            input[1].GetProperty("mime_type").GetString());
+        Assert.Equal("text", input[2].GetProperty("type").GetString());
+        Assert.Equal("AFTER screenshot:", input[2].GetProperty("text").GetString());
         Assert.Equal(
             Convert.ToBase64String(after),
-            input[3].GetProperty("inlineData").GetProperty("data").GetString());
+            input[3].GetProperty("data").GetString());
+
+        // Exact Decisions API v1beta wire vocabulary: never the
+        // generateContent inlineData/mimeType shape or a choices array.
+        Assert.Contains("\"type\":\"text\"", request.Body!, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"image\"", request.Body!, StringComparison.Ordinal);
+        Assert.Contains("\"mime_type\"", request.Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain("inlineData", request.Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain("mimeType", request.Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"choices\"", request.Body!, StringComparison.Ordinal);
 
         var question = root.GetProperty("questions").GetProperty("goal_achieved");
         Assert.Equal("noul", question.GetProperty("type").GetString());
@@ -200,12 +211,15 @@ public class GeminiDecisionClientTests
         Assert.Equal(2, root.GetProperty("input").GetArrayLength());
         var question = root.GetProperty("questions").GetProperty("task_difficulty");
         Assert.Equal("choice", question.GetProperty("type").GetString());
-        var choices = question.GetProperty("choices")
-            .EnumerateArray()
-            .Select(choice => choice.GetString())
-            .ToArray();
-        Assert.Contains("Simple", choices);
-        Assert.Contains("Hard", choices);
+        var criteria = question.GetProperty("criteria");
+        Assert.Equal(
+            "One obvious control or short direct action.",
+            criteria.GetProperty("Simple").GetString());
+        Assert.Equal(
+            "Multi-step workflow, ambiguity, scrolling, or composed input.",
+            criteria.GetProperty("Hard").GetString());
+        Assert.False(question.TryGetProperty("choices", out _));
+        Assert.DoesNotContain("\"choices\"", transport.LastRequestBody!, StringComparison.Ordinal);
     }
 
     [Fact]

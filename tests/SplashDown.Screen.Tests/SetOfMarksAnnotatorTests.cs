@@ -59,8 +59,9 @@ public class SetOfMarksAnnotatorTests
         Assert.Contains(tags, tag => tag.Element.Id == "save");
         Assert.Contains(tags, tag => tag.Element.Id == "label");
         Assert.Equal(Enumerable.Range(1, tags.Count), tags.Select(tag => tag.Tag));
-        // Named interactive controls are prioritized over non-interactive text.
-        Assert.Equal("save", tags[0].Element.Id);
+        // A real UIA text input outranks a named button, which outranks plain text.
+        Assert.Equal("editor", tags[0].Element.Id);
+        Assert.Equal("save", tags[1].Element.Id);
     }
 
     [Fact]
@@ -81,16 +82,16 @@ public class SetOfMarksAnnotatorTests
     }
 
     [Fact]
-    public void SelectTags_CapsAtFiftySequentialTags()
+    public void SelectTags_CapsAtEightySequentialTags()
     {
         var frame = Frame(0, 0, 1200, 1200);
         var elements = new List<UIElement>();
-        for (var i = 0; i < 70; i++)
+        for (var i = 0; i < 100; i++)
         {
             var column = i % 10;
             var row = i / 10;
             elements.Add(Element(
-                $"btn-{i:00}",
+                $"btn-{i:000}",
                 $"Button {i}",
                 "ControlType.Button",
                 20 + (column * 100),
@@ -101,9 +102,46 @@ public class SetOfMarksAnnotatorTests
 
         var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
 
-        Assert.Equal(50, tags.Count);
-        Assert.Equal(Enumerable.Range(1, 50), tags.Select(tag => tag.Tag));
-        Assert.Equal(50, tags.Select(tag => tag.Element.Id).Distinct().Count());
+        Assert.Equal(80, tags.Count);
+        Assert.Equal(Enumerable.Range(1, 80), tags.Select(tag => tag.Tag));
+        Assert.Equal(80, tags.Select(tag => tag.Element.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void SelectTags_PrioritizesUiaTextInputAndButton_OverTinyOcrLabels()
+    {
+        var frame = Frame(0, 0, 1200, 1200);
+        var elements = new List<UIElement>
+        {
+            Element("editor", "Editor", "ControlType.Edit", 400, 400, 300, 120),
+            Element("send", "Send", "ControlType.Button", 720, 400, 80, 30)
+        };
+        for (var i = 0; i < 70; i++)
+        {
+            var column = i % 10;
+            var row = i / 10;
+            elements.Add(Element(
+                $"ocr-{i:00}",
+                $"label {i}",
+                "ControlType.Text",
+                10 + (column * 110),
+                10 + (row * 40),
+                40,
+                12,
+                "ocr"));
+        }
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        Assert.Equal(72, tags.Count);
+        Assert.Equal("editor", tags[0].Element.Id);
+        Assert.Equal("send", tags[1].Element.Id);
+        var firstOcrIndex = tags.ToList().FindIndex(tag =>
+            tag.Element.Id.StartsWith("ocr-", StringComparison.Ordinal));
+        Assert.True(firstOcrIndex >= 2);
+        Assert.All(
+            tags.Skip(firstOcrIndex),
+            tag => Assert.StartsWith("ocr-", tag.Element.Id));
     }
 
     [Fact]
