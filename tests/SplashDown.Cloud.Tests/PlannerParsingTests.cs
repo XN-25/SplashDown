@@ -345,6 +345,29 @@ public class PlannerParsingTests
         Assert.Equal("medium", adapter.ThinkingLevel);
     }
 
+    [Theory]
+    [InlineData("gemma-4-31b-it", "medium", "minimal")]
+    [InlineData("gemma-4-31b-it", "low", "minimal")]
+    [InlineData("gemma-4-31b-it", "minimal", "minimal")]
+    [InlineData("gemma-4-31b-it", "high", "high")]
+    [InlineData("gemma-4-31b-it", "xhigh", "high")]
+    [InlineData("gemini-3.8-flash", "minimal", "low")]
+    [InlineData("gemini-3.8-flash", "medium", "medium")]
+    [InlineData("gemini-3.8-flash", "high", "high")]
+    public void ThinkingLevel_IsNormalizedPerModel(
+        string model,
+        string requested,
+        string expected)
+    {
+        var adapter = new GeminiProviderAdapter(
+            new RecordingTransport(TestSupport.PlanJson),
+            TestSupport.GeminiEndpoint with { Model = model },
+            new FakeSecretStore("k"),
+            thinkingLevel: requested);
+
+        Assert.Equal(expected, adapter.ThinkingLevel);
+    }
+
     private sealed class RecordingRunLog : IRunLogSink
     {
         public List<string> Lines { get; } = [];

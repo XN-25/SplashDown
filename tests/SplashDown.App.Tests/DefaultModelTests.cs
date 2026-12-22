@@ -6,12 +6,12 @@ namespace SplashDown.App.Tests;
 public class DefaultModelTests
 {
     [Fact]
-    public void Gemini_DefaultModel_IsGeminiHelium()
+    public void Gemini_DefaultModel_IsGemini38Flash()
     {
-        Assert.Equal("gemini-helium", AiProviderCatalog.DefaultModel("gemini"));
-        Assert.Equal("gemini-helium", new GeminiSettings().Model);
-        Assert.Equal("gemini-helium", ProviderConfig.Default.Get("gemini").Model);
-        Assert.Equal("gemini-helium", new AppSettings().GetModelId("gemini"));
+        Assert.Equal("gemini-3.8-flash", AiProviderCatalog.DefaultModel("gemini"));
+        Assert.Equal("gemini-3.8-flash", new GeminiSettings().Model);
+        Assert.Equal("gemini-3.8-flash", ProviderConfig.Default.Get("gemini").Model);
+        Assert.Equal("gemini-3.8-flash", new AppSettings().GetModelId("gemini"));
     }
 
     [Theory]
@@ -41,7 +41,7 @@ public class DefaultModelTests
 
             var loaded = new SettingsStore(path).Load();
 
-            Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
+            Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
             Assert.Equal("nvidia/nemotron-3.5-lightning:free", loaded.GetModelId("openrouter"));
             Assert.Equal("nvidia/nemotron-3.5-lightning", loaded.GetModelId("nemotron"));
             Assert.True(loaded.ModelIds.ContainsKey("openrouter"));

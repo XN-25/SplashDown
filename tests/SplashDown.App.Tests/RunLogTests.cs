@@ -76,7 +76,7 @@ public class RunLogTests : IDisposable
             new CloudPlannerException(
                 "Provider 'gemini' request failed with status 401.",
                 new HttpRequestException("unauthorized")),
-            "provider=gemini model=gemini-helium");
+            "provider=gemini model=gemini-3.8-flash");
 
         Assert.Contains("CloudPlannerException", log.LastError, StringComparison.Ordinal);
         Assert.Contains("status 401", log.LastError, StringComparison.Ordinal);
@@ -86,7 +86,7 @@ public class RunLogTests : IDisposable
         Assert.Contains("[plan] exception:", tail, StringComparison.Ordinal);
         Assert.Contains("CloudPlannerException", tail, StringComparison.Ordinal);
         Assert.Contains("Provider 'gemini' request failed with status 401.", tail, StringComparison.Ordinal);
-        Assert.Contains("provider=gemini model=gemini-helium", tail, StringComparison.Ordinal);
+        Assert.Contains("provider=gemini model=gemini-3.8-flash", tail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -95,12 +95,12 @@ public class RunLogTests : IDisposable
         var log = new FileRunLog(_directory);
         var raw = new string('a', 3500);
 
-        log.LogRawResponse("gemini", "gemini-helium", raw);
+        log.LogRawResponse("gemini", "gemini-3.8-flash", raw);
 
         Assert.NotNull(log.LastRawResponse);
         Assert.True(log.LastRawResponse!.Length <= FileRunLog.MaxRawResponseLength + 1);
         Assert.StartsWith(new string('a', 2000), log.LastRawResponse, StringComparison.Ordinal);
-        Assert.Contains("provider=gemini model=gemini-helium", log.ReadTail(), StringComparison.Ordinal);
+        Assert.Contains("provider=gemini model=gemini-3.8-flash", log.ReadTail(), StringComparison.Ordinal);
         Assert.Contains("[response]", log.ReadTail(), StringComparison.Ordinal);
     }
 
@@ -113,7 +113,7 @@ public class RunLogTests : IDisposable
 
         log.Log("settings", $"saved with key {key}");
         log.LogException("http", new InvalidOperationException($"request failed for {key}"), $"key={key}");
-        log.LogRawResponse("gemini", "gemini-helium", $"{{\"echo\":\"{key}\"}}");
+        log.LogRawResponse("gemini", "gemini-3.8-flash", $"{{\"echo\":\"{key}\"}}");
 
         var tail = log.ReadTail(50);
         Assert.DoesNotContain(key, tail, StringComparison.Ordinal);
@@ -151,13 +151,13 @@ public class RunLogTests : IDisposable
             transport: new FailingTransport(),
             runLog: log);
 
-        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-helium", string.Empty);
+        var result = await bootstrapper.TestConnectionAsync("gemini", "gemini-3.8-flash", string.Empty);
 
         Assert.False(result.Success);
         var tail = log.ReadTail(50);
         Assert.Contains("CloudPlannerException", tail, StringComparison.Ordinal);
         Assert.Contains("status 401", tail, StringComparison.Ordinal);
-        Assert.Contains("gemini-helium", tail, StringComparison.Ordinal);
+        Assert.Contains("gemini-3.8-flash", tail, StringComparison.Ordinal);
         Assert.DoesNotContain(key, tail, StringComparison.Ordinal);
         Assert.DoesNotContain(key, log.LastError ?? string.Empty, StringComparison.Ordinal);
     }

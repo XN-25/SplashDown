@@ -35,7 +35,31 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             secretStore,
             runLog)
     {
-        _thinkingLevel = ModelCatalog.NormalizeThinkingLevel(thinkingLevel);
+        _thinkingLevel = NormalizeThinkingForModel(
+            Endpoint.Model,
+            ModelCatalog.NormalizeThinkingLevel(thinkingLevel));
+    }
+
+    /// <summary>
+    /// Model-specific thinking constraints: Gemma 4 accepts only minimal/high,
+    /// and Gemini 3.8 Flash rejects minimal. Prevents 400s and slow defaults.
+    /// </summary>
+    private static string NormalizeThinkingForModel(string? modelId, string level)
+    {
+        var model = modelId?.Trim() ?? string.Empty;
+
+        if (model.StartsWith("gemma-4", StringComparison.OrdinalIgnoreCase))
+        {
+            return level is "high" or "xhigh" ? "high" : "minimal";
+        }
+
+        if (model.StartsWith("gemini-3.8", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(level, "minimal", StringComparison.Ordinal))
+        {
+            return "low";
+        }
+
+        return level;
     }
 
     /// <summary>Thinking level sent to Gemini (default medium).</summary>

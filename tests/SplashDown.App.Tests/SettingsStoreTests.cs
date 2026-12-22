@@ -56,7 +56,7 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("openrouter", loaded.SelectedProvider);
         Assert.Equal("custom/openrouter-model", loaded.GetModelId("openrouter"));
         Assert.Equal("custom/nemotron-model", loaded.GetModelId("nemotron"));
-        Assert.Equal("gemini-helium", loaded.GetModelId("gemini"));
+        Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
         Assert.Equal("Dark", loaded.Theme);
         Assert.Equal("Ctrl+Shift+Space", loaded.Shortcut);
         Assert.Equal("Tray", loaded.ShowIn);
@@ -90,6 +90,7 @@ public class SettingsStoreTests : IDisposable
         store.Save();
         var persisted = File.ReadAllText(_path);
 
+        Assert.Contains("gemini-3.8-flash", persisted, StringComparison.Ordinal);
         Assert.DoesNotContain(key, persisted, StringComparison.Ordinal);
         Assert.DoesNotContain("ApiKey", persisted, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("api_key", persisted, StringComparison.OrdinalIgnoreCase);
@@ -129,6 +130,24 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void Load_LegacyGeminiHelium_MigratesToGemini38Flash_ButKeepsCustomModels()
+    {
+        File.WriteAllText(
+            _path,
+            """{"SelectedProvider":"gemini","ModelIds":{"gemini":"gemini-helium"}}""");
+        Assert.Equal(
+            "gemini-3.8-flash",
+            new SettingsStore(_path).Load().GetModelId("gemini"));
+
+        File.WriteAllText(
+            _path,
+            """{"SelectedProvider":"gemini","ModelIds":{"gemini":"gemini-custom"}}""");
+        Assert.Equal(
+            "gemini-custom",
+            new SettingsStore(_path).Load().GetModelId("gemini"));
+    }
+
+    [Fact]
     public void Load_MissingOrMalformedFile_ReturnsDefaults()
     {
         var store = new SettingsStore(_path);
@@ -140,6 +159,6 @@ public class SettingsStoreTests : IDisposable
         File.WriteAllText(_path, "{ not valid json");
         var malformed = new SettingsStore(_path).Load();
         Assert.Equal("gemini", malformed.SelectedProvider);
-        Assert.Equal("gemini-helium", malformed.GetModelId("gemini"));
+        Assert.Equal("gemini-3.8-flash", malformed.GetModelId("gemini"));
     }
 }

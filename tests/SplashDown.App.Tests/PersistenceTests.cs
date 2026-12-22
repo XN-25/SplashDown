@@ -58,7 +58,7 @@ public class PersistenceTests : IDisposable
         var reloaded = new SettingsStore(_settingsPath).Load();
         Assert.Equal("openrouter", reloaded.SelectedProvider);
         Assert.Equal("custom/model-v1", reloaded.GetModelId("openrouter"));
-        Assert.Equal("gemini-helium", reloaded.GetModelId("gemini"));
+        Assert.Equal("gemini-3.8-flash", reloaded.GetModelId("gemini"));
         Assert.Equal("nvidia/nemotron-3.5-lightning", reloaded.GetModelId("nemotron"));
 
         var json = File.ReadAllText(_settingsPath);

@@ -5,7 +5,7 @@ namespace SplashDown.Cloud.Tests;
 public class EndpointPairingTests
 {
     [Theory]
-    [InlineData("gemini", "gemini-helium", "https://generativelanguage.googleapis.com/v1beta/models")]
+    [InlineData("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/models")]
     [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free", "https://openrouter.ai/api/v1")]
     [InlineData("nemotron", "nvidia/nemotron-3.5-lightning", "https://integrate.api.nvidia.com/v1")]
     public void ValidProviderModelHostPairs_AreAccepted(string provider, string model, string baseUrl)
@@ -30,7 +30,7 @@ public class EndpointPairingTests
             "openrouter",
             new ProviderEndpoint("openrouter", "gemini-helium", "https://openrouter.ai/api/v1")));
 
-        Assert.Contains("Gemini id", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Gemini-native", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -44,6 +44,38 @@ public class EndpointPairingTests
                 "https://generativelanguage.googleapis.com/v1beta/models")));
 
         Assert.Contains("OpenRouter slug", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Gemma4_NativeId_IsAcceptedOnGemini_AndRejectedOnOpenRouter()
+    {
+        EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                "gemma-4-31b-it",
+                "https://generativelanguage.googleapis.com/v1beta/models"));
+
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                "google/gemma-4-31b-it:free",
+                "https://generativelanguage.googleapis.com/v1beta/models")));
+
+        EndpointPairing.Validate(
+            "openrouter",
+            new ProviderEndpoint(
+                "openrouter",
+                "google/gemma-4-31b-it:free",
+                "https://openrouter.ai/api/v1"));
+
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "openrouter",
+            new ProviderEndpoint(
+                "openrouter",
+                "gemma-4-31b-it",
+                "https://openrouter.ai/api/v1")));
     }
 
     [Fact]

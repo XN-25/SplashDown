@@ -52,8 +52,8 @@ public class FreeAutoRouterTests : IDisposable
         await planner.PlanAsync("click the editor", []);
 
         Assert.Equal(3, transport.Requests.Count);
-        Assert.Contains("gemini-helium", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
-        Assert.Contains("gemini-3.5-flash-lite", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("gemini-3.8-flash", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("gemma-4-31b-it", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
         Assert.Contains(
             "\"model\":\"nvidia/nemotron-3.5-lightning:free\"",
             transport.Requests[2].Body,
@@ -61,11 +61,11 @@ public class FreeAutoRouterTests : IDisposable
 
         var tail = runLog.ReadTail(100);
         Assert.Contains(
-            "hop gemini/gemini-helium -> gemini/gemini-3.5-flash-lite reason=429",
+            "hop gemini/gemini-3.8-flash -> gemini/gemma-4-31b-it reason=429",
             tail,
             StringComparison.Ordinal);
         Assert.Contains(
-            "hop gemini/gemini-3.5-flash-lite -> openrouter/nvidia/nemotron-3.5-lightning:free reason=429",
+            "hop gemini/gemma-4-31b-it -> openrouter/nvidia/nemotron-3.5-lightning:free reason=429",
             tail,
             StringComparison.Ordinal);
 
@@ -76,6 +76,28 @@ public class FreeAutoRouterTests : IDisposable
             Assert.DoesNotContain("google/gemini-helium", request.Endpoint.AbsoluteUri, StringComparison.Ordinal);
             Assert.DoesNotContain("google/gemini-helium", request.Body, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task SelectedGemini_Orders38FlashThenGemmaFallback()
+    {
+        var secrets = new FakeSecrets();
+        secrets.Save("gemini", "gemini-key");
+        var settings = new SettingsStore(Path.Combine(_directory, "settings.json"));
+        settings.Settings.SelectedProvider = "gemini";
+        settings.Save();
+        var transport = new SequencedTransport(failuresBeforeSuccess: 1);
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            settings,
+            transport: transport);
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        await planner.PlanAsync("click the editor", []);
+
+        Assert.Equal(2, transport.Requests.Count);
+        Assert.Contains("gemini-3.8-flash", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("gemma-4-31b-it", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
     }
 
     [Fact]

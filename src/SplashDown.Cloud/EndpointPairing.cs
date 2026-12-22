@@ -67,12 +67,23 @@ public static class EndpointPairing
         }
 
         if (!string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase) &&
-            model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) &&
+            IsGeminiNativeModel(model) &&
             !model.Contains('/', StringComparison.Ordinal))
         {
             throw new ArgumentException(
-                $"Model '{model}' is a Gemini id and cannot be sent to '{providerId}'.",
+                $"Model '{model}' is a Gemini-native id and cannot be sent to '{providerId}'.",
                 nameof(endpoint));
         }
+    }
+
+    /// <summary>
+    /// Direct Gemini-host model families: Gemini and Gemma. Vendor-prefixed
+    /// gateway slugs (for example <c>google/gemma-4-31b-it:free</c>) are not
+    /// native ids and are handled by the slash rule instead.
+    /// </summary>
+    private static bool IsGeminiNativeModel(string model)
+    {
+        return model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) ||
+               model.StartsWith("gemma-", StringComparison.OrdinalIgnoreCase);
     }
 }

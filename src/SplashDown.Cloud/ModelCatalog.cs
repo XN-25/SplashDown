@@ -19,8 +19,8 @@ public static class ModelCatalog
         {
             ["gemini"] =
             [
-                "gemini-helium",
-                "gemini-3.5-flash-lite"
+                "gemini-3.8-flash",
+                "gemma-4-31b-it"
             ],
             ["openrouter"] =
             [

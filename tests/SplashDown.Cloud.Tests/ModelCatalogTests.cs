@@ -10,9 +10,9 @@ public class ModelCatalogTests
         var models = ModelCatalog.ModelsFor("gemini");
 
         Assert.Equal(
-            ["gemini-helium", "gemini-3.5-flash-lite"],
+            ["gemini-3.8-flash", "gemma-4-31b-it"],
             models);
-        Assert.Equal("gemini-helium", ModelCatalog.DefaultModel("gemini"));
+        Assert.Equal("gemini-3.8-flash", ModelCatalog.DefaultModel("gemini"));
     }
 
     [Theory]
@@ -37,7 +37,7 @@ public class ModelCatalogTests
         Assert.DoesNotContain("gemini-4-carbon", all);
         Assert.DoesNotContain("gemini-4-neon", all);
         Assert.DoesNotContain("gemini-4-hydrogen", all);
-        Assert.DoesNotContain("gemini-3.8-flash", all);
+        Assert.DoesNotContain("gemini-helium", all);
         Assert.DoesNotContain("google/gemini-helium", all);
         Assert.DoesNotContain("nvidia/nemotron-3.5-super-vl", all);
         Assert.DoesNotContain("deepseek/deepseek-v4.1-flash", all);
@@ -48,7 +48,7 @@ public class ModelCatalogTests
     {
         var models = ModelCatalog.ModelsFor("free-auto");
 
-        Assert.Contains("gemini-helium", models);
+        Assert.Contains("gemini-3.8-flash", models);
         Assert.Contains("nvidia/nemotron-3.5-lightning:free", models);
         Assert.Contains("nvidia/nemotron-3.5-lightning", models);
         Assert.False(ModelCatalog.SupportsThinking("free-auto"));

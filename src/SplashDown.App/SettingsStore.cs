@@ -259,6 +259,14 @@ public sealed class SettingsStore
             }
         }
 
+        // Migrate the removed legacy Gemini id so existing installs do not stay
+        // pinned to a model that no longer exists.
+        if (models.TryGetValue(AiProviderCatalog.Gemini, out var legacyGemini) &&
+            string.Equals(legacyGemini, "gemini-helium", StringComparison.OrdinalIgnoreCase))
+        {
+            models[AiProviderCatalog.Gemini] = "gemini-3.8-flash";
+        }
+
         normalized.ModelIds = models;
         normalized.ThinkingLevel = ModelCatalog.NormalizeThinkingLevel(normalized.ThinkingLevel);
         normalized.Theme = string.IsNullOrWhiteSpace(normalized.Theme) ? "System" : normalized.Theme.Trim();
