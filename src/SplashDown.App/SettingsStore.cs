@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using SplashDown.Cloud;
+using SplashDown.Orchestration;
 
 namespace SplashDown.App;
 
@@ -95,6 +96,10 @@ public sealed class AppSettings
     public bool OpenAtLogin { get; set; }
 
     public bool VoiceEnabled { get; set; }
+
+    public string SpeakReplies { get; set; } = SpeakRepliesMode.WhenSpokenTo;
+
+    public string VoiceShortcut { get; set; } = "Ctrl+Alt+V";
 
     public string AskBefore { get; set; } = "Moving, sending, buying, deleting";
 
@@ -276,6 +281,10 @@ public sealed class SettingsStore
             ? "Ctrl+Alt+Space"
             : normalized.Shortcut.Trim();
         normalized.ShowIn = string.IsNullOrWhiteSpace(normalized.ShowIn) ? "Both" : normalized.ShowIn.Trim();
+        normalized.SpeakReplies = SpeakRepliesMode.Normalize(normalized.SpeakReplies);
+        normalized.VoiceShortcut = string.IsNullOrWhiteSpace(normalized.VoiceShortcut)
+            ? "Ctrl+Alt+V"
+            : normalized.VoiceShortcut.Trim();
         normalized.AskBefore = string.IsNullOrWhiteSpace(normalized.AskBefore)
             ? "Moving, sending, buying, deleting"
             : normalized.AskBefore.Trim();

@@ -28,6 +28,8 @@ public class HybridLiveOrchestratorTests
         public bool Closed { get; private set; }
         public List<string> SentTexts { get; } = [];
         public List<byte[]> SentFrames { get; } = [];
+        public List<byte[]> SentAudioChunks { get; } = [];
+        public int AudioStreamEnds { get; private set; }
         public List<IReadOnlyList<LiveToolResult>> ToolResponses { get; } = [];
 
         public void Enqueue(params LiveServerEvent?[] events)
@@ -59,6 +61,21 @@ public class HybridLiveOrchestratorTests
         public Task SendImageFrameAsync(byte[] imageBytes, string mimeType = "image/jpeg", CancellationToken ct = default)
         {
             SentFrames.Add(imageBytes);
+            return Task.CompletedTask;
+        }
+
+        public Task SendAudioChunkAsync(
+            byte[] pcmBytes,
+            string mimeType = "audio/pcm;rate=16000",
+            CancellationToken ct = default)
+        {
+            SentAudioChunks.Add(pcmBytes);
+            return Task.CompletedTask;
+        }
+
+        public Task SendAudioStreamEndAsync(CancellationToken ct = default)
+        {
+            AudioStreamEnds++;
             return Task.CompletedTask;
         }
 
@@ -170,6 +187,16 @@ public class HybridLiveOrchestratorTests
         }
     }
 
+    private sealed class FakeAudioPlayer : IAudioPlayer
+    {
+        public List<byte[]> Enqueued { get; } = [];
+        public int Stops { get; private set; }
+
+        public void EnqueuePcm24k(byte[] pcmBytes) => Enqueued.Add(pcmBytes);
+
+        public void Stop() => Stops++;
+    }
+
     private sealed class Harness
     {
         public Harness(
@@ -185,7 +212,9 @@ public class HybridLiveOrchestratorTests
             CapturedWindow? window = null,
             IGoalJudge? judge = null,
             FakeGrounding? groundingService = null,
-            IRescuePlanner? rescuePlanner = null)
+            IRescuePlanner? rescuePlanner = null,
+            IAudioPlayer? audioPlayer = null,
+            string speakReplies = SpeakRepliesMode.WhenSpokenTo)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -231,7 +260,9 @@ public class HybridLiveOrchestratorTests
                 utcNow: () => Now,
                 liveCooldown: TimeSpan.FromMinutes(5),
                 judge: judge,
-                rescuePlanner: rescuePlanner);
+                rescuePlanner: rescuePlanner,
+                audioPlayer: audioPlayer,
+                getSpeakRepliesMode: () => speakReplies);
         }
 
         public FakeHud Hud { get; }
@@ -977,6 +1008,129 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("status=live-done", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task VoicePrompt_SendsPcmChunks_CapturesInputTranscript_PlaysAudioReply_AndPassesTranscriptToJudge()
+    {
+        var judge = new FakeGoalJudge();
+        var player = new FakeAudioPlayer();
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent(
+                    null,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    InputTranscript: "open notepad",
+                    AudioPcmBytes: new byte[] { 9, 8, 7 }),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            judge: judge,
+            audioPlayer: player);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Orchestrator.SubmitVoiceAudio(new byte[70000]);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, harness.Live.SentAudioChunks.Count);
+        Assert.Equal(70000, harness.Live.SentAudioChunks.Sum(chunk => chunk.Length));
+        Assert.Equal(1, harness.Live.AudioStreamEnds);
+        var judgmentCall = Assert.Single(judge.Calls);
+        Assert.Equal("open notepad", judgmentCall.Goal);
+        Assert.Single(player.Enqueued);
+        Assert.Equal(new byte[] { 9, 8, 7 }, player.Enqueued[0]);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("voice-transcript=\"open notepad\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TypedPrompt_WithSpeakModeWhenSpokenTo_DoesNotCallAudioPlayer()
+    {
+        var player = new FakeAudioPlayer();
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent(
+                    null,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    AudioPcmBytes: new byte[] { 1, 2 }),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            audioPlayer: player);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(player.Enqueued);
+    }
+
+    [Fact]
+    public async Task TypedPrompt_WithSpeakModeAlways_PlaysAudioPlayer()
+    {
+        var player = new FakeAudioPlayer();
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent(
+                    null,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    AudioPcmBytes: new byte[] { 1, 2 }),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            audioPlayer: player,
+            speakReplies: SpeakRepliesMode.Always);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(player.Enqueued);
+    }
+
+    [Fact]
+    public async Task VoicePrompt_WithSpeakModeOff_DoesNotCallAudioPlayer()
+    {
+        var player = new FakeAudioPlayer();
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent(
+                    null,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    InputTranscript: "open notepad",
+                    AudioPcmBytes: new byte[] { 1, 2 }),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            audioPlayer: player,
+            speakReplies: SpeakRepliesMode.Off);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Orchestrator.SubmitVoiceAudio(new byte[100]);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(player.Enqueued);
     }
 
     private static LiveServerContentEvent TextTurn(string text)

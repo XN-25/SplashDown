@@ -40,7 +40,7 @@ Runtime flow:
 - Planner is PROVIDER-AGNOSTIC: Gemini Helium (default), OpenRouter (gateway to Nemotron/DeepSeek/etc.), Nemotron direct. No paid Gemini Neon. Fallback chain on rate-limit/error.
 - Video is CAPABILITY-GATED: only Gemini adapters may send video; non-Gemini adapters NEVER send video (use stills). Core pipeline runs on screenshots everywhere.
 - Executor is DIRECT-FIRST HYBRID: prefer API/protocol/COM, then vetted parameterized launch/command, then UIA, then Win32, then SendInput/clipboard, then vision coords. Commands come from a SAFE CATALOG of structured intents; NEVER raw model shell.
-- Voice = push-to-talk via ON-DEVICE STT -> text (works with every provider). Gemini Live/Duplex optional premium path only.
+- Voice = native Gemini 4 Live audio (push-to-talk 16 kHz mono PCM in, `inputAudioTranscription`, 24 kHz mono PCM replies out). Reply playback is conditional on SpeakReplies (`Always` / `When spoken to` / `Off`); typed prompts stay silent by default. Win32 `waveIn`/`waveOut` only, no new packages.
 - Capture hygiene: per-window capture of target app only; exclude OpenCode/terminal/IDE/own HUD; redact sensitive regions.
 - Orchestrator owns subagent/parallel structure; model fills turns. SafetyPolicy + SettleWatcher + verification stay deterministic authority.
 
@@ -80,3 +80,10 @@ Runtime flow:
 - Groq: `openai/gpt-oss-120b` is a text-only OpenAI-compatible adapter on `https://api.groq.com/openai/v1` (`SupportsImages=false`). `ProviderRouter` skips a text-only adapter when grounding is empty (`[router] skip groq/openai/gpt-oss-120b reason=no-grounding-for-text-only-model`) and otherwise sends a copy with no screenshots or video. `EndpointPairing` rejects Gemini-native ids on Groq and the Groq id on any other provider.
 - Decision 2 difficulty routing: before Live, the Judge classifies the goal (`Simple`/`Hard`) and the result is logged as `[judge] difficulty=...`. Hard goals receive `[Planner Strategy: complex multi-step goal - check tabs systematically and scroll down before switching]` and a two-failure Live budget; if Live is unavailable or cooling down the REST Doer handles the goal directly.
 - Hydrogen Rescue: `IRescuePlanner` is a one-shot recovery boundary. After two Doer failures (once per goal) the orchestrator logs `[rescue] invoking gemini-4-hydrogen after failures=2` and passes a fresh annotated frame, grounding, history and failure reasons. Returned intents still flow through SafetyPolicy -> ActionExecutor -> SettleWatcher -> verification and the Judge re-checks completion. `gemini-4-hydrogen` is accepted by `EndpointPairing` only with the rescue flag, is absent from `ModelCatalog`, and never enters provider rotation.
+## S-017: Native Gemini 4 Live Voice Mode
+- Audio input: the Live setup enables `inputAudioTranscription`; captured 16 kHz mono 16-bit PCM is streamed as `realtimeInput.audio` chunks (32 KB) followed by `realtimeInput.audioStreamEnd`. `GeminiLiveClient` logs only chunk byte counts, never PCM or base64.
+- Input transcript: `serverContent.inputTranscription.text` accumulates into the active goal, so the Decision 2 Judge, Live-to-Doer escalation and run log all use the spoken command instead of a placeholder.
+- Output audio: inline `audio/*` base64 is decoded into `AudioPcmBytes` (malformed base64 is dropped, never surfaced). Playback uses winmm `waveOut` at 24 kHz mono 16-bit through a background drain queue with immediate `waveOutReset` on stop.
+- Playback policy: `SpeakReplies` is `Always`, `When spoken to` (default; typed prompts stay silent) or `Off`. The setting persists in settings.json and is normalized on load.
+- Capture/UI: Ctrl+Alt+V (registered when Voice is enabled) or the HUD mic button starts/stops `waveIn` capture at 16 kHz; a second press sends the PCM, and Esc cancels. Missing microphones show a friendly message and never crash.
+- Privacy: API keys, audio bytes and base64 audio never reach the run log.

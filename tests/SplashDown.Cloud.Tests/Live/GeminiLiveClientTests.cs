@@ -231,6 +231,67 @@ public class GeminiLiveClientTests
     }
 
     [Fact]
+    public async Task BuildSetupMessage_IncludesInputAudioTranscription_ByDefault()
+    {
+        var socket = new FakeLiveWebSocket();
+        await using var client = CreateConnectedClient(socket, new RecordingRunLog());
+
+        using var setup = JsonDocument.Parse(Assert.Single(socket.Sent));
+        var root = setup.RootElement.GetProperty("setup");
+        Assert.True(root.TryGetProperty("inputAudioTranscription", out _));
+        Assert.True(root.TryGetProperty("outputAudioTranscription", out _));
+    }
+
+    [Fact]
+    public async Task BuildAudioInputMessage_And_StreamEnd_SerializeExpectedRealtimeInput()
+    {
+        var socket = new FakeLiveWebSocket();
+        var runLog = new RecordingRunLog();
+        await using var client = CreateConnectedClient(socket, runLog);
+        var pcm = new byte[] { 1, 2, 3, 4 };
+
+        await client.SendAudioChunkAsync(pcm);
+
+        using var audio = JsonDocument.Parse(socket.Sent[^1]);
+        var input = audio.RootElement.GetProperty("realtimeInput").GetProperty("audio");
+        Assert.Equal("audio/pcm;rate=16000", input.GetProperty("mimeType").GetString());
+        Assert.Equal(Convert.ToBase64String(pcm), input.GetProperty("data").GetString());
+
+        await client.SendAudioStreamEndAsync();
+        using var end = JsonDocument.Parse(socket.Sent[^1]);
+        Assert.True(
+            end.RootElement
+                .GetProperty("realtimeInput")
+                .GetProperty("audioStreamEnd")
+                .GetBoolean());
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => client.SendAudioChunkAsync(Array.Empty<byte>()));
+
+        var logs = string.Join("\n", runLog.Lines);
+        Assert.DoesNotContain(Convert.ToBase64String(pcm), logs, StringComparison.Ordinal);
+        Assert.Contains(logs.Split('\n'), line => line.Contains("bytes=4", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ParseServerContent_ExtractsInputTranscript_And_AudioPcmBytes()
+    {
+        var socket = new FakeLiveWebSocket();
+        await using var client = CreateConnectedClient(socket, new RecordingRunLog());
+        socket.Enqueue(
+            """{"serverContent":{"inputTranscription":{"text":"open notepad"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQIDBA=="}}]},"turnComplete":true}}""",
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"not-base64!!"}}]}}}""");
+
+        var content = Assert.IsType<LiveServerContentEvent>(await client.ReceiveEventAsync());
+        Assert.Equal("open notepad", content.InputTranscript);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, content.AudioPcmBytes);
+
+        var malformed = Assert.IsType<LiveServerContentEvent>(await client.ReceiveEventAsync());
+        Assert.True(malformed.HasAudioChunk);
+        Assert.Null(malformed.AudioPcmBytes);
+    }
+
+    [Fact]
     public async Task SendImageFrame_SerializesRealtimeInputVideoBase64_AndRejectsEmptyBytes()
     {
         var socket = new FakeLiveWebSocket();

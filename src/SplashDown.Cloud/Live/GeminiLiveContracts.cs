@@ -41,6 +41,8 @@ public sealed class GeminiLiveOptions
 
     public bool EnableOutputTranscription { get; init; } = true;
 
+    public bool EnableInputTranscription { get; init; } = true;
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
 }
 
@@ -57,7 +59,9 @@ public sealed record LiveServerContentEvent(
     bool HasAudioChunk,
     bool TurnComplete,
     bool Interrupted,
-    string? InteractionStatus) : LiveServerEvent;
+    string? InteractionStatus,
+    string? InputTranscript = null,
+    byte[]? AudioPcmBytes = null) : LiveServerEvent;
 
 public sealed record LiveGoAwayEvent(string? TimeLeft) : LiveServerEvent;
 
@@ -76,6 +80,19 @@ public interface ILiveSession : IAsyncDisposable
     Task SendRealtimeTextAsync(string text, CancellationToken ct = default);
 
     Task SendImageFrameAsync(byte[] imageBytes, string mimeType = "image/jpeg", CancellationToken ct = default);
+
+    Task SendAudioChunkAsync(
+        byte[] pcmBytes,
+        string mimeType = "audio/pcm;rate=16000",
+        CancellationToken ct = default)
+    {
+        return Task.CompletedTask;
+    }
+
+    Task SendAudioStreamEndAsync(CancellationToken ct = default)
+    {
+        return Task.CompletedTask;
+    }
 
     Task SendToolResponsesAsync(IEnumerable<LiveToolResult> results, CancellationToken ct = default);
 

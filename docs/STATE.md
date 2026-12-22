@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-016b - Decisions API v1beta Schema Fix + Unverified Done Guard + Set-of-Marks Interactive Priority Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 598/598 passed across 8 test projects)
+- Phase: S-017 - Native Gemini 4 Live Voice Mode (Ctrl+Alt+V, mic button, input transcription, 24kHz playback, SpeakReplies) Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 606/606 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -63,6 +63,8 @@
 
 - S-016b: Decisions API v1beta schema fix + unverified done guard + Set-of-Marks interactive priority - `GeminiDecisionClient` now sends Decisions API v1beta snake_case parts: every text input is `{type:"text",text}` and every image is `{type:"image",data,mime_type}` (never bare strings, `inlineData` or `mimeType`), and the difficulty `choice` question uses a `criteria` map instead of a `choices` array, fixing the HTTP 400s seen from the Decision 2 judge. The Live `done` path tracks `anyActionVerified` and never reports `live-done` when the Judge returned `WasEvaluated=false` and no action succeeded/verified (or the last action failed / no action ran), escalating with `reason=judge-unavailable`; `DecideRestCompletionAsync` applies the same rule with per-goal failure/verified-success tracking instead of silently reporting `Done.`. `SetOfMarksAnnotator` caps at 80 tags and scores UIA text inputs `+6`, other interactive UIA controls `+4`, non-empty names `+1`, and OCR elements only `+1`, so tiny OCR labels can no longer displace real textboxes/buttons; badge font scale is 2/1. Offline tests cover the exact wire vocabulary, OCR-vs-UIA priority, the 80 cap and the unverified-done escalation; an opt-in `SPLASHDOWN_DECISION_SMOKE` smoke test stays skipped by default. Build 0 warnings/0 errors; 598/598 tests passed; no new NuGet packages.
 
+- S-017: Native Gemini 4 Live voice mode - Live setup enables `inputAudioTranscription`; `ILiveSession` gains `SendAudioChunkAsync`/`SendAudioStreamEndAsync` (default no-ops) and `GeminiLiveClient` sends realtime 16 kHz PCM chunks plus stream-end while logging only byte counts. `LiveServerContentEvent` gains trailing `InputTranscript`/`AudioPcmBytes`, parsed from `serverContent.inputTranscription.text` and inline `audio/*` base64 (malformed base64 becomes null). New `VoiceContracts` define `IAudioRecorder`, `IAudioPlayer` and `SpeakRepliesMode`; `Win32AudioRecorder` captures 16 kHz mono 16-bit via winmm waveIn (30 s cap, friendly no-mic error) and `Win32AudioPlayer` drains 24 kHz mono PCM through waveOut with immediate `waveOutReset` on stop and silent failure. `Orchestrator.SubmitVoiceAudio` queues voice on the same prompt queue as text; voice prompts stream 32 KB chunks, accumulate input transcription into the goal used by the Judge/escalation/log, and play reply PCM only per `SpeakReplies` (`Always`, `When spoken to`, `Off`; typed prompts stay silent by default). HUD adds a Voice mic button, a Speak replies row and Ctrl+Alt+V registration (when voice is enabled), with Listening/Thinking states and Esc cancellation; bootstrapper wires the player and `VoiceAudioSubmitted` to the orchestrator. Offline tests cover the wire shapes, transcript/PCM parsing, malformed base64, voice chunking/transcript-to-judge/playback modes and settings persistence. Build 0 warnings/0 errors; 606/606 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -74,4 +76,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-016b complete.
+- S-017 complete.

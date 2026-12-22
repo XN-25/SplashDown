@@ -375,6 +375,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 judgeKeyStore,
                 diagnostics);
 
+        var audioPlayer = new Audio.Win32AudioPlayer();
         var orchestrator = new Orchestrator(
             hud,
             grounding,
@@ -406,7 +407,10 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             },
             minPostActionSettle: TimeSpan.FromMilliseconds(350),
             judge: judge,
-            rescuePlanner: rescuePlanner);
+            rescuePlanner: rescuePlanner,
+            audioPlayer: audioPlayer,
+            getSpeakRepliesMode: () => settings.Settings.SpeakReplies);
+        hudWindow.VoiceAudioSubmitted += pcm => orchestrator.SubmitVoiceAudio(pcm);
 
         return new OrchestratorBootstrapper(
             orchestrator,

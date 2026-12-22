@@ -36,6 +36,8 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IGeminiLiveSessionFactory? _liveSessionFactory;
     private readonly IGoalJudge? _judge;
     private readonly IRescuePlanner? _rescuePlanner;
+    private readonly IAudioPlayer? _audioPlayer;
+    private readonly Func<string>? _getSpeakRepliesMode;
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _liveCooldown;
@@ -68,7 +70,7 @@ public sealed class Orchestrator : IOrchestrator
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
-    private readonly Queue<string> _pendingPrompts = new();
+    private readonly Queue<QueuedPrompt> _pendingPrompts = new();
     private readonly SemaphoreSlim _promptSignal = new(0);
     private readonly List<ExecutionReceipt> _receipts = new();
 
@@ -97,7 +99,9 @@ public sealed class Orchestrator : IOrchestrator
         TimeSpan? liveCooldown = null,
         TimeSpan? minPostActionSettle = null,
         IGoalJudge? judge = null,
-        IRescuePlanner? rescuePlanner = null)
+        IRescuePlanner? rescuePlanner = null,
+        IAudioPlayer? audioPlayer = null,
+        Func<string>? getSpeakRepliesMode = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -114,6 +118,8 @@ public sealed class Orchestrator : IOrchestrator
         _liveSessionFactory = liveSessionFactory;
         _judge = judge;
         _rescuePlanner = rescuePlanner;
+        _audioPlayer = audioPlayer;
+        _getSpeakRepliesMode = getSpeakRepliesMode;
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _liveCooldown = liveCooldown ?? TimeSpan.FromMinutes(5);
@@ -135,6 +141,21 @@ public sealed class Orchestrator : IOrchestrator
     public void ResetLiveCooldown()
     {
         _liveCooldownUntil = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// "Always" speaks every reply, "When spoken to" only speaks answers to
+    /// voice prompts (typed prompts stay silent), and "Off" never speaks.
+    /// </summary>
+    private bool ShouldSpeakReply(bool isVoicePrompt)
+    {
+        var mode = SpeakRepliesMode.Normalize(_getSpeakRepliesMode?.Invoke());
+        return mode switch
+        {
+            SpeakRepliesMode.Always => true,
+            SpeakRepliesMode.Off => false,
+            _ => isVoicePrompt
+        };
     }
 
     private bool IsPlannerAvailable =>
@@ -189,6 +210,7 @@ public sealed class Orchestrator : IOrchestrator
 
     public async Task StopAsync()
     {
+        _audioPlayer?.Stop();
         if (!_started)
         {
             return;
@@ -253,20 +275,27 @@ public sealed class Orchestrator : IOrchestrator
                 break;
             }
 
-            while (TryDequeuePrompt(out var command))
+            while (TryDequeuePrompt(out var queued))
             {
                 if (ct.IsCancellationRequested)
                 {
                     return;
                 }
 
-                await ProcessPromptAsync(command, ct).ConfigureAwait(false);
+                await ProcessPromptAsync(queued, ct).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task ProcessPromptAsync(string command, CancellationToken loopCt)
+    private Task ProcessPromptAsync(string command, CancellationToken loopCt)
     {
+        return ProcessPromptAsync(new QueuedPrompt(command), loopCt);
+    }
+
+    private async Task ProcessPromptAsync(QueuedPrompt queued, CancellationToken loopCt)
+    {
+        var command = queued.Text;
+        var isVoicePrompt = queued.VoicePcm is { Length: > 0 };
         using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(loopCt);
         lock (_sync)
         {
@@ -290,7 +319,9 @@ public sealed class Orchestrator : IOrchestrator
             var targetHwnd = IntPtr.Zero;
             IReadOnlyList<UIElement>? groundings = null;
 
-            if (_localRouter.TryRoute(command, out var localIntents) && localIntents.Count > 0)
+            if (!isVoicePrompt &&
+                _localRouter.TryRoute(command, out var localIntents) &&
+                localIntents.Count > 0)
             {
                 // Local-first: a known simple directive never calls the cloud
                 // planner, so it works offline. It still goes through the
@@ -330,7 +361,12 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
-                await ProcessCloudGoalAsync(command, ct).ConfigureAwait(false);
+                await ProcessCloudGoalAsync(
+                        command,
+                        ct,
+                        queued.VoicePcm,
+                        isVoicePrompt)
+                    .ConfigureAwait(false);
                 terminalHandled = true;
                 return;
             }
@@ -453,26 +489,45 @@ public sealed class Orchestrator : IOrchestrator
     private sealed record LiveGoalOutcome(
         LiveGoalResult Result,
         List<string>? History = null,
-        IntPtr TargetHwnd = default);
+        IntPtr TargetHwnd = default,
+        string? GoalOverride = null);
 
     private sealed record LiveIntentResult(
         ExecutionReceipt? Receipt,
         LiveGoalOutcome? Terminal,
         bool FrameUpdated = false);
 
+    private sealed record QueuedPrompt(string Text, byte[]? VoicePcm = null);
+
     /// <summary>
     /// Chooses the hybrid Live actor when eligible, otherwise the REST planner.
     /// Any Live failure falls back to REST so the user's goal still completes.
     /// </summary>
-    private async Task ProcessCloudGoalAsync(string goal, CancellationToken ct)
+    private async Task ProcessCloudGoalAsync(
+        string goal,
+        CancellationToken ct,
+        byte[]? initialVoicePcm = null,
+        bool isVoicePrompt = false)
     {
         var liveEligible = _liveSessionFactory is not null &&
                            (_isLivePreferred?.Invoke() ?? true);
 
+        if (isVoicePrompt && (!liveEligible || _utcNow() < _liveCooldownUntil))
+        {
+            // Voice needs Live; never silently drop the captured audio.
+            _runLog?.Log("live", "voice prompt unavailable; live not ready");
+            _runLog?.Log("result", "status=service-busy");
+            var busy = StatusNarrator.For(StatusPhase.ServiceBusy);
+            RaiseStatus(busy);
+            _hudAdapter.SetIdle(busy);
+            return;
+        }
+
         // Decision 2: classify difficulty before the Live actor starts so Hard
         // goals get explicit explore guidance and a tighter fail threshold.
+        // Voice goals have no transcript yet and are classified after Live.
         var difficulty = TaskDifficulty.Simple;
-        if (_judge is not null && _liveSessionFactory is not null)
+        if (!isVoicePrompt && _judge is not null && _liveSessionFactory is not null)
         {
             var (initialFrame, _) = CaptureTargetWindow(IntPtr.Zero);
             if (initialFrame is not null)
@@ -513,11 +568,20 @@ public sealed class Orchestrator : IOrchestrator
             return;
         }
 
-        var outcome = await TryRunLiveHybridGoalAsync(effectiveGoal, difficulty, ct)
+        var outcome = await TryRunLiveHybridGoalAsync(
+                effectiveGoal,
+                difficulty,
+                ct,
+                initialVoicePcm,
+                isVoicePrompt)
             .ConfigureAwait(false);
         if (outcome.Result == LiveGoalResult.FallbackToRest)
         {
-            await ProcessRestGoalAsync(effectiveGoal, ct, outcome.History, outcome.TargetHwnd)
+            await ProcessRestGoalAsync(
+                    outcome.GoalOverride ?? effectiveGoal,
+                    ct,
+                    outcome.History,
+                    outcome.TargetHwnd)
                 .ConfigureAwait(false);
         }
     }
@@ -529,7 +593,9 @@ public sealed class Orchestrator : IOrchestrator
     private async Task<LiveGoalOutcome> TryRunLiveHybridGoalAsync(
         string goal,
         TaskDifficulty difficulty,
-        CancellationToken ct)
+        CancellationToken ct,
+        byte[]? initialVoicePcm = null,
+        bool isVoicePrompt = false)
     {
         var (captured, targetHwnd) = CaptureTargetWindow(IntPtr.Zero);
         LogCapture("live", captured, targetHwnd);
@@ -582,6 +648,21 @@ public sealed class Orchestrator : IOrchestrator
                     ct)
                 .ConfigureAwait(false);
 
+            if (initialVoicePcm is { Length: > 0 })
+            {
+                const int voiceChunkBytes = 32 * 1024;
+                for (var offset = 0; offset < initialVoicePcm.Length; offset += voiceChunkBytes)
+                {
+                    var length = Math.Min(voiceChunkBytes, initialVoicePcm.Length - offset);
+                    var chunk = new byte[length];
+                    Array.Copy(initialVoicePcm, offset, chunk, 0, length);
+                    await session.SendAudioChunkAsync(chunk, ct: ct).ConfigureAwait(false);
+                }
+
+                await session.SendAudioStreamEndAsync(ct).ConfigureAwait(false);
+                _runLog?.Log("live", $"voice-input sent bytes={initialVoicePcm.Length}");
+            }
+
             var consecutiveFailures = 0;
             var nudgeSent = false;
             var completionNudged = false;
@@ -597,6 +678,7 @@ public sealed class Orchestrator : IOrchestrator
                 ? 2
                 : MaxLiveConsecutiveFailures;
             var transcript = new StringBuilder();
+            var voiceTranscript = new StringBuilder();
             var turns = 0;
             var events = 0;
 
@@ -756,7 +838,8 @@ public sealed class Orchestrator : IOrchestrator
                 return new LiveGoalOutcome(
                     LiveGoalResult.FallbackToRest,
                     history,
-                    targetHwnd);
+                    targetHwnd,
+                    isVoicePrompt ? goal : null);
             }
 
             LiveGoalOutcome FinishLiveFailure(string logStatus, string reason)
@@ -801,6 +884,22 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     case LiveServerContentEvent content:
                     {
+                        if (!string.IsNullOrEmpty(content.InputTranscript))
+                        {
+                            voiceTranscript.Append(content.InputTranscript);
+                            var spoken = voiceTranscript.ToString().Trim();
+                            goal = string.IsNullOrWhiteSpace(spoken) ? "Voice command" : spoken;
+                            _runLog?.Log(
+                                "live",
+                                $"voice-transcript=\"{Truncate(goal, 200)}\"");
+                        }
+
+                        if (ShouldSpeakReply(isVoicePrompt) &&
+                            content.AudioPcmBytes is { Length: > 0 } replyPcm)
+                        {
+                            _audioPlayer?.EnqueuePcm24k(replyPcm);
+                        }
+
                         AppendLiveText(transcript, content);
                         if (!content.TurnComplete)
                         {
@@ -2735,7 +2834,7 @@ public sealed class Orchestrator : IOrchestrator
 
         lock (_sync)
         {
-            _pendingPrompts.Enqueue(userCommand);
+            _pendingPrompts.Enqueue(new QueuedPrompt(userCommand));
         }
 
         try
@@ -2760,6 +2859,7 @@ public sealed class Orchestrator : IOrchestrator
 
     private void OnStopRequested()
     {
+        _audioPlayer?.Stop();
         CancellationTokenSource? execution;
         TaskCompletionSource<bool>? confirmation;
         lock (_sync)
@@ -2798,19 +2898,45 @@ public sealed class Orchestrator : IOrchestrator
         _hudAdapter.SetIdle(status);
     }
 
-    private bool TryDequeuePrompt(out string command)
+    private bool TryDequeuePrompt(out QueuedPrompt queued)
     {
         lock (_sync)
         {
             if (_pendingPrompts.Count > 0)
             {
-                command = _pendingPrompts.Dequeue();
+                queued = _pendingPrompts.Dequeue();
                 return true;
             }
         }
 
-        command = string.Empty;
+        queued = new QueuedPrompt(string.Empty);
         return false;
+    }
+
+    /// <summary>
+    /// Enqueues captured 16 kHz PCM on the same queue as typed prompts so
+    /// voice and text can never run at the same time.
+    /// </summary>
+    public void SubmitVoiceAudio(byte[] pcm16kBytes)
+    {
+        if (pcm16kBytes is null || pcm16kBytes.Length == 0)
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            _pendingPrompts.Enqueue(new QueuedPrompt(string.Empty, pcm16kBytes.ToArray()));
+        }
+
+        try
+        {
+            _promptSignal.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Guarded defensively; default max count cannot overflow.
+        }
     }
 
     private void RecordReceipt(ExecutionReceipt receipt)

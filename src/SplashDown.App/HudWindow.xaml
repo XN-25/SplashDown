@@ -504,6 +504,25 @@
                             Orientation="Horizontal"
                             Spacing="4">
                             <Button
+                                x:Name="VoiceButton"
+                                AutomationProperties.Name="Voice"
+                                Click="VoiceButton_Click"
+                                Width="32"
+                                Height="32"
+                                Padding="4"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource HudIconButtonStyle}"
+                                Visibility="Collapsed">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    FontSize="16"
+                                    Width="16"
+                                    Height="16"
+                                    Glyph="&#xE720;"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                            </Button>
+                            <Button
                                 x:Name="SettingsToggleButton"
                                 AutomationProperties.Name="Settings"
                                 Click="OnSettingsToggle_Click"
@@ -651,6 +670,23 @@
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Voice" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
                                             <TextBlock x:Name="VoiceValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Off" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    Tag="speakReplies"
+                                    Click="SpeakRepliesSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Speak replies" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock x:Name="SpeakRepliesValueText" Style="{StaticResource SettingsRowValueStyle}" Text="When spoken to" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>

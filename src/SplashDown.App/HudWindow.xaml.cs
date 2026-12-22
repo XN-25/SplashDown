@@ -75,6 +75,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const uint WmHotkey = 0x0312;
     private const int VkEscape = 0x1B;
     private const int HotkeyId = 0x5344;
+    private const int VoiceHotkeyId = 0x5345;
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private const uint VoiceVirtualKey = 0x56; // V
     private const int GclpHbrBackground = -10;
     private const int NullBrush = 5;
 
@@ -111,6 +115,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private double _borderTracePerimeter = -1;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
+    private bool _voiceHotkeyRegistered;
+    private readonly Audio.Win32AudioRecorder _voiceRecorder = new();
     private bool _isWorking;
     private bool _isShown;
     private bool _rocketFallbackApplied;
@@ -151,6 +157,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? PromptSubmitted;
+
+    public event Action<byte[]>? VoiceAudioSubmitted;
     public event Action? StopRequested;
     // Retained but no longer raised by the HUD; settings are opened via the system tray / main window in a future task.
 #pragma warning disable CS0067 // Intentionally unused until the tray/main-window settings flow lands.
@@ -192,6 +200,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         RemoveWindowBackgroundBrush();
         SubclassWindowProc();
         RegisterGlobalHotkey();
+        UpdateVoiceHotkey();
         InstallWinEventHooks();
 
         _hotkeyToolTip = new ToolTip
@@ -227,6 +236,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _settingsStore = settingsStore;
         _settings = settingsStore.Settings;
         ApplySettingsToUi();
+        UpdateVoiceHotkey();
     }
 
     /// <summary>
@@ -694,6 +704,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ? Visibility.Visible
             : Visibility.Collapsed;
         SettingsToggleButton.Visibility = state == HudState.ExpandedInput
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        VoiceButton.Visibility = state == HudState.ExpandedInput && !_isRunning
             ? Visibility.Visible
             : Visibility.Collapsed;
         ConfirmButton.Visibility = state == HudState.ExpandedConfirm
@@ -1258,7 +1271,75 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         _settings.VoiceEnabled = !_settings.VoiceEnabled;
         PersistSettings();
+        UpdateVoiceHotkey();
         ApplySettingsToUi();
+    }
+
+    private void SpeakRepliesSetting_Click(object sender, RoutedEventArgs e)
+    {
+        var current = SpeakRepliesMode.Normalize(_settings.SpeakReplies);
+        _settings.SpeakReplies = current switch
+        {
+            SpeakRepliesMode.WhenSpokenTo => SpeakRepliesMode.Always,
+            SpeakRepliesMode.Always => SpeakRepliesMode.Off,
+            _ => SpeakRepliesMode.WhenSpokenTo
+        };
+        PersistSettings();
+        ApplySettingsToUi();
+    }
+
+    private void VoiceButton_Click(object sender, RoutedEventArgs e)
+    {
+        ToggleVoiceCapture();
+    }
+
+    /// <summary>
+    /// Push-to-talk: first press starts the mic and shows a listening state,
+    /// second press sends the PCM, and Esc cancels cleanly.
+    /// </summary>
+    private void ToggleVoiceCapture()
+    {
+        if (_voiceRecorder.IsRecording)
+        {
+            var pcm = _voiceRecorder.StopAndGetPcm16k();
+            SetRunning("Thinking…");
+            _runLog?.Log("voice", $"captured bytes={pcm.Length}");
+            if (pcm.Length > 0)
+            {
+                VoiceAudioSubmitted?.Invoke(pcm);
+            }
+
+            return;
+        }
+
+        if (!_voiceRecorder.TryStart(out var error))
+        {
+            var message = error ?? "No working microphone found.";
+            _runLog?.Log("voice", $"start failed reason=\"{message}\"");
+            SetStatus(message, HudStatusColors.Error);
+            return;
+        }
+
+        _runLog?.Log("voice", "listening");
+        SetRunning("Listening… (Ctrl+Alt+V to send)");
+    }
+
+    private void UpdateVoiceHotkey()
+    {
+        var shouldRegister = _settings.VoiceEnabled;
+        if (shouldRegister && !_voiceHotkeyRegistered)
+        {
+            _voiceHotkeyRegistered = RegisterHotKey(
+                _hwnd,
+                VoiceHotkeyId,
+                ModControl | ModAlt,
+                VoiceVirtualKey);
+        }
+        else if (!shouldRegister && _voiceHotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, VoiceHotkeyId);
+            _voiceHotkeyRegistered = false;
+        }
     }
 
     private void AskBeforeSetting_Click(object sender, RoutedEventArgs e)
@@ -1348,6 +1429,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             YourAiValueText.Text =
                 $"{AiProviderCatalog.DisplayName(provider)} \u00B7 {_settings.GetModelId(provider)}";
             VoiceValueText.Text = _settings.VoiceEnabled ? "On" : "Off";
+            SpeakRepliesValueText.Text = SpeakRepliesMode.Normalize(_settings.SpeakReplies);
             AskBeforeValueText.Text = _settings.AskBefore;
             AccessValueText.Text = _settings.Access;
             ShortcutValueText.Text = _settings.Shortcut;
@@ -2072,6 +2154,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return IntPtr.Zero;
         }
 
+        if (msg == WmHotkey && wParam.ToInt64() == VoiceHotkeyId)
+        {
+            ToggleVoiceCapture();
+            return IntPtr.Zero;
+        }
+
+        if (msg == WmKeyDown && wParam.ToInt32() == VkEscape &&
+            _voiceRecorder.IsRecording)
+        {
+            _voiceRecorder.Cancel();
+            ClearRunning();
+            SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+            return IntPtr.Zero;
+        }
+
         if (msg == WmKeyDown && wParam.ToInt32() == VkEscape)
         {
             if (_isRunning)
@@ -2145,6 +2242,14 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             _ = UnregisterHotKey(_hwnd, HotkeyId);
             _hotkeyRegistered = false;
         }
+
+        if (_voiceHotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, VoiceHotkeyId);
+            _voiceHotkeyRegistered = false;
+        }
+
+        _voiceRecorder.Dispose();
 
         if (_originalWndProc != IntPtr.Zero)
         {

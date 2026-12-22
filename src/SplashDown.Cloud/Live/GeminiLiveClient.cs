@@ -102,6 +102,22 @@ public sealed class GeminiLiveClient : ILiveSession, IAsyncDisposable
         return SendAsync(GeminiLiveProtocol.BuildVideoFrameMessage(imageBytes, mimeType), ct);
     }
 
+    public Task SendAudioChunkAsync(
+        byte[] pcmBytes,
+        string mimeType = "audio/pcm;rate=16000",
+        CancellationToken ct = default)
+    {
+        // Byte length only: never log the PCM bytes or their base64 form.
+        _runLog?.Log("live", $"audio-input bytes={pcmBytes?.Length ?? 0} mime={mimeType}");
+        return SendAsync(GeminiLiveProtocol.BuildAudioInputMessage(pcmBytes!, mimeType), ct);
+    }
+
+    public Task SendAudioStreamEndAsync(CancellationToken ct = default)
+    {
+        _runLog?.Log("live", "audio-input stream-end");
+        return SendAsync(GeminiLiveProtocol.BuildAudioStreamEndMessage(), ct);
+    }
+
     public Task SendToolResponsesAsync(
         IEnumerable<LiveToolResult> results,
         CancellationToken ct = default)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SplashDown.App;
+using SplashDown.Orchestration;
 
 namespace SplashDown.App.Tests;
 
@@ -67,6 +68,28 @@ public class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void SpeakReplies_RoundTrips_AndNormalizesUnknownValues()
+    {
+        var store = new SettingsStore(_path);
+        Assert.Equal(SpeakRepliesMode.WhenSpokenTo, store.Settings.SpeakReplies);
+
+        store.Settings.SpeakReplies = SpeakRepliesMode.Always;
+        store.Save();
+        Assert.Equal(SpeakRepliesMode.Always, new SettingsStore(_path).Load().SpeakReplies);
+
+        store.Settings.SpeakReplies = SpeakRepliesMode.Off;
+        store.Save();
+        Assert.Equal(SpeakRepliesMode.Off, new SettingsStore(_path).Load().SpeakReplies);
+
+        var raw = File.ReadAllText(_path).Replace(
+            "\"Off\"",
+            "\"shout\"",
+            StringComparison.Ordinal);
+        File.WriteAllText(_path, raw);
+        Assert.Equal(SpeakRepliesMode.WhenSpokenTo, new SettingsStore(_path).Load().SpeakReplies);
+    }
+
+    [Fact]
     public void Save_NeverWritesApiKeyMaterialToSettingsJson()
     {
         const string key = "sk-never-persist-this-secret";
@@ -122,9 +145,11 @@ public class SettingsStoreTests : IDisposable
                 "SelectedProvider",
                 "Shortcut",
                 "ShowIn",
+                "SpeakReplies",
                 "Theme",
                 "ThinkingLevel",
-                "VoiceEnabled"
+                "VoiceEnabled",
+                "VoiceShortcut"
             ],
             names);
     }

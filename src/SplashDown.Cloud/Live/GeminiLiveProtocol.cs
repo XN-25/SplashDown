@@ -39,6 +39,11 @@ public static class GeminiLiveProtocol
             setup["outputAudioTranscription"] = new JsonObject();
         }
 
+        if (options.EnableInputTranscription)
+        {
+            setup["inputAudioTranscription"] = new JsonObject();
+        }
+
         if (!string.IsNullOrWhiteSpace(options.SystemInstruction))
         {
             setup["systemInstruction"] = new JsonObject
@@ -131,6 +136,44 @@ public static class GeminiLiveProtocol
                     mimeType,
                     data = Convert.ToBase64String(imageBytes)
                 }
+            }
+        });
+    }
+
+    public static string BuildAudioInputMessage(
+        byte[] pcmBytes,
+        string mimeType = "audio/pcm;rate=16000")
+    {
+        if (pcmBytes is null || pcmBytes.Length == 0)
+        {
+            throw new ArgumentException("Audio bytes must not be empty.", nameof(pcmBytes));
+        }
+
+        if (string.IsNullOrWhiteSpace(mimeType))
+        {
+            throw new ArgumentException("Mime type must not be blank.", nameof(mimeType));
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            realtimeInput = new
+            {
+                audio = new
+                {
+                    mimeType,
+                    data = Convert.ToBase64String(pcmBytes)
+                }
+            }
+        });
+    }
+
+    public static string BuildAudioStreamEndMessage()
+    {
+        return JsonSerializer.Serialize(new
+        {
+            realtimeInput = new
+            {
+                audioStreamEnd = true
             }
         });
     }
@@ -238,9 +281,13 @@ public static class GeminiLiveProtocol
         var transcript = TryGetProperty(serverContent, "outputTranscription", out var output)
             ? ReadString(output, "text")
             : null;
+        var inputTranscript = TryGetProperty(serverContent, "inputTranscription", out var input)
+            ? ReadString(input, "text")
+            : null;
 
         var text = new StringBuilder();
         var hasAudioChunk = false;
+        byte[]? audioPcm = null;
         if (TryGetProperty(serverContent, "modelTurn", out var modelTurn) &&
             TryGetProperty(modelTurn, "parts", out var parts) &&
             parts.ValueKind == JsonValueKind.Array)
@@ -259,6 +306,20 @@ public static class GeminiLiveProtocol
                     if (mime?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) == true)
                     {
                         hasAudioChunk = true;
+                        var encoded = ReadString(inlineData, "data");
+                        if (!string.IsNullOrWhiteSpace(encoded))
+                        {
+                            try
+                            {
+                                audioPcm = Convert.FromBase64String(encoded);
+                            }
+                            catch (FormatException)
+                            {
+                                // Malformed audio payload: keep the event but
+                                // never surface partial/garbage PCM.
+                                audioPcm = null;
+                            }
+                        }
                     }
                 }
             }
@@ -271,7 +332,9 @@ public static class GeminiLiveProtocol
             ReadBool(serverContent, "turnComplete"),
             ReadBool(serverContent, "interrupted"),
             ReadString(serverContent, "interactionStatus") ??
-            ReadString(serverContent, "interaction_status"));
+            ReadString(serverContent, "interaction_status"),
+            inputTranscript,
+            audioPcm);
     }
 
     private static IReadOnlyList<string> ParseStringArray(JsonElement element, string propertyName)
