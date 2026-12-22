@@ -46,6 +46,7 @@ public static class SplashDownLiveTools
             "After every action tool you receive a fresh screenshot of the window and updated tags, and you MUST visually verify on that screenshot that the user's goal actually succeeded before calling done(summary). " +
             "Complete every part of a multi-step goal: for example click the input with click_tag/type_into_tag, type the text, then press Enter or click the send/submit button before considering the goal finished. " +
             "For browser or video fullscreen, click the fullscreen button's [tag] or press the f shortcut; F11 only toggles browser chrome and does not fullscreen embedded video players. " +
+            "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. " +
             "If a keyboard shortcut did not change the screen, look at the screenshot and click the actual on-screen UI control instead. " +
             "If the target control is not visible on the current view, scroll down before bouncing between tabs, and avoid repeating failed actions. " +
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +

@@ -24,6 +24,7 @@ public class HybridLiveOrchestratorTests
         private readonly Queue<LiveServerEvent?> _events = new();
 
         public Exception? ReceiveException { get; set; }
+        public Exception? ReceiveExceptionAfterEvents { get; set; }
         public int ConnectCount { get; private set; }
         public bool Closed { get; private set; }
         public List<string> SentTexts { get; } = [];
@@ -87,6 +88,12 @@ public class HybridLiveOrchestratorTests
 
         public Task<LiveServerEvent?> ReceiveEventAsync(CancellationToken ct = default)
         {
+            if (_events.Count == 0 && ReceiveExceptionAfterEvents is { } lateException)
+            {
+                ReceiveExceptionAfterEvents = null;
+                throw lateException;
+            }
+
             if (ReceiveException is { } exception)
             {
                 ReceiveException = null;
@@ -187,6 +194,45 @@ public class HybridLiveOrchestratorTests
         }
     }
 
+    private sealed class RetargetWindowProvider : IWindowProvider, IForegroundWindowSource
+    {
+        public const int EdgeHwnd = 0x100;
+        public const int NotepadHwnd = 0x200;
+        public static readonly byte[] EdgeMarker = [(byte)'E', (byte)'D'];
+        public static readonly byte[] NotepadMarker = [(byte)'N', (byte)'P'];
+
+        public List<CapturedWindow> Windows { get; } =
+        [
+            new CapturedWindow(new IntPtr(EdgeHwnd), "msedge.exe", "Edge", 0, 0, 640, 480),
+            new CapturedWindow(new IntPtr(NotepadHwnd), "notepad.exe", "Notepad", 0, 0, 640, 480)
+        ];
+
+        public IntPtr Foreground { get; set; } = new(EdgeHwnd);
+
+        public IReadOnlyList<CapturedWindow> Enumerate() => Windows;
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var window = Windows.FirstOrDefault(item => filter(item) && item.Hwnd == Foreground) ??
+                         Windows.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            var marker = window.Hwnd == new IntPtr(NotepadHwnd) ? NotepadMarker : EdgeMarker;
+            return new CapturedFrame(
+                marker,
+                window.X,
+                window.Y,
+                window.Width,
+                window.Height,
+                window.ProcessName);
+        }
+    }
+
     private sealed class FakeAudioPlayer : IAudioPlayer
     {
         public List<byte[]> Enqueued { get; } = [];
@@ -214,7 +260,8 @@ public class HybridLiveOrchestratorTests
             FakeGrounding? groundingService = null,
             IRescuePlanner? rescuePlanner = null,
             IAudioPlayer? audioPlayer = null,
-            string speakReplies = SpeakRepliesMode.WhenSpokenTo)
+            string speakReplies = SpeakRepliesMode.WhenSpokenTo,
+            IWindowProvider? windowProvider = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -228,7 +275,7 @@ public class HybridLiveOrchestratorTests
             Verification = new FakeVerificationService(verification);
             Now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
-            var provider = new FakeWindowProvider(
+            var provider = windowProvider ?? new FakeWindowProvider(
                 [window ?? TestData.Window()],
                 (frames ?? Enumerable.Range(0, 80)
                     .Select(index => TestData.Frame([(byte)index, (byte)(index + 1)])))
@@ -1131,6 +1178,126 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Empty(player.Enqueued);
+    }
+
+    [Fact]
+    public async Task LiveGoal_LaunchApp_RetargetsToNewlyOpenedWindow_ForCaptureAndJudge()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("launch_app", """{"app":"notepad.exe"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("write a note in notepad");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.Live.SentFrames,
+            frame => frame.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+        var judgment = Assert.Single(judge.Calls);
+        Assert.True(judgment.After.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+    }
+
+    [Fact]
+    public async Task RestGoal_LaunchApp_RetargetsToNewlyOpenedWindow_ForNextStepAndJudge()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var judge = new FakeGoalJudge();
+        var launch = new ActionIntent
+        {
+            ActionType = "launch_app",
+            Target = "notepad.exe",
+            Parameters = new Dictionary<string, string>()
+        };
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: launch,
+            isLivePreferred: false,
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("write a note in notepad");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var judgment = Assert.Single(judge.Calls);
+        Assert.True(judgment.After.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+    }
+
+    [Fact]
+    public async Task VoicePrompt_FallbackToRest_OnTurnLimitOrSocketError_PassesTranscriptOrFallbackGoal_NeverEmpty()
+    {
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent(
+                    null,
+                    null,
+                    false,
+                    false,
+                    false,
+                    null,
+                    InputTranscript: "open notepad")
+            ]);
+        harness.Live.ReceiveExceptionAfterEvents = new CloudPlannerException("live transport down");
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Orchestrator.SubmitVoiceAudio(new byte[100]);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.NotEmpty(harness.Planner.Commands);
+        Assert.Equal("open notepad", harness.Planner.Commands[0]);
+        Assert.All(
+            harness.Planner.Commands,
+            command => Assert.False(string.IsNullOrWhiteSpace(command)));
+    }
+
+    [Fact]
+    public async Task VoicePrompt_FallbackToRest_WhenTranscriptEmpty_UsesNonEmptyFallbackGoal_DoesNotThrowArgumentException()
+    {
+        var harness = new Harness(Array.Empty<LiveServerEvent?>());
+        harness.Live.ReceiveExceptionAfterEvents = new CloudPlannerException("socket down");
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Orchestrator.SubmitVoiceAudio(new byte[100]);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.NotEmpty(harness.Planner.Commands);
+        Assert.False(string.IsNullOrWhiteSpace(harness.Planner.Commands[0]));
+        Assert.DoesNotContain(
+            harness.RunLog.ExceptionLines,
+            line => line.Contains("User command must not be empty", StringComparison.Ordinal));
     }
 
     private static LiveServerContentEvent TextTurn(string text)

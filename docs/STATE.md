@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-017 - Native Gemini 4 Live Voice Mode (Ctrl+Alt+V, mic button, input transcription, 24kHz playback, SpeakReplies) Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 606/606 passed across 8 test projects)
+- Phase: S-017b - Launch Retargeting + Voice Fallback Goal Fix + Live Turn Cap Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 610/610 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -65,6 +65,8 @@
 
 - S-017: Native Gemini 4 Live voice mode - Live setup enables `inputAudioTranscription`; `ILiveSession` gains `SendAudioChunkAsync`/`SendAudioStreamEndAsync` (default no-ops) and `GeminiLiveClient` sends realtime 16 kHz PCM chunks plus stream-end while logging only byte counts. `LiveServerContentEvent` gains trailing `InputTranscript`/`AudioPcmBytes`, parsed from `serverContent.inputTranscription.text` and inline `audio/*` base64 (malformed base64 becomes null). New `VoiceContracts` define `IAudioRecorder`, `IAudioPlayer` and `SpeakRepliesMode`; `Win32AudioRecorder` captures 16 kHz mono 16-bit via winmm waveIn (30 s cap, friendly no-mic error) and `Win32AudioPlayer` drains 24 kHz mono PCM through waveOut with immediate `waveOutReset` on stop and silent failure. `Orchestrator.SubmitVoiceAudio` queues voice on the same prompt queue as text; voice prompts stream 32 KB chunks, accumulate input transcription into the goal used by the Judge/escalation/log, and play reply PCM only per `SpeakReplies` (`Always`, `When spoken to`, `Off`; typed prompts stay silent by default). HUD adds a Voice mic button, a Speak replies row and Ctrl+Alt+V registration (when voice is enabled), with Listening/Thinking states and Esc cancellation; bootstrapper wires the player and `VoiceAudioSubmitted` to the orchestrator. Offline tests cover the wire shapes, transcript/PCM parsing, malformed base64, voice chunking/transcript-to-judge/playback modes and settings persistence. Build 0 warnings/0 errors; 606/606 tests passed; no new NuGet packages.
 
+- S-017b: Launch retargeting + voice fallback goal fix + Live caps - After a successful `launch_app`/`open_url`/`web_search` (or `key_combo` `enter`/`win+r` when the foreground HWND changed), the orchestrator re-resolves the capture target in `ProcessIntentAsync` (with a ≥700 ms launch settle before verification), in the Live `RunLiveIntentAsync` loop before grounding/tag refresh, and in the REST batch loop before the next step/Judge. Voice-to-Doer handoff always passes a non-empty goal (`EffectiveVoiceGoal()` for every `FallbackToRest` and `EscalateToDoer`, plus a `ProcessCloudGoalAsync` guard), and `ArgumentException` is non-retryable so an empty command cannot burn three attempts. Live caps are now 25 turns / 800 events, and the Live instruction prefers direct `launch_app` over Win+R/Start-menu searching. Offline tests cover Live and REST retargeting plus voice fallbacks with and without transcripts. Build 0 warnings/0 errors; 610/610 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -76,4 +78,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-017 complete.
+- S-017b complete.

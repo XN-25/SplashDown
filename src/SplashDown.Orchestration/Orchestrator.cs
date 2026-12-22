@@ -46,8 +46,8 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxPlannerAttempts = 3;
     private const int MaxSteps = 25;
     private const int MaxLiveActions = 25;
-    private const int MaxLiveTurns = 15;
-    private const int MaxLiveEvents = 400;
+    private const int MaxLiveTurns = 25;
+    private const int MaxLiveEvents = 800;
     private const int MaxLiveFrames = 16;
     private const int MaxLiveConsecutiveFailures = 3;
     private const int MaxLiveContextElements = 35;
@@ -577,8 +577,14 @@ public sealed class Orchestrator : IOrchestrator
             .ConfigureAwait(false);
         if (outcome.Result == LiveGoalResult.FallbackToRest)
         {
+            var restGoal = outcome.GoalOverride ?? effectiveGoal;
+            if (isVoicePrompt && string.IsNullOrWhiteSpace(restGoal))
+            {
+                restGoal = "Complete the user's voice command shown on screen.";
+            }
+
             await ProcessRestGoalAsync(
-                    outcome.GoalOverride ?? effectiveGoal,
+                    restGoal,
                     ct,
                     outcome.History,
                     outcome.TargetHwnd)
@@ -618,6 +624,13 @@ public sealed class Orchestrator : IOrchestrator
         };
 
         ILiveSession? session = null;
+        string? EffectiveVoiceGoal() =>
+            isVoicePrompt
+                ? (string.IsNullOrWhiteSpace(goal)
+                    ? "Complete the user's voice command shown on screen."
+                    : goal)
+                : null;
+
         try
         {
             session = _liveSessionFactory!.Create(options);
@@ -779,6 +792,21 @@ public sealed class Orchestrator : IOrchestrator
                     }
                 }
 
+                if (MaySwitchTargetWindow(intent) && receipt.Status == ActionStatus.Success)
+                {
+                    var (retargetedFrame, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                    if (newHwnd != IntPtr.Zero &&
+                        (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
+                    {
+                        _runLog?.Log(
+                            "window",
+                            $"retarget action={intent.ActionType} " +
+                            $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
+                        targetHwnd = newHwnd;
+                        latestFrame = retargetedFrame ?? latestFrame;
+                    }
+                }
+
                 var frameUpdated = false;
                 var (after, _) = CaptureTargetWindow(targetHwnd);
                 groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
@@ -839,7 +867,7 @@ public sealed class Orchestrator : IOrchestrator
                     LiveGoalResult.FallbackToRest,
                     history,
                     targetHwnd,
-                    isVoicePrompt ? goal : null);
+                    EffectiveVoiceGoal());
             }
 
             LiveGoalOutcome FinishLiveFailure(string logStatus, string reason)
@@ -865,19 +893,20 @@ public sealed class Orchestrator : IOrchestrator
                 }
                 catch (OperationCanceledException)
                 {
-                    return FallbackToRest("timeout", history, targetHwnd);
+                    return FallbackToRest("timeout", history, targetHwnd, EffectiveVoiceGoal());
                 }
                 catch (Exception ex)
                 {
                     return FallbackToRest(
                         $"{ex.GetType().Name}: {ex.Message}",
                         history,
-                        targetHwnd);
+                        targetHwnd,
+                        EffectiveVoiceGoal());
                 }
 
                 if (evt is null)
                 {
-                    return FallbackToRest("socket closed", history, targetHwnd);
+                    return FallbackToRest("socket closed", history, targetHwnd, EffectiveVoiceGoal());
                 }
 
                 switch (evt)
@@ -1400,7 +1429,7 @@ public sealed class Orchestrator : IOrchestrator
                     case LiveGoAwayEvent:
                         turns++;
                         _runLog?.Log("live", "goAway");
-                        return FallbackToRest("goAway", history, targetHwnd);
+                        return FallbackToRest("goAway", history, targetHwnd, EffectiveVoiceGoal());
 
                     default:
                         // LiveSetupComplete, tool-call cancellations and unknown
@@ -1410,8 +1439,8 @@ public sealed class Orchestrator : IOrchestrator
             }
 
             return turns >= MaxLiveTurns
-                ? FallbackToRest("turn limit", history, targetHwnd)
-                : FallbackToRest("event limit", history, targetHwnd);
+                ? FallbackToRest("turn limit", history, targetHwnd, EffectiveVoiceGoal())
+                : FallbackToRest("event limit", history, targetHwnd, EffectiveVoiceGoal());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1422,7 +1451,8 @@ public sealed class Orchestrator : IOrchestrator
             return FallbackToRest(
                 $"{ex.GetType().Name}: {ex.Message}",
                 history,
-                targetHwnd);
+                targetHwnd,
+                EffectiveVoiceGoal());
         }
         finally
         {
@@ -1452,7 +1482,8 @@ public sealed class Orchestrator : IOrchestrator
     private LiveGoalOutcome FallbackToRest(
         string reason,
         List<string> history,
-        IntPtr targetHwnd)
+        IntPtr targetHwnd,
+        string? goalOverride = null)
     {
         // The five-minute Live cooldown is only for transport/connection,
         // goAway and quota failures. A capability escalation (cannot_do, nudge
@@ -1472,7 +1503,11 @@ public sealed class Orchestrator : IOrchestrator
                 $"fallback=rest reason={Truncate(reason, 200)} cooldown=none");
         }
 
-        return new LiveGoalOutcome(LiveGoalResult.FallbackToRest, history, targetHwnd);
+        return new LiveGoalOutcome(
+            LiveGoalResult.FallbackToRest,
+            history,
+            targetHwnd,
+            goalOverride);
     }
 
     private static bool IsCooldownReason(string reason)
@@ -1987,6 +2022,20 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 restFailures = 0;
+                if (MaySwitchTargetWindow(intent) && receipt.Status == ActionStatus.Success)
+                {
+                    var (_, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                    if (newHwnd != IntPtr.Zero &&
+                        (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
+                    {
+                        _runLog?.Log(
+                            "window",
+                            $"retarget action={intent.ActionType} " +
+                            $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
+                        targetHwnd = newHwnd;
+                    }
+                }
+
                 if (receipt.Status == ActionStatus.Success && receipt.Verified)
                 {
                     restAnyVerifiedSuccess = true;
@@ -2382,8 +2431,12 @@ public sealed class Orchestrator : IOrchestrator
             {
                 // Production settle watcher has no frame source and returns
                 // immediately; give the target app time to repaint before
-                // the re-capture and verification step.
-                await Task.Delay(_minPostActionSettle, ct).ConfigureAwait(false);
+                // the re-capture and verification step. Launching an app needs
+                // a little longer before its window exists.
+                var delayMs = AlwaysRetargetsAfterAction(intent)
+                    ? Math.Max(_minPostActionSettle.TotalMilliseconds, 700)
+                    : _minPostActionSettle.TotalMilliseconds;
+                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ct).ConfigureAwait(false);
             }
 
             ct.ThrowIfCancellationRequested();
@@ -2411,7 +2464,26 @@ public sealed class Orchestrator : IOrchestrator
         var verifying = StatusNarrator.For(StatusPhase.Verify);
         _hudAdapter.SetRunning(verifying, 1);
         RaiseStatus(verifying);
-        var after = CaptureTargetWindow(targetHwnd).Frame;
+
+        CapturedFrame? after = null;
+        if (MaySwitchTargetWindow(intent))
+        {
+            // A launch or Enter can move the active window. Prefer the new
+            // foreground window for the verification frame when it changed.
+            var (retargeted, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+            if (newHwnd != IntPtr.Zero &&
+                (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
+            {
+                _runLog?.Log(
+                    "window",
+                    $"retarget action={intent.ActionType} " +
+                    $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
+                targetHwnd = newHwnd;
+                after = retargeted;
+            }
+        }
+
+        after ??= CaptureTargetWindow(targetHwnd).Frame;
 
         // Local commands may not have a capturable target window; still run the
         // verification step against the same baseline instead of skipping it.
@@ -2602,6 +2674,13 @@ public sealed class Orchestrator : IOrchestrator
     /// </summary>
     private static bool IsRetryable(Exception exception)
     {
+        // Invalid requests (for example an empty user command) would fail the
+        // same way every time; do not burn the bounded retry budget on them.
+        if (exception is ArgumentException)
+        {
+            return false;
+        }
+
         return exception switch
         {
             CloudPlannerHttpException http => http.IsRetryable,
@@ -2731,6 +2810,41 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return string.IsNullOrWhiteSpace(intent.Target);
+    }
+
+    /// <summary>
+    /// Actions that may move the user's active window to another app, so the
+    /// orchestrator must re-resolve the capture target afterwards.
+    /// </summary>
+    private static bool MaySwitchTargetWindow(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action is "launch_app" or "open_url" or "web_search")
+        {
+            return true;
+        }
+
+        if (action == "key_combo")
+        {
+            var keys = GetParameter(
+                    intent.Parameters ?? new Dictionary<string, string>(),
+                    "keys")
+                ?.Trim()
+                .ToLowerInvariant();
+            return keys is "enter" or "win+r";
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Launch-style actions always retarget; key combos only retarget when the
+    /// foreground window actually changed.
+    /// </summary>
+    private static bool AlwaysRetargetsAfterAction(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        return action is "launch_app" or "open_url" or "web_search";
     }
 
     private Task<ActionReceipt> ExecuteAsync(
