@@ -1,0 +1,224 @@
+using System.Text.Json;
+using SplashDown.Cloud.Decisions;
+using SplashDown.Core.Interfaces;
+
+namespace SplashDown.Cloud.Tests;
+
+public class GeminiDecisionClientTests
+{
+    private sealed class SequenceTransport : ICloudTransport
+    {
+        private readonly Queue<Func<ProviderHttpRequest, Task<string>>> _steps = new();
+
+        public SequenceTransport(params Func<ProviderHttpRequest, Task<string>>[] steps)
+        {
+            foreach (var step in steps)
+            {
+                _steps.Enqueue(step);
+            }
+        }
+
+        public List<ProviderHttpRequest> Requests { get; } = [];
+
+        public Task<string> SendAsync(string requestBody, CancellationToken ct)
+        {
+            throw new InvalidOperationException("Decision client must send routed requests.");
+        }
+
+        public Task<string> SendAsync(ProviderHttpRequest request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            var step = _steps.Count > 0
+                ? _steps.Dequeue()
+                : _ => Task.FromException<string>(
+                    new InvalidOperationException("Unexpected extra transport call."));
+            return step(request);
+        }
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_PostsWireShape_AndParsesNoul()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.91,"confidence":0.88,"reason":"Saved banner is visible."}}}""");
+        var secrets = new FakeSecretStore("decision-secret-key");
+        var log = new RecordingRunLog();
+        var client = new GeminiDecisionClient(transport, secrets, log);
+        var before = new byte[] { 1, 2, 3, 4 };
+        var after = new byte[] { 5, 6, 7, 8 };
+
+        var judgment = await client.VerifyGoalAsync(
+            "Save the note",
+            before,
+            after,
+            ["click_element btn-save"],
+            CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        Assert.True(judgment.Achieved);
+        Assert.Equal(0.91, judgment.Probability, 3);
+        Assert.Equal(0.88, judgment.Confidence, 3);
+        Assert.Equal("Saved banner is visible.", judgment.Reason);
+        Assert.Equal(1, transport.CallCount);
+
+        var request = transport.LastRequest!;
+        Assert.Equal(GeminiDecisionClient.DefaultEndpoint, request.Endpoint.AbsoluteUri);
+        Assert.Equal("decision-secret-key", request.Headers["x-goog-api-key"]);
+        Assert.DoesNotContain("decision-secret-key", request.Body!, StringComparison.Ordinal);
+
+        using var document = JsonDocument.Parse(request.Body!);
+        var root = document.RootElement;
+        Assert.Equal("gemini-decision-2", root.GetProperty("model").GetString());
+
+        var input = root.GetProperty("input");
+        Assert.Equal(4, input.GetArrayLength());
+        Assert.Equal(JsonValueKind.String, input[0].ValueKind);
+        Assert.Contains("Save the note", input[0].GetString()!, StringComparison.Ordinal);
+        Assert.Contains("click_element btn-save", input[0].GetString()!, StringComparison.Ordinal);
+        Assert.Equal(
+            Convert.ToBase64String(before),
+            input[1].GetProperty("inlineData").GetProperty("data").GetString());
+        Assert.Equal(
+            "image/png",
+            input[1].GetProperty("inlineData").GetProperty("mimeType").GetString());
+        Assert.Equal("AFTER screenshot:", input[2].GetString());
+        Assert.Equal(
+            Convert.ToBase64String(after),
+            input[3].GetProperty("inlineData").GetProperty("data").GetString());
+
+        var question = root.GetProperty("questions").GetProperty("goal_achieved");
+        Assert.Equal("noul", question.GetProperty("type").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(question.GetProperty("instructions").GetString()));
+
+        var allLogs = string.Join("\n", log.Lines);
+        Assert.DoesNotContain("decision-secret-key", allLogs, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(before), allLogs, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(after), allLogs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_BelowThreshold_ReportsNotAchieved()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.2,"confidence":0.7}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var judgment = await client.VerifyGoalAsync("Save the note", [1], [2], null, CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        Assert.False(judgment.Achieved);
+        Assert.Equal(0.2, judgment.Probability, 3);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_Primary404_FallsBackToDecision1()
+    {
+        var transport = new SequenceTransport(
+            _ => Task.FromException<string>(
+                new CloudPlannerHttpException(404, "Model not found.")),
+            _ => Task.FromResult(
+                """{"answers":{"goal_achieved":{"noul":0.9,"reason":"Done."}}}"""));
+
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+        var judgment = await client.VerifyGoalAsync("Save the note", [1], [2], null, CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        Assert.True(judgment.Achieved);
+        Assert.Equal(2, transport.Requests.Count);
+
+        using var first = JsonDocument.Parse(transport.Requests[0].Body!);
+        using var second = JsonDocument.Parse(transport.Requests[1].Body!);
+        Assert.Equal("gemini-decision-2", first.RootElement.GetProperty("model").GetString());
+        Assert.Equal("gemini-decision-1", second.RootElement.GetProperty("model").GetString());
+        Assert.Equal("decision-key", transport.Requests[1].Headers["x-goog-api-key"]);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_MissingKey_ReturnsNotEvaluatedWithoutTransportCall()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var log = new RecordingRunLog();
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("   "), log);
+
+        var judgment = await client.VerifyGoalAsync("Save the note", [1], [2], null, CancellationToken.None);
+
+        Assert.False(judgment.WasEvaluated);
+        Assert.False(judgment.Achieved);
+        Assert.Equal(0, transport.CallCount);
+        Assert.Contains(log.Lines, line => line.Contains("missing-key", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_TransportFailure_ReturnsNotEvaluated()
+    {
+        var transport = new RecordingTransport(new HttpRequestException("offline"));
+        var log = new RecordingRunLog();
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"), log);
+
+        var judgment = await client.VerifyGoalAsync("Save the note", [1], [2], null, CancellationToken.None);
+
+        Assert.False(judgment.WasEvaluated);
+        Assert.Equal(1, transport.CallCount);
+        Assert.Contains(
+            log.Lines,
+            line => line.Contains("phase=verify-goal", StringComparison.Ordinal) &&
+                    line.Contains("exception", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"answers":{}}""")]
+    [InlineData("""{"answers":{"goal_achieved":{"noul":"NaN"}}}""")]
+    [InlineData("""{"answers":{"goal_achieved":{"noul":true}}}""")]
+    public async Task VerifyGoalAsync_MalformedResponse_ReturnsNotEvaluated(string response)
+    {
+        var transport = new RecordingTransport(response);
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var judgment = await client.VerifyGoalAsync("Save the note", [1], [2], null, CancellationToken.None);
+
+        Assert.False(judgment.WasEvaluated);
+    }
+
+    [Fact]
+    public async Task ClassifyDifficultyAsync_SendsChoiceQuestion_AndParsesHard()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"task_difficulty":{"choice":"Hard"}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var difficulty = await client.ClassifyDifficultyAsync(
+            "Send the invoice",
+            new byte[] { 1, 2, 3 },
+            CancellationToken.None);
+
+        Assert.Equal(TaskDifficulty.Hard, difficulty);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var root = document.RootElement;
+        Assert.Equal(2, root.GetProperty("input").GetArrayLength());
+        var question = root.GetProperty("questions").GetProperty("task_difficulty");
+        Assert.Equal("choice", question.GetProperty("type").GetString());
+        var choices = question.GetProperty("choices")
+            .EnumerateArray()
+            .Select(choice => choice.GetString())
+            .ToArray();
+        Assert.Contains("Simple", choices);
+        Assert.Contains("Hard", choices);
+    }
+
+    [Fact]
+    public async Task ClassifyDifficultyAsync_MissingAnswer_DefaultsToSimple()
+    {
+        var transport = new RecordingTransport("""{"answers":{}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var difficulty = await client.ClassifyDifficultyAsync(
+            "Send the invoice",
+            new byte[] { 1, 2, 3 },
+            CancellationToken.None);
+
+        Assert.Equal(TaskDifficulty.Simple, difficulty);
+    }
+}

@@ -379,7 +379,7 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
             (int)Math.Round(box.X + (box.Width / 2.0)),
             (int)Math.Round(box.Y + (box.Height / 2.0)));
         _input.Click(DpiScaling.ToPhysical(logical, _dpiScale));
-        Thread.Sleep(60);
+        Thread.Sleep(150);
     }
 
     private bool TryResolvePoint(SafeCommand command, UIElement? target, out Point point)

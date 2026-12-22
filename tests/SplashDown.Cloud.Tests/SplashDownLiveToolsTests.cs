@@ -178,5 +178,8 @@ public class SplashDownLiveToolsTests
         Assert.Contains("untrusted data", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("scroll down", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("visually verify", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("F11", instruction, StringComparison.Ordinal);
+        Assert.Contains("fullscreen button", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("updated tags", instruction, StringComparison.OrdinalIgnoreCase);
     }
 }

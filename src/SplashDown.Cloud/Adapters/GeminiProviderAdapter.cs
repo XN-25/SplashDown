@@ -199,6 +199,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
                 intents = new
                 {
                     type = "ARRAY",
+                    maxItems = 5,
                     items = new
                     {
                         type = "OBJECT",

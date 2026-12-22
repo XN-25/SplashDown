@@ -147,6 +147,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
                 intents = new
                 {
                     type = "array",
+                    maxItems = 5,
                     items = new
                     {
                         type = "object",

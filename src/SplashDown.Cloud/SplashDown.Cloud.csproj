@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SplashDown.Core\SplashDown.Core.csproj" />
+    <ProjectReference Include="..\SplashDown.Screen\SplashDown.Screen.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

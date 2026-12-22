@@ -1,3 +1,5 @@
+using SplashDown.Cloud;
+using SplashDown.Cloud.Decisions;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using SplashDown.Orchestration;
@@ -365,6 +367,65 @@ internal sealed class FakeRunLog : IRunLog
         }
 
         return value;
+    }
+}
+
+internal sealed class FakeGoalJudge : IGoalJudge
+{
+    private readonly Queue<GoalJudgment>? _judgments;
+    private readonly Func<int, string, IReadOnlyList<string>?, GoalJudgment>? _responder;
+    private GoalJudgment _default;
+
+    public FakeGoalJudge(params GoalJudgment[] judgments)
+    {
+        _default = new GoalJudgment(true, 1d, 0.9d, "Achieved.", WasEvaluated: true);
+        _judgments = judgments.Length == 0 ? null : new Queue<GoalJudgment>(judgments);
+        if (_judgments is null && judgments.Length == 0)
+        {
+            _judgments = new Queue<GoalJudgment>([_default]);
+        }
+    }
+
+    public FakeGoalJudge(Func<int, string, IReadOnlyList<string>?, GoalJudgment> responder)
+    {
+        _responder = responder;
+        _default = new GoalJudgment(true, 1d, 0.9d, "Achieved.", WasEvaluated: true);
+    }
+
+    public List<(string Goal, byte[] Before, byte[] After, IReadOnlyList<string> History)> Calls { get; } = [];
+
+    public int CallsCount => Calls.Count;
+
+    public Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        byte[] beforeImage,
+        byte[] afterImage,
+        IReadOnlyList<string>? history,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Calls.Add((goal, beforeImage, afterImage, history?.ToArray() ?? Array.Empty<string>()));
+
+        if (_responder is not null)
+        {
+            return Task.FromResult(_responder(Calls.Count, goal, history));
+        }
+
+        if (_judgments is { Count: > 0 })
+        {
+            var next = _judgments.Count > 1 ? _judgments.Dequeue() : _judgments.Peek();
+            return Task.FromResult(next);
+        }
+
+        return Task.FromResult(_default);
+    }
+
+    public Task<TaskDifficulty> ClassifyDifficultyAsync(
+        string goal,
+        byte[] frameImage,
+        CancellationToken ct = default)
+    {
+        return Task.FromResult(TaskDifficulty.Simple);
     }
 }
 

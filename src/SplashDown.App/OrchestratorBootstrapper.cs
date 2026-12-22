@@ -3,6 +3,7 @@ using System.Net.Http;
 using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Cloud.Adapters;
+using SplashDown.Cloud.Decisions;
 using SplashDown.Cloud.Live;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
@@ -320,9 +321,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             CreatePlanner(secrets, settings.Settings, apiKey, transport, httpClient, diagnostics),
             () => windowProvider.LastCapturedFrame);
 
-        // TODO(S-008c follow-up): Inject a real OCR processor when one lands;
-        // UIA grounding still works with this no-op fallback.
-        var ocrProcessor = new NoopOcrProcessor();
+        var ocrProcessor = new WindowsOcrProcessor();
         var groundingService = new GroundingService(
             windowProvider,
             new Win32UiaSource(),
@@ -343,6 +342,31 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             uiaStateProbe: new UiaStateProbe(),
             uiaTextReader: new UiaTextReader());
         var hud = new HudOrchestratorAdapter(hudWindow);
+
+        IGoalJudge? judge = null;
+        ISecretStore? judgeKeyStore = null;
+        if (secrets.TryRead(AiProviderCatalog.Gemini, out var storedGeminiKey) &&
+            !string.IsNullOrWhiteSpace(storedGeminiKey))
+        {
+            judgeKeyStore = new ProviderScopedSecretStore(secrets, AiProviderCatalog.Gemini);
+        }
+        else if (!string.IsNullOrWhiteSpace(apiKey) &&
+                 string.Equals(
+                     AiProviderCatalog.Normalize(settings.Settings.SelectedProvider),
+                     AiProviderCatalog.Gemini,
+                     StringComparison.OrdinalIgnoreCase))
+        {
+            judgeKeyStore = new StaticSecretStore(apiKey.Trim());
+        }
+
+        if (judgeKeyStore is not null)
+        {
+            var judgeTransport = transport ?? new HttpCloudTransport(httpClient, diagnostics);
+            judge = new GeminiDecisionClient(
+                judgeTransport,
+                judgeKeyStore,
+                diagnostics);
+        }
 
         var orchestrator = new Orchestrator(
             hud,
@@ -373,7 +397,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 return secrets.TryRead(AiProviderCatalog.Gemini, out var geminiKey) &&
                        !string.IsNullOrWhiteSpace(geminiKey);
             },
-            minPostActionSettle: TimeSpan.FromMilliseconds(350));
+            minPostActionSettle: TimeSpan.FromMilliseconds(350),
+            judge: judge);
 
         return new OrchestratorBootstrapper(
             orchestrator,
@@ -907,14 +932,6 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         public Task<string> SendAsync(string requestBody, CancellationToken ct)
         {
             return _inner.SendAsync(requestBody, ct);
-        }
-    }
-
-    private sealed class NoopOcrProcessor : IOcrProcessor
-    {
-        public Task<List<OcrResult>> ProcessAsync(byte[] imageBytes)
-        {
-            return Task.FromResult(new List<OcrResult>());
         }
     }
 

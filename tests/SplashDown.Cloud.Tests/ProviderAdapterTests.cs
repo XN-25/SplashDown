@@ -70,6 +70,13 @@ public class ProviderAdapterTests
         Assert.Equal("OBJECT", schema.GetProperty("type").GetString());
         Assert.True(schema.GetProperty("properties").TryGetProperty("intents", out var intents));
         Assert.Equal("ARRAY", intents.GetProperty("type").GetString());
+        Assert.Equal(5, intents.GetProperty("maxItems").GetInt32());
+        var systemInstruction = root.GetProperty("systemInstruction")
+            .GetProperty("parts")[0]
+            .GetProperty("text")
+            .GetString()!;
+        Assert.Contains("1 to 5", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains("fresh screenshot", systemInstruction, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -115,7 +122,15 @@ public class ProviderAdapterTests
                 .GetProperty("function")
                 .GetProperty("name")
                 .GetString());
-        Assert.True(root.GetProperty("response_format").TryGetProperty("json_schema", out _));
+        Assert.True(root.GetProperty("response_format").TryGetProperty("json_schema", out var jsonSchema));
+        var schema = jsonSchema.GetProperty("schema");
+        Assert.Equal(
+            5,
+            schema.GetProperty("properties").GetProperty("intents").GetProperty("maxItems").GetInt32());
+        Assert.Contains(
+            "1 to 5",
+            root.GetProperty("messages")[0].GetProperty("content").GetString()!,
+            StringComparison.Ordinal);
 
         var images = root.GetProperty("messages")[1]
             .GetProperty("content")

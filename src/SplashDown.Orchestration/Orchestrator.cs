@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using SplashDown.Automation;
 using SplashDown.Cloud;
+using SplashDown.Cloud.Decisions;
 using SplashDown.Cloud.Live;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
@@ -33,6 +34,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly ILocalIntentRouter _localRouter;
     private readonly IRunLog? _runLog;
     private readonly IGeminiLiveSessionFactory? _liveSessionFactory;
+    private readonly IGoalJudge? _judge;
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _liveCooldown;
@@ -47,6 +49,13 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveConsecutiveFailures = 3;
     private const int MaxLiveContextElements = 35;
     private const int MaxLiveContextNameLength = 50;
+    private const int MaxRestBatchSteps = 5;
+    private const int MaxLivePlainTextNudges = 3;
+    private const int MaxLiveJudgeRejections = 2;
+    private const string LivePlainTextNudge =
+        "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
+    private const string LiveJudgeRejectionError =
+        "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Check the updated tags and finish the remaining step(s) or call cannot_do(reason).";
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
@@ -83,7 +92,8 @@ public sealed class Orchestrator : IOrchestrator
         Func<bool>? isLivePreferred = null,
         Func<DateTimeOffset>? utcNow = null,
         TimeSpan? liveCooldown = null,
-        TimeSpan? minPostActionSettle = null)
+        TimeSpan? minPostActionSettle = null,
+        IGoalJudge? judge = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -98,6 +108,7 @@ public sealed class Orchestrator : IOrchestrator
         _localRouter = localRouter ?? new LocalIntentRouter();
         _runLog = runLog;
         _liveSessionFactory = liveSessionFactory;
+        _judge = judge;
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _liveCooldown = liveCooldown ?? TimeSpan.FromMinutes(5);
@@ -535,6 +546,8 @@ public sealed class Orchestrator : IOrchestrator
             var consecutiveFailures = 0;
             var nudgeSent = false;
             var completionNudged = false;
+            var plainTextNudges = 0;
+            var judgeRejections = 0;
             var anyActionAttempted = false;
             var actionsTaken = 0;
             var actionAttempts = 0;
@@ -647,6 +660,8 @@ public sealed class Orchestrator : IOrchestrator
 
                 var frameUpdated = false;
                 var (after, _) = CaptureTargetWindow(targetHwnd);
+                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
                 if (after is not null)
                 {
                     latestFrame = after;
@@ -663,12 +678,14 @@ public sealed class Orchestrator : IOrchestrator
 
             object BuildActionResponse(ExecutionReceipt receipt)
             {
+                var tagTable = BuildLiveTagTable(latestTags);
                 return new
                 {
                     status = receipt.Status.ToString(),
                     executed = receipt.Status == ActionStatus.Success,
                     deterministicVerified = receipt.Verified,
-                    tags = BuildLiveTagTable(latestTags),
+                    tags = tagTable,
+                    updatedTags = tagTable,
                     note = "Inspect the updated window screenshot carefully to visually confirm whether the user's goal is actually achieved. Only call done(summary) if you confirm on the screenshot that it worked; otherwise try another approach (e.g., click the exact UI button instead of a shortcut) or call consult_planner."
                 };
             }
@@ -754,20 +771,47 @@ public sealed class Orchestrator : IOrchestrator
                         }
 
                         turns++;
-                        if (anyActionAttempted && (actionsTaken == 0 || lastActionFailed))
+                        if (anyActionAttempted)
                         {
-                            if (!completionNudged)
+                            // A plain spoken/transcript turn can never be the
+                            // completion signal after an action: the model must
+                            // either take the next tool step or call done().
+                            if (actionsTaken == 0 || lastActionFailed)
                             {
-                                completionNudged = true;
-                                await session.SendClientTextAsync(
-                                        "The action did not succeed or could not be verified. Do not claim success: take another action and inspect the fresh screenshot, or call cannot_do(reason) if it is impossible.",
-                                        true,
-                                        ct)
-                                    .ConfigureAwait(false);
+                                if (!completionNudged)
+                                {
+                                    completionNudged = true;
+                                    await session.SendClientTextAsync(
+                                            LivePlainTextNudge +
+                                            " Do not claim success: the action did not succeed or could not be verified. Take another action and inspect the fresh screenshot, or call cannot_do(reason) if it is impossible.",
+                                            true,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                }
+                                else
+                                {
+                                    return FinishLiveFailure("status=live-failed");
+                                }
                             }
                             else
                             {
-                                return FinishLiveFailure("status=live-failed");
+                                plainTextNudges++;
+                                if (plainTextNudges > MaxLivePlainTextNudges)
+                                {
+                                    _runLog?.Log(
+                                        "live",
+                                        $"plain-text turn after action nudge-limit={MaxLivePlainTextNudges}");
+                                    return FinishLiveFailure("status=live-failed");
+                                }
+
+                                _runLog?.Log(
+                                    "live",
+                                    $"plain-text turn after action nudge={plainTextNudges}");
+                                await session.SendClientTextAsync(
+                                        LivePlainTextNudge,
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
                             }
                         }
                         else if (!nudgeSent && actionsTaken == 0)
@@ -779,8 +823,10 @@ public sealed class Orchestrator : IOrchestrator
                                     ct)
                                 .ConfigureAwait(false);
                         }
-                        else
+                        else if (actionsTaken == 0 && nudgeSent)
                         {
+                            // Text-only completion is only valid when no action
+                            // was attempted at all (for example a pure question).
                             var message = transcript.ToString().Trim();
                             if (!string.IsNullOrWhiteSpace(message))
                             {
@@ -795,6 +841,10 @@ public sealed class Orchestrator : IOrchestrator
                                 LiveGoalResult.Completed,
                                 history,
                                 targetHwnd);
+                        }
+                        else
+                        {
+                            return FinishLiveFailure("status=live-failed");
                         }
 
                         transcript.Clear();
@@ -828,6 +878,114 @@ public sealed class Orchestrator : IOrchestrator
                                         }
 
                                         return FinishLiveFailure("status=live-failed");
+                                    }
+
+                                    if (_judge is not null)
+                                    {
+                                        var (judgeFrame, _) = CaptureTargetWindow(targetHwnd);
+                                        var judgeAfter = judgeFrame ?? latestFrame;
+                                        GoalJudgment judgment;
+                                        try
+                                        {
+                                            judgment = await _judge
+                                                .VerifyGoalAsync(
+                                                    goal,
+                                                    captured,
+                                                    judgeAfter,
+                                                    history,
+                                                    ct)
+                                                .ConfigureAwait(false);
+                                        }
+                                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                        {
+                                            throw;
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            _runLog?.LogException(
+                                                "judge",
+                                                ex,
+                                                "phase=live-verify-goal");
+                                            judgment = new GoalJudgment(
+                                                false,
+                                                0d,
+                                                0d,
+                                                ex.Message,
+                                                WasEvaluated: false);
+                                        }
+
+                                        if (judgment.WasEvaluated && !judgment.Achieved)
+                                        {
+                                            judgeRejections++;
+                                            _runLog?.Log(
+                                                "judge",
+                                                $"phase=live-verify-goal evaluated=true achieved=false " +
+                                                $"probability={judgment.Probability:0.###} " +
+                                                $"rejections={judgeRejections}");
+
+                                            if (judgeRejections > MaxLiveJudgeRejections)
+                                            {
+                                                var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+                                                _runLog?.Log(
+                                                    "result",
+                                                    "status=live-judge-rejected kind=verify-failed");
+                                                RaiseStatus(verifyFailed);
+                                                _hudAdapter.SetIdle(verifyFailed);
+                                                return new LiveGoalOutcome(
+                                                    LiveGoalResult.TerminalHandled,
+                                                    history,
+                                                    targetHwnd);
+                                            }
+
+                                            // Re-ground and send a fresh annotated
+                                            // frame so the model can see the
+                                            // missing step(s) before retrying.
+                                            groundings = await _grounding
+                                                .GroundAsync(ct)
+                                                .ConfigureAwait(false);
+                                            if (judgeFrame is not null)
+                                            {
+                                                latestFrame = judgeFrame;
+                                                var annotated = await SetOfMarksAnnotator
+                                                    .AnnotateAsync(judgeFrame, groundings, ct)
+                                                    .ConfigureAwait(false);
+                                                latestTags = annotated.Tags;
+                                                latestAnnotatedBytes = annotated.PngBytes;
+                                                if (latestAnnotatedBytes is { Length: > 0 } &&
+                                                    framesSent < MaxLiveFrames)
+                                                {
+                                                    await SendLiveFrameAsync(
+                                                            session,
+                                                            latestAnnotatedBytes,
+                                                            ct)
+                                                        .ConfigureAwait(false);
+                                                    framesSent++;
+                                                }
+                                            }
+
+                                            await session
+                                                .SendToolResponsesAsync(
+                                                    [
+                                                        new LiveToolResult(
+                                                            call.Id,
+                                                            call.Name,
+                                                            new
+                                                            {
+                                                                ok = false,
+                                                                achieved = false,
+                                                                error = LiveJudgeRejectionError
+                                                            })
+                                                    ],
+                                                    ct)
+                                                .ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        _runLog?.Log(
+                                            "judge",
+                                            $"phase=live-verify-goal evaluated={judgment.WasEvaluated} " +
+                                            $"achieved={judgment.Achieved} " +
+                                            $"probability={judgment.Probability:0.###}");
                                     }
 
                                     _hudAdapter.ShowResult(action.Text ?? "Done.");
@@ -1233,6 +1391,13 @@ public sealed class Orchestrator : IOrchestrator
         await session.SendImageFrameAsync(bytes, mimeType, ct).ConfigureAwait(false);
     }
 
+    private enum RestCompletionDecision
+    {
+        Allow,
+        ContinuePlanning,
+        Terminate
+    }
+
     private async Task ProcessRestGoalAsync(
         string goal,
         CancellationToken ct,
@@ -1241,6 +1406,69 @@ public sealed class Orchestrator : IOrchestrator
     {
         var history = existingHistory ?? new List<string>();
         var targetHwnd = initialTargetHwnd;
+        CapturedFrame? initialFrame = null;
+
+        async Task<RestCompletionDecision> DecideRestCompletionAsync(
+            CapturedFrame afterFrame,
+            int step,
+            CancellationToken token)
+        {
+            if (_judge is null)
+            {
+                return RestCompletionDecision.Allow;
+            }
+
+            GoalJudgment judgment;
+            try
+            {
+                judgment = await _judge
+                    .VerifyGoalAsync(
+                        goal,
+                        initialFrame ?? afterFrame,
+                        afterFrame,
+                        history,
+                        token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _runLog?.LogException("judge", ex, "phase=rest-verify-goal");
+                judgment = new GoalJudgment(
+                    false,
+                    0d,
+                    0d,
+                    ex.Message,
+                    WasEvaluated: false);
+            }
+
+            _runLog?.Log(
+                "judge",
+                $"phase=rest-verify-goal evaluated={judgment.WasEvaluated} " +
+                $"achieved={judgment.Achieved} " +
+                $"probability={judgment.Probability:0.###}");
+
+            if (!judgment.WasEvaluated || judgment.Achieved)
+            {
+                return RestCompletionDecision.Allow;
+            }
+
+            if (step < MaxSteps)
+            {
+                _runLog?.Log("judge", "rest completion rejected; continuing planning");
+                history.Add("Judge check: goal not yet visibly achieved");
+                return RestCompletionDecision.ContinuePlanning;
+            }
+
+            var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+            _runLog?.Log("result", "status=judge-rejected kind=verify-failed");
+            RaiseStatus(verifyFailed);
+            _hudAdapter.SetIdle(verifyFailed);
+            return RestCompletionDecision.Terminate;
+        }
 
         for (var step = 1; step <= MaxSteps; step++)
         {
@@ -1261,6 +1489,7 @@ public sealed class Orchestrator : IOrchestrator
                 return;
             }
 
+            initialFrame ??= captured;
             targetHwnd = hwnd;
             var groundCopy = StatusNarrator.For(StatusPhase.Ground);
             _hudAdapter.SetRunning(groundCopy);
@@ -1269,10 +1498,22 @@ public sealed class Orchestrator : IOrchestrator
             _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
             ct.ThrowIfCancellationRequested();
 
+            // REST planners also get a Set-of-Marks annotated screenshot so
+            // their element ids and visible tags stay in sync.
+            var annotatedPlanning = await SetOfMarksAnnotator
+                .AnnotateAsync(captured, groundings, ct)
+                .ConfigureAwait(false);
+            var planningFrame = captured with { PngBytes = annotatedPlanning.PngBytes };
+
             var thinking = StatusNarrator.For(StatusPhase.Plan);
             _hudAdapter.SetRunning(thinking);
             RaiseStatus(thinking);
-            var planned = await PlanWithBoundedRetryAsync(goal, groundings, captured, history, ct)
+            var planned = await PlanWithBoundedRetryAsync(
+                    goal,
+                    groundings,
+                    planningFrame,
+                    history,
+                    ct)
                 .ConfigureAwait(false);
             if (planned is null)
             {
@@ -1297,6 +1538,18 @@ public sealed class Orchestrator : IOrchestrator
 
             if (TryGetCompletionMessage(planned, out var completion))
             {
+                var decision = await DecideRestCompletionAsync(captured, step, ct)
+                    .ConfigureAwait(false);
+                if (decision == RestCompletionDecision.ContinuePlanning)
+                {
+                    continue;
+                }
+
+                if (decision == RestCompletionDecision.Terminate)
+                {
+                    return;
+                }
+
                 var answer = PlannerText.IsAnswer(completion) ? completion : "Done.";
                 _hudAdapter.ShowResult(answer);
                 _runLog?.Log("result", "status=completed");
@@ -1315,32 +1568,88 @@ public sealed class Orchestrator : IOrchestrator
                 return;
             }
 
+            var batch = planned.Intents
+                .Where(intent => intent is not null)
+                .Take(MaxRestBatchSteps)
+                .ToList();
+            if (batch.Count == 0)
+            {
+                var empty = StatusNarrator.For(StatusPhase.EmptyPlan);
+                _runLog?.Log("result", "status=empty-intents");
+                RaiseStatus(empty);
+                _hudAdapter.SetIdle(empty);
+                return;
+            }
+
             var stepCopy = $"Working on it… step {step}";
             _hudAdapter.SetRunning(stepCopy);
             RaiseStatus(stepCopy);
 
             var executed = 0;
-            foreach (var intent in planned.Intents)
+            var judgeWantsReplan = false;
+            var batchFrame = captured;
+            IReadOnlyList<UIElement>? batchGroundings = groundings;
+            for (var index = 0; index < batch.Count; index++)
             {
-                if (intent is null)
+                var intent = batch[index];
+
+                // Re-capture immediately before every sequential step after the
+                // first one, which already uses the planning screenshot.
+                if (index > 0)
                 {
-                    continue;
+                    var (nextFrame, nextHwnd) = CaptureTargetWindow(targetHwnd);
+                    LogCapture("step", nextFrame, nextHwnd);
+                    if (nextFrame is null)
+                    {
+                        var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                        _runLog?.Log("result", "status=cannot-see-window mid-batch");
+                        RaiseStatus(cannotSee);
+                        _hudAdapter.SetIdle(cannotSee);
+                        return;
+                    }
+
+                    targetHwnd = nextHwnd;
+                    batchFrame = nextFrame;
+                    batchGroundings = await _grounding
+                        .GroundAsync(ct)
+                        .ConfigureAwait(false);
+                    _runLog?.Log(
+                        "ground",
+                        $"elements={batchGroundings?.Count ?? 0} batch-step={index + 1}");
                 }
 
                 var signature = $"{intent.ActionType} {intent.Target}";
                 if (history.Contains(signature, StringComparer.OrdinalIgnoreCase))
                 {
                     // The model repeated a completed action: the previous step
-                    // already succeeded, so treat the goal as finished rather
-                    // than looping until the cap.
+                    // already succeeded, so treat the goal as finished unless
+                    // the visual Judge still sees unfinished work.
                     _runLog?.Log("step", $"{step} repeat {signature}; stopping");
+                    var decision = await DecideRestCompletionAsync(batchFrame, step, ct)
+                        .ConfigureAwait(false);
+                    if (decision == RestCompletionDecision.ContinuePlanning)
+                    {
+                        judgeWantsReplan = true;
+                        break;
+                    }
+
+                    if (decision == RestCompletionDecision.Terminate)
+                    {
+                        return;
+                    }
+
                     var done = StatusNarrator.For(StatusPhase.Success);
                     RaiseStatus(done);
                     _hudAdapter.SetIdle(done);
                     return;
                 }
 
-                var receipt = await ProcessIntentAsync(intent, captured, targetHwnd, groundings, ct)
+                var receipt = await ProcessIntentAsync(
+                        intent,
+                        batchFrame,
+                        targetHwnd,
+                        batchGroundings,
+                        ct)
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -1380,6 +1689,11 @@ public sealed class Orchestrator : IOrchestrator
                     $"verified={receipt.Verified}");
             }
 
+            if (judgeWantsReplan)
+            {
+                continue;
+            }
+
             if (executed == 0)
             {
                 var empty = StatusNarrator.For(StatusPhase.EmptyPlan);
@@ -1391,7 +1705,29 @@ public sealed class Orchestrator : IOrchestrator
             if (_planner is not IDetailedCloudPlanner)
             {
                 // Legacy single-shot planners have no way to describe the next
-                // step, so do not loop them.
+                // step, so do not loop them unless the Judge asks for more work.
+                var afterBatch = batchFrame;
+                if (_judge is not null)
+                {
+                    var (freshAfter, _) = CaptureTargetWindow(targetHwnd);
+                    if (freshAfter is not null)
+                    {
+                        afterBatch = freshAfter;
+                    }
+                }
+
+                var decision = await DecideRestCompletionAsync(afterBatch, step, ct)
+                    .ConfigureAwait(false);
+                if (decision == RestCompletionDecision.ContinuePlanning)
+                {
+                    continue;
+                }
+
+                if (decision == RestCompletionDecision.Terminate)
+                {
+                    return;
+                }
+
                 var done = StatusNarrator.For(StatusPhase.Success);
                 _runLog?.Log("result", "status=success");
                 RaiseStatus(done);
