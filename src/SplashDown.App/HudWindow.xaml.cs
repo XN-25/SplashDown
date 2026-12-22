@@ -90,7 +90,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private static readonly IntPtr HwndTopmost = new IntPtr(-1);
 
     private readonly IntPtr _hwnd;
-    private readonly HotkeySettings _hotkeySettings;
+    private HotkeySettings _hotkeySettings = new();
+    private HotkeySettings _voiceHotkeySettings = new();
+    private readonly IStartupRegistration _startupRegistration;
     private SettingsStore? _settingsStore;
     private AppSettings _settings = new();
     private IRunLog? _runLog;
@@ -180,7 +182,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         uint dwEventThread,
         uint dwmsEventTime);
 
-    public HudWindow()
+    public HudWindow(IStartupRegistration? startupRegistration = null)
     {
         InitializeComponent();
         SettingsIcon.Glyph = "\uE9E9";
@@ -190,6 +192,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _hotkeySettings = new HotkeySettings();
+        _startupRegistration = startupRegistration ?? new WindowsStartupRegistration();
         _wndProcDelegate = HudWndProc;
         _winEventDelegate = OnWinEvent;
 
@@ -236,7 +239,14 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _settingsStore = settingsStore;
         _settings = settingsStore.Settings;
         ApplySettingsToUi();
+        ApplyStateVisuals(State);
+        RegisterGlobalHotkey();
         UpdateVoiceHotkey();
+        if (_settings.OpenAtLogin)
+        {
+            // Keep the registry in sync with the persisted preference.
+            _startupRegistration.TrySetEnabled(true, out _);
+        }
     }
 
     /// <summary>
@@ -706,7 +716,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         SettingsToggleButton.Visibility = state == HudState.ExpandedInput
             ? Visibility.Visible
             : Visibility.Collapsed;
-        VoiceButton.Visibility = state == HudState.ExpandedInput && !_isRunning
+        VoiceButton.Visibility = HudOutcome.ShouldShowMicButton(
+            state == HudState.ExpandedInput,
+            _isRunning,
+            _settings.VoiceEnabled)
             ? Visibility.Visible
             : Visibility.Collapsed;
         ConfirmButton.Visibility = state == HudState.ExpandedConfirm
@@ -814,6 +827,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             CloseAiSubPanel();
             CloseDiagnosticsPanel();
+            CloseShortcutPanel();
         }
 
         RefreshSettingsPanelLayout();
@@ -860,6 +874,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
         UpdateAiKeyStatus(provider);
         CloseDiagnosticsPanel();
+        CloseShortcutPanel();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
         DiagnosticsPanel.Visibility = Visibility.Collapsed;
         AiSettingsPanel.Visibility = Visibility.Visible;
@@ -902,6 +917,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void DiagnosticsSetting_Click(object sender, RoutedEventArgs e)
     {
         CloseAiSubPanel();
+        CloseShortcutPanel();
         RefreshDiagnosticsText();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
         DiagnosticsPanel.Visibility = Visibility.Visible;
@@ -1079,9 +1095,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             {
                 var id = AiProviderCatalog.Normalize(tag);
                 var name = AiProviderCatalog.DisplayName(id);
+                var label = id switch
+                {
+                    AiProviderCatalog.Gemini => "Gemini (Required)",
+                    AiProviderCatalog.Groq => "Groq (Optional \u00B7 Recommended)",
+                    AiProviderCatalog.FreeAuto => "Free auto (Recommended)",
+                    _ => name
+                };
                 comboItem.Content = HasStoredKey(id)
-                    ? $"{name} \u00B7 key saved"
-                    : name;
+                    ? $"{label} \u00B7 key saved"
+                    : label;
             }
         }
     }
@@ -1095,9 +1118,28 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         var hasKey = HasStoredKey(provider);
         var isFreeAuto = string.Equals(provider, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase);
-        AiKeyStatusText.Text = isFreeAuto
-            ? (hasKey ? "Uses your saved provider keys." : "No provider key saved.")
-            : (hasKey ? "Key saved." : "No key saved.");
+        if (isFreeAuto)
+        {
+            AiKeyStatusText.Text = hasKey
+                ? "Uses your saved provider keys."
+                : "No provider key saved.";
+        }
+        else if (string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase))
+        {
+            AiKeyStatusText.Text = hasKey
+                ? "Key saved."
+                : "Required for Live voice, Judge & rescue. No key saved.";
+        }
+        else if (string.Equals(provider, AiProviderCatalog.Groq, StringComparison.OrdinalIgnoreCase))
+        {
+            AiKeyStatusText.Text = hasKey
+                ? "Key saved."
+                : "Optional backup (Recommended for UI-text steps). No key saved.";
+        }
+        else
+        {
+            AiKeyStatusText.Text = hasKey ? "Key saved." : "No key saved.";
+        }
         if (AiApiKeyPasswordBox is not null)
         {
             AiApiKeyPasswordBox.PlaceholderText = isFreeAuto
@@ -1193,8 +1235,21 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         AiApiKeyPasswordBox.Password = string.Empty;
-        AiConnectionResultText.Text = string.Empty;
-        CloseAiSubPanel();
+        var needsGeminiReminder =
+            !string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase) &&
+            !HasStoredKey(AiProviderCatalog.Gemini);
+        if (needsGeminiReminder)
+        {
+            AiConnectionResultText.Text =
+                "Saved. Add a Gemini key too for Live voice & visual verification.";
+            AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+        }
+        else
+        {
+            AiConnectionResultText.Text = string.Empty;
+            CloseAiSubPanel();
+        }
+
         if (_settingsStore is not null)
         {
             _settings = _settingsStore.Settings;
@@ -1273,6 +1328,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         PersistSettings();
         UpdateVoiceHotkey();
         ApplySettingsToUi();
+        ApplyStateVisuals(State);
     }
 
     private void SpeakRepliesSetting_Click(object sender, RoutedEventArgs e)
@@ -1326,60 +1382,256 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void UpdateVoiceHotkey()
     {
-        var shouldRegister = _settings.VoiceEnabled;
-        if (shouldRegister && !_voiceHotkeyRegistered)
-        {
-            _voiceHotkeyRegistered = RegisterHotKey(
-                _hwnd,
-                VoiceHotkeyId,
-                ModControl | ModAlt,
-                VoiceVirtualKey);
-        }
-        else if (!shouldRegister && _voiceHotkeyRegistered)
+        if (_voiceHotkeyRegistered)
         {
             _ = UnregisterHotKey(_hwnd, VoiceHotkeyId);
             _voiceHotkeyRegistered = false;
         }
-    }
 
-    private void AskBeforeSetting_Click(object sender, RoutedEventArgs e)
-    {
-        string[] options =
-        [
-            "Moving, sending, buying, deleting",
-            "Buying and deleting",
-            "Always ask"
-        ];
-        _settings.AskBefore = NextOption(options, _settings.AskBefore);
-        PersistSettings();
-        ApplySettingsToUi();
-    }
+        if (!_settings.VoiceEnabled)
+        {
+            return;
+        }
 
-    private void AccessSetting_Click(object sender, RoutedEventArgs e)
-    {
-        string[] options =
-        [
-            "Everything is on",
-            "Safe actions only"
-        ];
-        _settings.Access = NextOption(options, _settings.Access);
-        PersistSettings();
-        ApplySettingsToUi();
+        if (!HotkeySettings.TryParse(_settings.VoiceShortcut, out var parsed, out _))
+        {
+            _ = HotkeySettings.TryParse("Ctrl+Alt+V", out parsed, out _);
+        }
+
+        _voiceHotkeySettings = parsed;
+        _voiceHotkeyRegistered = RegisterHotKey(
+            _hwnd,
+            VoiceHotkeyId,
+            (uint)_voiceHotkeySettings.Modifiers,
+            _voiceHotkeySettings.VirtualKey);
     }
 
     private void ShortcutSetting_Click(object sender, RoutedEventArgs e)
     {
-        // Shortcut editing stays deferred; display the persisted value.
-        PersistSettings();
-        PlaceholderSettingClicked?.Invoke("shortcut");
+        CloseAiSubPanel();
+        CloseDiagnosticsPanel();
+        SettingsRowsPanel.Visibility = Visibility.Collapsed;
+        ShortcutSettingsPanel.Visibility = Visibility.Visible;
+        SummonShortcutComboBox.Text = _settings.Shortcut;
+        VoiceShortcutComboBox.Text = _settings.VoiceShortcut;
+        ShortcutStatusText.Text = string.Empty;
+        SettingsScrollViewer.ChangeView(null, 0, null);
+        RefreshSettingsPanelLayout();
     }
 
-    private void ShowInSetting_Click(object sender, RoutedEventArgs e)
+    private void ShortcutBackButton_Click(object sender, RoutedEventArgs e)
     {
-        string[] options = ["Both", "Tray", "Taskbar"];
-        _settings.ShowIn = NextOption(options, _settings.ShowIn);
+        CloseShortcutPanel();
+        RefreshSettingsPanelLayout();
+    }
+
+    private void CloseShortcutPanel()
+    {
+        if (ShortcutSettingsPanel is not null)
+        {
+            ShortcutSettingsPanel.Visibility = Visibility.Collapsed;
+        }
+
+        if (SettingsRowsPanel is not null)
+        {
+            SettingsRowsPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void ShortcutResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        SummonShortcutComboBox.Text = "Ctrl+Alt+Space";
+        VoiceShortcutComboBox.Text = "Ctrl+Alt+V";
+        ShortcutStatusText.Text = "Defaults restored. Press Save to apply.";
+    }
+
+    private void ShortcutComboBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is not ComboBox combo)
+        {
+            return;
+        }
+
+        var keyName = CaptureKeyName(e.Key);
+        if (keyName is null)
+        {
+            return;
+        }
+
+        var parts = new List<string>();
+        if (IsKeyDown(VirtualKey.Control))
+        {
+            parts.Add("Ctrl");
+        }
+
+        if (IsKeyDown(VirtualKey.Menu))
+        {
+            parts.Add("Alt");
+        }
+
+        if (IsKeyDown(VirtualKey.Shift))
+        {
+            parts.Add("Shift");
+        }
+
+        if (IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows))
+        {
+            parts.Add("Win");
+        }
+
+        e.Handled = true;
+        if (parts.Count == 0)
+        {
+            ShortcutStatusText.Text = "Hold Ctrl, Alt, Shift or Win with the key.";
+            return;
+        }
+
+        parts.Add(keyName);
+        combo.Text = string.Join("+", parts);
+    }
+
+    private static bool IsKeyDown(VirtualKey key)
+    {
+        var state = InputKeyboardSource.GetKeyStateForCurrentThread(key);
+        return (state & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+    }
+
+    private static string? CaptureKeyName(VirtualKey key)
+    {
+        var code = (int)key;
+        if (code == 0x20)
+        {
+            return "Space";
+        }
+
+        if (code == 0x09)
+        {
+            return "Tab";
+        }
+
+        if (code == 0x0D)
+        {
+            return "Enter";
+        }
+
+        if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5A))
+        {
+            return ((char)code).ToString();
+        }
+
+        if (code >= 0x70 && code <= 0x7B)
+        {
+            return $"F{code - 0x70 + 1}";
+        }
+
+        return null;
+    }
+
+    private void ShortcutSaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseShortcut(SummonShortcutComboBox.Text, out var summon, out var summonError))
+        {
+            ShortcutStatusText.Text = summonError;
+            return;
+        }
+
+        if (!TryParseShortcut(VoiceShortcutComboBox.Text, out var voice, out var voiceError))
+        {
+            ShortcutStatusText.Text = voiceError;
+            return;
+        }
+
+        if (string.Equals(summon.DisplayText, voice.DisplayText, StringComparison.OrdinalIgnoreCase))
+        {
+            ShortcutStatusText.Text = "Use different shortcuts for summon and voice.";
+            return;
+        }
+
+        var previousSummon = _hotkeySettings;
+        var previousVoice = _voiceHotkeySettings;
+        UnregisterAllHotkeys();
+
+        var summonOk = RegisterHotKey(
+            _hwnd,
+            HotkeyId,
+            (uint)summon.Modifiers,
+            summon.VirtualKey);
+        var voiceOk = !_settings.VoiceEnabled ||
+                      RegisterHotKey(
+                          _hwnd,
+                          VoiceHotkeyId,
+                          (uint)voice.Modifiers,
+                          voice.VirtualKey);
+        if (!summonOk || !voiceOk)
+        {
+            if (summonOk)
+            {
+                _ = UnregisterHotKey(_hwnd, HotkeyId);
+            }
+
+            if (voiceOk && _settings.VoiceEnabled)
+            {
+                _ = UnregisterHotKey(_hwnd, VoiceHotkeyId);
+            }
+
+            // Roll back to the shortcuts that were working before.
+            _hotkeySettings = previousSummon;
+            _voiceHotkeySettings = previousVoice;
+            _hotkeyRegistered = RegisterHotKey(
+                _hwnd,
+                HotkeyId,
+                (uint)previousSummon.Modifiers,
+                previousSummon.VirtualKey);
+            _voiceHotkeyRegistered = _settings.VoiceEnabled &&
+                RegisterHotKey(
+                    _hwnd,
+                    VoiceHotkeyId,
+                    (uint)previousVoice.Modifiers,
+                    previousVoice.VirtualKey);
+            ShortcutStatusText.Text = "That shortcut is already in use by another app.";
+            return;
+        }
+
+        _hotkeySettings = summon;
+        _voiceHotkeySettings = voice;
+        _hotkeyRegistered = summonOk;
+        _voiceHotkeyRegistered = voiceOk;
+        _settings.Shortcut = summon.DisplayText;
+        _settings.VoiceShortcut = voice.DisplayText;
         PersistSettings();
         ApplySettingsToUi();
+        _hotkeyToolTip.Content = $"{_titleText} \u2014 {_hotkeySettings.DisplayText}";
+        ShortcutStatusText.Text = "Saved.";
+    }
+
+    private static bool TryParseShortcut(
+        string? text,
+        out HotkeySettings settings,
+        out string error)
+    {
+        if (HotkeySettings.TryParse(text, out settings, out var parsedError))
+        {
+            error = string.Empty;
+            return true;
+        }
+
+        error = parsedError ?? "Enter a valid shortcut.";
+        return false;
+    }
+
+    private void UnregisterAllHotkeys()
+    {
+        if (_hotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, HotkeyId);
+            _hotkeyRegistered = false;
+        }
+
+        if (_voiceHotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, VoiceHotkeyId);
+            _voiceHotkeyRegistered = false;
+        }
     }
 
     private void OpenAtLoginToggle_Toggled(object sender, RoutedEventArgs e)
@@ -1389,9 +1641,30 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        _settings.OpenAtLogin = toggle.IsOn;
+        var requested = toggle.IsOn;
+        var applied = HudOutcome.ApplyOpenAtLogin(
+            _startupRegistration,
+            requested,
+            _settings.OpenAtLogin,
+            out var error);
+        if (applied != requested)
+        {
+            _loadingSettings = true;
+            try
+            {
+                toggle.IsOn = _settings.OpenAtLogin;
+            }
+            finally
+            {
+                _loadingSettings = false;
+            }
+
+            SetStatus(error ?? "Couldn't update Windows startup.", HudStatusColors.Error);
+            return;
+        }
+
+        _settings.OpenAtLogin = applied;
         PersistSettings();
-        PlaceholderSettingClicked?.Invoke(toggle.IsOn ? "login:on" : "login:off");
     }
 
     private static string NextOption(string[] options, string? current)
@@ -1430,45 +1703,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 $"{AiProviderCatalog.DisplayName(provider)} \u00B7 {_settings.GetModelId(provider)}";
             VoiceValueText.Text = _settings.VoiceEnabled ? "On" : "Off";
             SpeakRepliesValueText.Text = SpeakRepliesMode.Normalize(_settings.SpeakReplies);
-            AskBeforeValueText.Text = _settings.AskBefore;
-            AccessValueText.Text = _settings.Access;
             ShortcutValueText.Text = _settings.Shortcut;
             OpenAtLoginToggle.IsOn = _settings.OpenAtLogin;
-            UpdateShowInChips(_settings.ShowIn);
             UpdateProviderKeyIndicators();
         }
         finally
         {
             _loadingSettings = false;
-        }
-    }
-
-    private void UpdateShowInChips(string? showIn)
-    {
-        if (ShowInTrayChip is null)
-        {
-            return;
-        }
-
-        var normalized = string.IsNullOrWhiteSpace(showIn) ? "Both" : showIn.Trim();
-        SetChipState(ShowInTrayChip, ShowInTrayText, normalized.Equals("Tray", StringComparison.OrdinalIgnoreCase));
-        SetChipState(ShowInTaskbarChip, ShowInTaskbarText, normalized.Equals("Taskbar", StringComparison.OrdinalIgnoreCase));
-        SetChipState(ShowInBothChip, ShowInBothText, normalized.Equals("Both", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private void SetChipState(Border chip, TextBlock text, bool active)
-    {
-        if (active)
-        {
-            chip.Background = AccentBlueBrushProbe.Background;
-            chip.BorderBrush = AccentBlueBrushProbe.Background;
-            text.Foreground = AccentForegroundBrushProbe.Background;
-        }
-        else
-        {
-            chip.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            chip.BorderBrush = HairlineBrushProbe.Background;
-            text.Foreground = TextSecondaryBrushProbe.Background;
         }
     }
 
@@ -1653,6 +1894,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void RegisterGlobalHotkey()
     {
+        UnregisterAllHotkeys();
+        if (!HotkeySettings.TryParse(_settings.Shortcut, out var parsed, out _))
+        {
+            _ = HotkeySettings.TryParse("Ctrl+Alt+Space", out parsed, out _);
+        }
+
+        _hotkeySettings = parsed;
         _hotkeyRegistered = RegisterHotKey(
             _hwnd,
             HotkeyId,
@@ -1831,7 +2079,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void RefreshThemeVisuals()
     {
         ApplyStatusBrush(_effectiveStatusColor);
-        UpdateShowInChips(_settings.ShowIn);
         UpdateShadowAppearance();
         if (AiConnectionResultText is not null && string.IsNullOrEmpty(AiConnectionResultText.Text))
         {

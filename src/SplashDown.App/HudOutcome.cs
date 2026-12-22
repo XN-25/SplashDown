@@ -54,6 +54,39 @@ public static class HudOutcome
     }
 
     /// <summary>
+    /// Mic button visibility: only while the input pill is expanded and idle,
+    /// and only when Voice is enabled in settings.
+    /// </summary>
+    public static bool ShouldShowMicButton(
+        bool expandedInput,
+        bool isRunning,
+        bool voiceEnabled)
+    {
+        return expandedInput && !isRunning && voiceEnabled;
+    }
+
+    /// <summary>
+    /// Applies an Open-at-login toggle to the startup registration. On failure
+    /// the toggle rolls back to <paramref name="current"/> and the friendly
+    /// error is returned through <paramref name="error"/>.
+    /// </summary>
+    public static bool ApplyOpenAtLogin(
+        IStartupRegistration registration,
+        bool requested,
+        bool current,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        if (registration.TrySetEnabled(requested, out error))
+        {
+            return requested;
+        }
+
+        error ??= "Couldn't update Windows startup.";
+        return current;
+    }
+
+    /// <summary>
     /// Automation name for the outcome block. When there is no outcome the
     /// block keeps a stable name so UIA never reads an empty string.
     /// </summary>

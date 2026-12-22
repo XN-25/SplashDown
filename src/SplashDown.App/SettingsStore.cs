@@ -91,8 +91,6 @@ public sealed class AppSettings
 
     public string Shortcut { get; set; } = "Ctrl+Alt+Space";
 
-    public string ShowIn { get; set; } = "Both";
-
     public bool OpenAtLogin { get; set; }
 
     public bool VoiceEnabled { get; set; }
@@ -100,10 +98,6 @@ public sealed class AppSettings
     public string SpeakReplies { get; set; } = SpeakRepliesMode.WhenSpokenTo;
 
     public string VoiceShortcut { get; set; } = "Ctrl+Alt+V";
-
-    public string AskBefore { get; set; } = "Moving, sending, buying, deleting";
-
-    public string Access { get; set; } = "Everything is on";
 
     public string GetModelId(string providerId)
     {
@@ -280,17 +274,10 @@ public sealed class SettingsStore
         normalized.Shortcut = string.IsNullOrWhiteSpace(normalized.Shortcut)
             ? "Ctrl+Alt+Space"
             : normalized.Shortcut.Trim();
-        normalized.ShowIn = string.IsNullOrWhiteSpace(normalized.ShowIn) ? "Both" : normalized.ShowIn.Trim();
         normalized.SpeakReplies = SpeakRepliesMode.Normalize(normalized.SpeakReplies);
         normalized.VoiceShortcut = string.IsNullOrWhiteSpace(normalized.VoiceShortcut)
             ? "Ctrl+Alt+V"
             : normalized.VoiceShortcut.Trim();
-        normalized.AskBefore = string.IsNullOrWhiteSpace(normalized.AskBefore)
-            ? "Moving, sending, buying, deleting"
-            : normalized.AskBefore.Trim();
-        normalized.Access = string.IsNullOrWhiteSpace(normalized.Access)
-            ? "Everything is on"
-            : normalized.Access.Trim();
         return normalized;
     }
 }

@@ -640,7 +640,7 @@
                             HorizontalScrollBarVisibility="Disabled"
                             VerticalScrollBarVisibility="Auto">
                             <StackPanel>
-                                <StackPanel x:Name="SettingsRowsPanel">
+                                <StackPanel x:Name="SettingsRowsPanel" Padding="0,0,14,0">
                                 <Button
                                     Tag="ai"
                                     Click="YourAiSetting_Click"
@@ -693,40 +693,6 @@
                                 </Button>
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
-                                    Tag="askBefore"
-                                    Click="AskBeforeSetting_Click"
-                                    Style="{StaticResource SettingsRowButtonStyle}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Ask before" />
-                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock x:Name="AskBeforeValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Moving, sending, buying, deleting" />
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Button>
-                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
-                                <Button
-                                    Tag="access"
-                                    Click="AccessSetting_Click"
-                                    Style="{StaticResource SettingsRowButtonStyle}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Access" />
-                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock x:Name="AccessValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Everything is on" />
-                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Button>
-                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
-                                <Button
                                     Tag="shortcut"
                                     Click="ShortcutSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
@@ -739,30 +705,6 @@
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
                                             <TextBlock x:Name="ShortcutValueText" Style="{StaticResource SettingsRowValueStyle}" Text="Ctrl+Alt+Space" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Button>
-                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
-                                <Button
-                                    Tag="showIn"
-                                    Click="ShowInSetting_Click"
-                                    Style="{StaticResource SettingsRowButtonStyle}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Show SplashDown in" />
-                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4">
-                                            <Border x:Name="ShowInTrayChip" Style="{StaticResource SettingsChipStyle}">
-                                                <TextBlock x:Name="ShowInTrayText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Tray" />
-                                            </Border>
-                                            <Border x:Name="ShowInTaskbarChip" Style="{StaticResource SettingsChipStyle}">
-                                                <TextBlock x:Name="ShowInTaskbarText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudTextSecondary}" Text="Taskbar" />
-                                            </Border>
-                                            <Border x:Name="ShowInBothChip" Style="{StaticResource SettingsChipStyle}" Background="{ThemeResource HudAccentBlue}" BorderBrush="{ThemeResource HudAccentBlue}">
-                                                <TextBlock x:Name="ShowInBothText" FontFamily="Segoe UI Variable" FontSize="11" Foreground="{ThemeResource HudAccentForeground}" Text="Both" />
-                                            </Border>
                                         </StackPanel>
                                     </Grid>
                                 </Button>
@@ -979,6 +921,60 @@
                                             Content="Open log folder"
                                             Style="{StaticResource HudGhostButtonStyle}" />
                                     </StackPanel>
+                                </StackPanel>
+
+                                <!-- Inline "Shortcut" sub-form: summon + voice hotkeys. -->
+                                <StackPanel
+                                    x:Name="ShortcutSettingsPanel"
+                                    Padding="8,2,8,8"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                                    <Button
+                                        x:Name="ShortcutBackButton"
+                                        Click="ShortcutBackButton_Click"
+                                        HorizontalAlignment="Left"
+                                        Style="{StaticResource HudGhostButtonStyle}"
+                                        Content="&#x2039; Back" />
+                                    <TextBlock Style="{StaticResource SettingsRowLabelStyle}" Text="Summon shortcut" />
+                                    <ComboBox
+                                        x:Name="SummonShortcutComboBox"
+                                        HorizontalAlignment="Stretch"
+                                        IsEditable="True"
+                                        PreviewKeyDown="ShortcutComboBox_PreviewKeyDown">
+                                        <ComboBoxItem Content="Ctrl+Alt+Space" />
+                                        <ComboBoxItem Content="Ctrl+Shift+Space" />
+                                        <ComboBoxItem Content="Ctrl+Alt+A" />
+                                    </ComboBox>
+                                    <TextBlock Style="{StaticResource SettingsRowLabelStyle}" Text="Voice shortcut" />
+                                    <ComboBox
+                                        x:Name="VoiceShortcutComboBox"
+                                        HorizontalAlignment="Stretch"
+                                        IsEditable="True"
+                                        PreviewKeyDown="ShortcutComboBox_PreviewKeyDown">
+                                        <ComboBoxItem Content="Ctrl+Alt+V" />
+                                        <ComboBoxItem Content="Ctrl+Shift+V" />
+                                        <ComboBoxItem Content="Alt+V" />
+                                    </ComboBox>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            x:Name="ShortcutSaveButton"
+                                            Click="ShortcutSaveButton_Click"
+                                            Content="Save"
+                                            Style="{StaticResource HudAccentButtonStyle}" />
+                                        <Button
+                                            x:Name="ShortcutResetButton"
+                                            Click="ShortcutResetButton_Click"
+                                            Content="Reset defaults"
+                                            Style="{StaticResource HudGhostButtonStyle}" />
+                                    </StackPanel>
+                                    <TextBlock
+                                        x:Name="ShortcutStatusText"
+                                        FontFamily="Segoe UI Variable"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource HudTextSecondary}"
+                                        MaxLines="2"
+                                        TextWrapping="Wrap"
+                                        Text="" />
                                 </StackPanel>
                             </StackPanel>
                         </ScrollViewer>

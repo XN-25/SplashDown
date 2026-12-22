@@ -52,4 +52,20 @@ public class HudOutcomeTests
         Assert.Equal(HudOutcome.DefaultAutomationName, HudOutcome.AutomationName(null));
         Assert.Equal(HudOutcome.DefaultAutomationName, HudOutcome.AutomationName("  "));
     }
+
+    [Theory]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, false, true, false)]
+    public void ShouldShowMicButton_RequiresExpandedIdleAndVoiceEnabled(
+        bool expandedInput,
+        bool isRunning,
+        bool voiceEnabled,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            HudOutcome.ShouldShowMicButton(expandedInput, isRunning, voiceEnabled));
+    }
 }

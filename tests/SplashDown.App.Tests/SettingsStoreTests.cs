@@ -43,11 +43,10 @@ public class SettingsStoreTests : IDisposable
         store.Settings.SetModelId("nemotron", "custom/nemotron-model");
         store.Settings.Theme = "Dark";
         store.Settings.Shortcut = "Ctrl+Shift+Space";
-        store.Settings.ShowIn = "Tray";
         store.Settings.OpenAtLogin = true;
         store.Settings.VoiceEnabled = true;
-        store.Settings.AskBefore = "Always ask";
-        store.Settings.Access = "Safe actions only";
+        store.Settings.VoiceShortcut = "Ctrl+Shift+V";
+        store.Settings.SpeakReplies = SpeakRepliesMode.Off;
 
         store.Save();
 
@@ -60,11 +59,10 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
         Assert.Equal("Dark", loaded.Theme);
         Assert.Equal("Ctrl+Shift+Space", loaded.Shortcut);
-        Assert.Equal("Tray", loaded.ShowIn);
         Assert.True(loaded.OpenAtLogin);
         Assert.True(loaded.VoiceEnabled);
-        Assert.Equal("Always ask", loaded.AskBefore);
-        Assert.Equal("Safe actions only", loaded.Access);
+        Assert.Equal("Ctrl+Shift+V", loaded.VoiceShortcut);
+        Assert.Equal(SpeakRepliesMode.Off, loaded.SpeakReplies);
     }
 
     [Fact]
@@ -137,14 +135,11 @@ public class SettingsStoreTests : IDisposable
 
         Assert.Equal(
             [
-                "Access",
                 "AllowCrossProviderFallback",
-                "AskBefore",
                 "ModelIds",
                 "OpenAtLogin",
                 "SelectedProvider",
                 "Shortcut",
-                "ShowIn",
                 "SpeakReplies",
                 "Theme",
                 "ThinkingLevel",
@@ -179,7 +174,7 @@ public class SettingsStoreTests : IDisposable
         var defaults = store.Load();
         Assert.Equal("gemini", defaults.SelectedProvider);
         Assert.Equal("Ctrl+Alt+Space", defaults.Shortcut);
-        Assert.Equal("Both", defaults.ShowIn);
+        Assert.Equal("Ctrl+Alt+V", defaults.VoiceShortcut);
 
         File.WriteAllText(_path, "{ not valid json");
         var malformed = new SettingsStore(_path).Load();

@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-017b - Launch Retargeting + Voice Fallback Goal Fix + Live Turn Cap Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 610/610 passed across 8 test projects)
+- Phase: S-018 - UI Cleanup & Real Controls (mic visibility, placeholder removal, shortcut editor, open-at-login, provider labels) Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 629/629 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -67,6 +67,8 @@
 
 - S-017b: Launch retargeting + voice fallback goal fix + Live caps - After a successful `launch_app`/`open_url`/`web_search` (or `key_combo` `enter`/`win+r` when the foreground HWND changed), the orchestrator re-resolves the capture target in `ProcessIntentAsync` (with a ≥700 ms launch settle before verification), in the Live `RunLiveIntentAsync` loop before grounding/tag refresh, and in the REST batch loop before the next step/Judge. Voice-to-Doer handoff always passes a non-empty goal (`EffectiveVoiceGoal()` for every `FallbackToRest` and `EscalateToDoer`, plus a `ProcessCloudGoalAsync` guard), and `ArgumentException` is non-retryable so an empty command cannot burn three attempts. Live caps are now 25 turns / 800 events, and the Live instruction prefers direct `launch_app` over Win+R/Start-menu searching. Offline tests cover Live and REST retargeting plus voice fallbacks with and without transcripts. Build 0 warnings/0 errors; 610/610 tests passed; no new NuGet packages.
 
+- S-018: UI cleanup + real controls - the mic button shows only in the expanded, idle, Voice-enabled state and Voice toggling live-updates both visibility and the Ctrl+Alt+V hotkey. Removed the placeholder Ask before / Access / Show SplashDown in rows, their handlers/chips and AppSettings fields (unknown legacy JSON fields are ignored), padded the settings list so the scrollbar cannot clip chevrons. `HotkeySettings.TryParse` parses canonical modifier+key combos and a new Shortcut sub-panel supports presets, direct key capture, conflict-checked Save with rollback and Reset defaults; startup registration parses persisted summon/voice shortcuts. `IStartupRegistration`/`WindowsStartupRegistration` implement Open-at-login through HKCU Run with a quoted path and rollback on failure (fakes in tests; never the real registry). Provider labels mark Gemini (Required), Groq (Optional · Recommended) and Free auto (Recommended), with key-status copy and a Gemini reminder after saving another provider. Build 0 warnings/0 errors; 629/629 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -78,4 +80,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-017b complete.
+- S-018 complete.
