@@ -35,6 +35,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IRunLog? _runLog;
     private readonly IGeminiLiveSessionFactory? _liveSessionFactory;
     private readonly IGoalJudge? _judge;
+    private readonly IRescuePlanner? _rescuePlanner;
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _liveCooldown;
@@ -56,6 +57,8 @@ public sealed class Orchestrator : IOrchestrator
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
     private const string LiveJudgeRejectionError =
         "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Check the updated tags and finish the remaining step(s) or call cannot_do(reason).";
+    private const string HardGoalGuidance =
+        "[Planner Strategy: complex multi-step goal — check tabs systematically and scroll down before switching]";
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
@@ -93,7 +96,8 @@ public sealed class Orchestrator : IOrchestrator
         Func<DateTimeOffset>? utcNow = null,
         TimeSpan? liveCooldown = null,
         TimeSpan? minPostActionSettle = null,
-        IGoalJudge? judge = null)
+        IGoalJudge? judge = null,
+        IRescuePlanner? rescuePlanner = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -109,6 +113,7 @@ public sealed class Orchestrator : IOrchestrator
         _runLog = runLog;
         _liveSessionFactory = liveSessionFactory;
         _judge = judge;
+        _rescuePlanner = rescuePlanner;
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _liveCooldown = liveCooldown ?? TimeSpan.FromMinutes(5);
@@ -463,23 +468,56 @@ public sealed class Orchestrator : IOrchestrator
     {
         var liveEligible = _liveSessionFactory is not null &&
                            (_isLivePreferred?.Invoke() ?? true);
+
+        // Decision 2: classify difficulty before the Live actor starts so Hard
+        // goals get explicit explore guidance and a tighter fail threshold.
+        var difficulty = TaskDifficulty.Simple;
+        if (_judge is not null && _liveSessionFactory is not null)
+        {
+            var (initialFrame, _) = CaptureTargetWindow(IntPtr.Zero);
+            if (initialFrame is not null)
+            {
+                try
+                {
+                    difficulty = await _judge
+                        .ClassifyDifficultyAsync(goal, initialFrame, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _runLog?.LogException("judge", ex, "phase=classify-difficulty");
+                }
+            }
+
+            _runLog?.Log("judge", $"difficulty={difficulty}");
+        }
+
+        var effectiveGoal = difficulty == TaskDifficulty.Hard
+            ? $"{goal}\n{HardGoalGuidance}"
+            : goal;
+
         if (!liveEligible)
         {
-            await ProcessRestGoalAsync(goal, ct).ConfigureAwait(false);
+            await ProcessRestGoalAsync(effectiveGoal, ct).ConfigureAwait(false);
             return;
         }
 
         if (_utcNow() < _liveCooldownUntil)
         {
             _runLog?.Log("live", "cooldown active; using REST planner");
-            await ProcessRestGoalAsync(goal, ct).ConfigureAwait(false);
+            await ProcessRestGoalAsync(effectiveGoal, ct).ConfigureAwait(false);
             return;
         }
 
-        var outcome = await TryRunLiveHybridGoalAsync(goal, ct).ConfigureAwait(false);
+        var outcome = await TryRunLiveHybridGoalAsync(effectiveGoal, difficulty, ct)
+            .ConfigureAwait(false);
         if (outcome.Result == LiveGoalResult.FallbackToRest)
         {
-            await ProcessRestGoalAsync(goal, ct, outcome.History, outcome.TargetHwnd)
+            await ProcessRestGoalAsync(effectiveGoal, ct, outcome.History, outcome.TargetHwnd)
                 .ConfigureAwait(false);
         }
     }
@@ -490,6 +528,7 @@ public sealed class Orchestrator : IOrchestrator
     /// </summary>
     private async Task<LiveGoalOutcome> TryRunLiveHybridGoalAsync(
         string goal,
+        TaskDifficulty difficulty,
         CancellationToken ct)
     {
         var (captured, targetHwnd) = CaptureTargetWindow(IntPtr.Zero);
@@ -552,6 +591,10 @@ public sealed class Orchestrator : IOrchestrator
             var actionsTaken = 0;
             var actionAttempts = 0;
             var lastActionFailed = false;
+            // Hard goals get a tighter budget before the Doer takes over.
+            var maxConsecutiveFailures = difficulty == TaskDifficulty.Hard
+                ? 2
+                : MaxLiveConsecutiveFailures;
             var transcript = new StringBuilder();
             var turns = 0;
             var events = 0;
@@ -641,20 +684,11 @@ public sealed class Orchestrator : IOrchestrator
                     // gets the fresh frame to judge visually.
                     lastActionFailed = true;
                     consecutiveFailures++;
-                    if (consecutiveFailures >= MaxLiveConsecutiveFailures)
+                    if (consecutiveFailures >= maxConsecutiveFailures)
                     {
-                        var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
-                        _runLog?.Log(
-                            "result",
-                            $"status=live-failed kind=execute-failed friendly=\"{copy}\"");
-                        RaiseStatus(copy);
-                        _hudAdapter.SetIdle(copy);
                         return new LiveIntentResult(
                             receipt,
-                            new LiveGoalOutcome(
-                                LiveGoalResult.TerminalHandled,
-                                history,
-                                targetHwnd));
+                            EscalateToDoer("consecutive-failures"));
                     }
                 }
 
@@ -711,18 +745,19 @@ public sealed class Orchestrator : IOrchestrator
                 }
             }
 
-            LiveGoalOutcome FinishLiveFailure(string logStatus)
+            LiveGoalOutcome EscalateToDoer(string reason)
             {
-                var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
-                _runLog?.Log(
-                    "result",
-                    $"{logStatus} kind=execute-failed friendly=\"{copy}\"");
-                RaiseStatus(copy);
-                _hudAdapter.SetIdle(copy);
+                _runLog?.Log("live", $"escalate=doer reason={reason}");
                 return new LiveGoalOutcome(
-                    LiveGoalResult.TerminalHandled,
+                    LiveGoalResult.FallbackToRest,
                     history,
                     targetHwnd);
+            }
+
+            LiveGoalOutcome FinishLiveFailure(string logStatus, string reason)
+            {
+                _runLog?.Log("result", $"{logStatus} kind=escalate");
+                return EscalateToDoer(reason);
             }
 
             while (turns < MaxLiveTurns && events < MaxLiveEvents)
@@ -790,7 +825,7 @@ public sealed class Orchestrator : IOrchestrator
                                 }
                                 else
                                 {
-                                    return FinishLiveFailure("status=live-failed");
+                                    return FinishLiveFailure("status=live-failed", "done-unverified");
                                 }
                             }
                             else
@@ -801,7 +836,7 @@ public sealed class Orchestrator : IOrchestrator
                                     _runLog?.Log(
                                         "live",
                                         $"plain-text turn after action nudge-limit={MaxLivePlainTextNudges}");
-                                    return FinishLiveFailure("status=live-failed");
+                                    return FinishLiveFailure("status=live-failed", "nudge-limit");
                                 }
 
                                 _runLog?.Log(
@@ -844,7 +879,7 @@ public sealed class Orchestrator : IOrchestrator
                         }
                         else
                         {
-                            return FinishLiveFailure("status=live-failed");
+                            return FinishLiveFailure("status=live-failed", "plain-text");
                         }
 
                         transcript.Clear();
@@ -855,6 +890,9 @@ public sealed class Orchestrator : IOrchestrator
                     {
                         turns++;
                         transcript.Clear();
+                        // Every tool call is a fresh step: the plain-text nudge
+                        // budget is per interleaved text turn, not per goal.
+                        plainTextNudges = 0;
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
@@ -877,7 +915,7 @@ public sealed class Orchestrator : IOrchestrator
                                             break;
                                         }
 
-                                        return FinishLiveFailure("status=live-failed");
+                                        return FinishLiveFailure("status=live-failed", "done-unverified");
                                     }
 
                                     if (_judge is not null)
@@ -925,16 +963,10 @@ public sealed class Orchestrator : IOrchestrator
 
                                             if (judgeRejections > MaxLiveJudgeRejections)
                                             {
-                                                var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
                                                 _runLog?.Log(
                                                     "result",
-                                                    "status=live-judge-rejected kind=verify-failed");
-                                                RaiseStatus(verifyFailed);
-                                                _hudAdapter.SetIdle(verifyFailed);
-                                                return new LiveGoalOutcome(
-                                                    LiveGoalResult.TerminalHandled,
-                                                    history,
-                                                    targetHwnd);
+                                                    "status=live-judge-rejected kind=escalate");
+                                                return EscalateToDoer("judge-rejections");
                                             }
 
                                             // Re-ground and send a fresh annotated
@@ -1001,13 +1033,7 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.CannotDo:
                                     _hudAdapter.ShowResult(action.Text ?? "I can't do that.");
                                     _runLog?.Log("result", "status=live-cannot-do");
-                                    var cannot = StatusNarrator.For(StatusPhase.EmptyPlan);
-                                    RaiseStatus(cannot);
-                                    _hudAdapter.SetIdle(cannot);
-                                    return new LiveGoalOutcome(
-                                        LiveGoalResult.TerminalHandled,
-                                        history,
-                                        targetHwnd);
+                                    return EscalateToDoer("cannot_do");
 
                                 case LiveToolActionKind.ConsultPlanner:
                                 {
@@ -1175,6 +1201,68 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.TypeAtCoords:
+                                {
+                                    if (action.X is not { } x || action.Y is not { } y)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "type_at_coords requires x and y."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var typeIntent = new ActionIntent
+                                    {
+                                        ActionType = "type_at_coords",
+                                        Target = string.Empty,
+                                        Parameters = new Dictionary<string, string>
+                                        {
+                                            ["text"] = action.Text ?? string.Empty,
+                                            ["x"] = x.ToString("R", CultureInfo.InvariantCulture),
+                                            ["y"] = y.ToString("R", CultureInfo.InvariantCulture)
+                                        }
+                                    };
+                                    var typeResult = await RunLiveIntentAsync(typeIntent)
+                                        .ConfigureAwait(false);
+                                    if (typeResult.Terminal is not null)
+                                    {
+                                        return typeResult.Terminal;
+                                    }
+
+                                    var lastReceipt = typeResult.Receipt!;
+                                    var frameUpdated = typeResult.FrameUpdated;
+                                    if (lastReceipt.Status == ActionStatus.Success &&
+                                        action.PressEnter)
+                                    {
+                                        var enterResult = await RunLiveIntentAsync(
+                                                new ActionIntent
+                                                {
+                                                    ActionType = "key_combo",
+                                                    Target = string.Empty,
+                                                    Parameters = new Dictionary<string, string>
+                                                    {
+                                                        ["keys"] = "enter"
+                                                    }
+                                                })
+                                            .ConfigureAwait(false);
+                                        if (enterResult.Terminal is not null)
+                                        {
+                                            return enterResult.Terminal;
+                                        }
+
+                                        lastReceipt = enterResult.Receipt!;
+                                        frameUpdated |= enterResult.FrameUpdated;
+                                    }
+
+                                    await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
+                                        .ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.Invalid:
                                     await session.SendToolResponsesAsync(
                                         [new LiveToolResult(call.Id, call.Name, new
@@ -1247,12 +1335,45 @@ public sealed class Orchestrator : IOrchestrator
         List<string> history,
         IntPtr targetHwnd)
     {
-        _liveCooldownUntil = _utcNow() + _liveCooldown;
-        _runLog?.Log(
-            "live",
-            $"fallback=rest reason={Truncate(reason, 200)} " +
-            $"cooldown={(int)_liveCooldown.TotalMinutes}m");
+        // The five-minute Live cooldown is only for transport/connection,
+        // goAway and quota failures. A capability escalation (cannot_do, nudge
+        // limit, judge rejection) must not bench Live for the next goal.
+        if (IsCooldownReason(reason))
+        {
+            _liveCooldownUntil = _utcNow() + _liveCooldown;
+            _runLog?.Log(
+                "live",
+                $"fallback=rest reason={Truncate(reason, 200)} " +
+                $"cooldown={(int)_liveCooldown.TotalMinutes}m");
+        }
+        else
+        {
+            _runLog?.Log(
+                "live",
+                $"fallback=rest reason={Truncate(reason, 200)} cooldown=none");
+        }
+
         return new LiveGoalOutcome(LiveGoalResult.FallbackToRest, history, targetHwnd);
+    }
+
+    private static bool IsCooldownReason(string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return false;
+        }
+
+        return reason.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("transport", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("connect", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("socket", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("goAway", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("quota", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("429", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("HttpRequestException", StringComparison.OrdinalIgnoreCase) ||
+               reason.Contains("WebSocket", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string BuildLiveContext(
@@ -1407,6 +1528,9 @@ public sealed class Orchestrator : IOrchestrator
         var history = existingHistory ?? new List<string>();
         var targetHwnd = initialTargetHwnd;
         CapturedFrame? initialFrame = null;
+        var restFailures = 0;
+        var rescueAttempted = false;
+        var failureReasons = new List<string>();
 
         async Task<RestCompletionDecision> DecideRestCompletionAsync(
             CapturedFrame afterFrame,
@@ -1663,6 +1787,41 @@ public sealed class Orchestrator : IOrchestrator
                 RecordReceipt(receipt);
                 if (receipt.Status != ActionStatus.Success || !receipt.Verified)
                 {
+                    restFailures++;
+                    failureReasons.Add(
+                        $"{intent.ActionType} {intent.Target}: " +
+                        $"{receipt.Error ?? receipt.Status.ToString()}");
+
+                    if (_rescuePlanner is { IsAvailable: true })
+                    {
+                        if (restFailures >= 2 && !rescueAttempted)
+                        {
+                            rescueAttempted = true;
+                            var rescued = await TryRunRescueAsync(
+                                    goal,
+                                    history,
+                                    failureReasons,
+                                    batchFrame,
+                                    batchGroundings,
+                                    targetHwnd,
+                                    ct)
+                                .ConfigureAwait(false);
+                            if (rescued)
+                            {
+                                judgeWantsReplan = true;
+                                break;
+                            }
+                        }
+                        else if (restFailures < 2)
+                        {
+                            _runLog?.Log(
+                                "rescue",
+                                $"failure={restFailures} continuing before rescue");
+                            judgeWantsReplan = true;
+                            break;
+                        }
+                    }
+
                     var friendly = receipt.Blocked
                         ? StatusNarrator.For(StatusPhase.Blocked)
                         : IsCancellation(receipt)
@@ -1681,6 +1840,7 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
+                restFailures = 0;
                 history.Add(signature);
                 executed++;
                 _runLog?.Log(
@@ -1740,6 +1900,107 @@ public sealed class Orchestrator : IOrchestrator
         var limit = StatusNarrator.For(StatusPhase.StepLimit);
         RaiseStatus(limit);
         _hudAdapter.SetIdle(limit);
+    }
+
+    /// <summary>
+    /// One rescue attempt per goal after two Doer failures. The Hydrogen
+    /// planner gets a fresh annotated frame, grounding, history and failure
+    /// reasons; its intents still flow through SafetyPolicy -> executor ->
+    /// settle -> verification before the Judge re-checks completion.
+    /// </summary>
+    private async Task<bool> TryRunRescueAsync(
+        string goal,
+        List<string> history,
+        List<string> failureReasons,
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        IntPtr targetHwnd,
+        CancellationToken ct)
+    {
+        if (_rescuePlanner is null)
+        {
+            return false;
+        }
+
+        var (fresh, hwnd) = CaptureTargetWindow(targetHwnd);
+        var rescueFrame = fresh ?? frame;
+        var rescueGrounding = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+        var annotated = await SetOfMarksAnnotator
+            .AnnotateAsync(rescueFrame, rescueGrounding, ct)
+            .ConfigureAwait(false);
+
+        _runLog?.Log("rescue", "invoking gemini-4-hydrogen after failures=2");
+
+        PlannerResponse response;
+        try
+        {
+            response = await _rescuePlanner
+                .PlanRescueAsync(
+                    new RescueRequest(
+                        goal,
+                        rescueGrounding,
+                        annotated.PngBytes,
+                        history.ToArray(),
+                        failureReasons.ToArray()),
+                    ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _runLog?.LogException("rescue", ex, "phase=plan");
+            return false;
+        }
+
+        if (response is null || response.Intents.Count == 0)
+        {
+            _runLog?.Log("rescue", "no intents returned");
+            return false;
+        }
+
+        var executed = 0;
+        foreach (var intent in response.Intents.Take(MaxRestBatchSteps))
+        {
+            if (intent is null)
+            {
+                continue;
+            }
+
+            if (IsCompletionAction(intent.ActionType))
+            {
+                break;
+            }
+
+            var receipt = await ProcessIntentAsync(
+                    intent,
+                    rescueFrame,
+                    hwnd,
+                    rescueGrounding,
+                    ct)
+                .ConfigureAwait(false);
+            if (receipt is null)
+            {
+                return false;
+            }
+
+            RecordReceipt(receipt);
+            history.Add($"{intent.ActionType} {intent.Target}");
+            if (receipt.Status != ActionStatus.Success)
+            {
+                _runLog?.Log(
+                    "rescue",
+                    $"intent failed action={intent.ActionType} target={intent.Target}");
+                return false;
+            }
+
+            executed++;
+        }
+
+        _runLog?.Log("rescue", $"executed={executed}");
+        return executed > 0;
     }
 
     private static bool TryGetCompletionMessage(PlanOutcome outcome, out string message)

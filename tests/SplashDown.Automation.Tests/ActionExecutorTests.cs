@@ -495,6 +495,75 @@ public class ActionExecutorTests
         Assert.Equal(["focus", "click"], input.Events);
     }
 
+    [Fact]
+    public async Task SynthesizedType_WithCanvasCoords_ClicksCanvasPointBeforePaste()
+    {
+        var input = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 200, 100);
+        var invoker = new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiType,
+            Text = "hello",
+            HasCanvasCoords = true,
+            X = 0.25,
+            Y = 0.5
+        };
+
+        var result = await invoker.InvokeAsync(command, null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(new Point(50, 50), Assert.Single(input.Clicks));
+        Assert.Contains("keycombo", input.Events);
+    }
+
+    [Theory]
+    [InlineData("ControlType.Pane")]
+    [InlineData("ControlType.Window")]
+    [InlineData("ControlType.Group")]
+    public async Task SynthesizedType_ContainerTarget_DoesNotAutoClick(string controlType)
+    {
+        var target = new UIElement
+        {
+            Id = "container",
+            Name = "Container",
+            ControlType = controlType,
+            BoundingBox = TestData.Button().BoundingBox
+        };
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+
+        var result = await invoker.InvokeAsync(
+            new SafeCommand { Kind = SafeCommandKind.UiType, Text = "hello" },
+            target,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Empty(input.Clicks);
+        Assert.Contains("keycombo", input.Events);
+    }
+
+    [Fact]
+    public async Task SynthesizedType_EditableTarget_AutoClicksControl()
+    {
+        var target = new UIElement
+        {
+            Id = "edit",
+            Name = "Search",
+            ControlType = "ControlType.Edit",
+            BoundingBox = TestData.Button().BoundingBox
+        };
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+
+        await invoker.InvokeAsync(
+            new SafeCommand { Kind = SafeCommandKind.UiType, Text = "hello" },
+            target,
+            CancellationToken.None);
+
+        Assert.Single(input.Clicks);
+    }
+
     private static List<FakeMechanismInvoker> AllFakes()
     {
         return Enum.GetValues<Mechanism>()

@@ -368,6 +368,13 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 diagnostics);
         }
 
+        var rescuePlanner = judgeKeyStore is null
+            ? null
+            : new HydrogenRescuePlanner(
+                transport ?? new HttpCloudTransport(httpClient, diagnostics),
+                judgeKeyStore,
+                diagnostics);
+
         var orchestrator = new Orchestrator(
             hud,
             grounding,
@@ -398,7 +405,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                        !string.IsNullOrWhiteSpace(geminiKey);
             },
             minPostActionSettle: TimeSpan.FromMilliseconds(350),
-            judge: judge);
+            judge: judge,
+            rescuePlanner: rescuePlanner);
 
         return new OrchestratorBootstrapper(
             orchestrator,
@@ -861,6 +869,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 thinkingLevel),
             AiProviderCatalog.OpenRouter => new OpenRouterProviderAdapter(transport, endpoint, keyStore, runLog),
             AiProviderCatalog.Nemotron => new NemotronProviderAdapter(transport, endpoint, keyStore, runLog),
+            AiProviderCatalog.Groq => new GroqProviderAdapter(transport, endpoint, keyStore, runLog),
             _ => throw new ArgumentException($"Unknown provider '{providerId}'.", nameof(providerId))
         };
     }

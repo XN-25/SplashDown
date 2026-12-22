@@ -810,6 +810,7 @@
                                             <ComboBoxItem Content="Gemini" Tag="gemini" />
                                             <ComboBoxItem Content="OpenRouter" Tag="openrouter" />
                                             <ComboBoxItem Content="Nemotron" Tag="nemotron" />
+                                            <ComboBoxItem Content="Groq" Tag="groq" />
                                         </ComboBox>
                                     </Grid>
                                     <Grid ColumnSpacing="8">

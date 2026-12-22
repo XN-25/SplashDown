@@ -63,6 +63,57 @@ public class SafeCatalogTests
     }
 
     [Fact]
+    public void TryResolve_TypeAtCoords_RequiresAndCarriesCanvasPoint()
+    {
+        var intent = TestData.Intent(
+            "type_at_coords",
+            string.Empty,
+            new Dictionary<string, string>
+            {
+                ["text"] = "hello",
+                ["x"] = "0.5",
+                ["y"] = "0.25"
+            });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.Equal(SafeCommandKind.UiType, command.Kind);
+        Assert.True(command.HasCanvasCoords);
+        Assert.Equal(0.5, command.X, 3);
+        Assert.Equal(0.25, command.Y, 3);
+        Assert.Equal("hello", command.Text);
+
+        var noCoords = TestData.Intent(
+            "type_at_coords",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "hello" });
+        Assert.False(_catalog.TryResolve(noCoords, out _));
+
+        var partial = TestData.Intent(
+            "type_at_coords",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "hello", ["x"] = "0.5" });
+        Assert.False(_catalog.TryResolve(partial, out _));
+    }
+
+    [Fact]
+    public void TryResolve_TypeText_WithCanvasPoint_CarriesCoordinates()
+    {
+        var intent = TestData.Intent(
+            "type_text",
+            string.Empty,
+            new Dictionary<string, string>
+            {
+                ["text"] = "hi",
+                ["x"] = "0.1",
+                ["y"] = "0.2"
+            });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.True(command.HasCanvasCoords);
+        Assert.Equal(0.1, command.X, 3);
+    }
+
+    [Fact]
     public void TryResolve_ClickCoords_NormalizesToCanvasCoordinates()
     {
         var intent = TestData.Intent(

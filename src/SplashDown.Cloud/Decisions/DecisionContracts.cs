@@ -1,3 +1,4 @@
+using SplashDown.Core.Models;
 using SplashDown.Screen;
 
 namespace SplashDown.Cloud.Decisions;
@@ -80,4 +81,27 @@ public interface IGoalJudge
             frame?.PngBytes ?? Array.Empty<byte>(),
             ct);
     }
+}
+
+/// <summary>
+/// Evidence handed to the last-resort rescue planner after the Doer failed
+/// twice: the goal, current grounding, a fresh annotated frame, completed
+/// history and the reasons the primary attempts failed.
+/// </summary>
+public sealed record RescueRequest(
+    string Goal,
+    IReadOnlyList<UIElement> Grounding,
+    byte[] AnnotatedFrame,
+    IReadOnlyList<string> History,
+    IReadOnlyList<string> FailureReasons);
+
+/// <summary>
+/// One-shot rescue planner boundary (Hydrogen). Implementations must report
+/// unavailability instead of throwing when no key is configured.
+/// </summary>
+public interface IRescuePlanner
+{
+    bool IsAvailable { get; }
+
+    Task<PlannerResponse> PlanRescueAsync(RescueRequest request, CancellationToken ct = default);
 }

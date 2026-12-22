@@ -158,15 +158,61 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void TypeAtCoords_MapsTextAndNormalizedPoint()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("type_at_coords", """{"text":"hello","x":500,"y":250,"press_enter":true}"""));
+
+        Assert.Equal(LiveToolActionKind.TypeAtCoords, mapped.Kind);
+        Assert.Equal("hello", mapped.Text);
+        Assert.Equal(0.5, mapped.X);
+        Assert.Equal(0.25, mapped.Y);
+        Assert.True(mapped.PressEnter);
+    }
+
+    [Theory]
+    [InlineData("""{"text":"hello","x":0.5}""")]
+    [InlineData("""{"text":"hello","x":0.5,"y":-0.1}""")]
+    [InlineData("""{"x":0.5,"y":0.5}""")]
+    public void TypeAtCoords_InvalidOrMissingParts_ReturnsInvalid(string args)
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(Call("type_at_coords", args));
+
+        Assert.Equal(LiveToolActionKind.Invalid, mapped.Kind);
+    }
+
+    [Fact]
+    public void TypeText_WithOptionalPoint_AddsCoordinates()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("type_text", """{"text":"hi","x":0.25,"y":0.75}"""));
+
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, mapped.Kind);
+        Assert.Equal("type_text", mapped.Intent!.ActionType);
+        Assert.Equal("0.25", mapped.Intent.Parameters["x"]);
+        Assert.Equal("0.75", mapped.Intent.Parameters["y"]);
+    }
+
+    [Fact]
+    public void TypeText_PartialPoint_ReturnsInvalid()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("type_text", """{"text":"hi","x":0.25}"""));
+
+        Assert.Equal(LiveToolActionKind.Invalid, mapped.Kind);
+    }
+
+    [Fact]
     public void ToolsMatchSafeCatalogSurface()
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(13, tools.Count);
+        Assert.Equal(14, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
         Assert.Contains(tools, tool => tool.Name == "type_into_tag");
+        Assert.Contains(tools, tool => tool.Name == "type_at_coords");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "done");
         Assert.Contains(tools, tool => tool.Name == "cannot_do");

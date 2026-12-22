@@ -85,13 +85,16 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
             new { type = "text", text = BuildUserText(request) }
         };
 
-        foreach (var screenshot in request.Screenshots)
+        if (Capabilities.SupportsImages)
         {
-            content.Add(new
+            foreach (var screenshot in request.Screenshots)
             {
-                type = "image_url",
-                image_url = new { url = $"data:image/png;base64,{Convert.ToBase64String(screenshot)}" }
-            });
+                content.Add(new
+                {
+                    type = "image_url",
+                    image_url = new { url = $"data:image/png;base64,{Convert.ToBase64String(screenshot)}" }
+                });
+            }
         }
 
         var schema = BuildPlanSchema();

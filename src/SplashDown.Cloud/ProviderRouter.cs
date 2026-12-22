@@ -121,10 +121,30 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             var nextAdapter = index + 1 < candidates.Count ? candidates[index + 1] : null;
             ct.ThrowIfCancellationRequested();
 
+            var adapterRequest = effectiveRequest;
+            if (!adapter.Capabilities.SupportsImages)
+            {
+                if (effectiveRequest.Grounding.Count == 0)
+                {
+                    // A text-only model cannot see anything without a UI
+                    // element map; skip it instead of sending a blind prompt.
+                    _runLog?.Log(
+                        "router",
+                        $"skip {Describe(adapter)} reason=no-grounding-for-text-only-model");
+                    continue;
+                }
+
+                adapterRequest = effectiveRequest with
+                {
+                    Screenshots = Array.Empty<byte[]>(),
+                    VideoClip = null
+                };
+            }
+
             try
             {
                 var response = await adapter
-                    .PlanAsync(effectiveRequest, ct)
+                    .PlanAsync(adapterRequest, ct)
                     .ConfigureAwait(false);
 
                 if (response.Intents.Count > 0)

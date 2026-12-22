@@ -8,9 +8,52 @@ public class EndpointPairingTests
     [InlineData("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/models")]
     [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free", "https://openrouter.ai/api/v1")]
     [InlineData("nemotron", "nvidia/nemotron-3.5-lightning", "https://integrate.api.nvidia.com/v1")]
+    [InlineData("groq", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1")]
     public void ValidProviderModelHostPairs_AreAccepted(string provider, string model, string baseUrl)
     {
         EndpointPairing.Validate(provider, new ProviderEndpoint(provider, model, baseUrl));
+    }
+
+    [Fact]
+    public void GroqModel_IsRejectedOnOtherProviders_AndGeminiNativeIdIsRejectedOnGroq()
+    {
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "openrouter",
+            new ProviderEndpoint(
+                "openrouter",
+                EndpointPairing.GroqModel,
+                "https://openrouter.ai/api/v1")));
+
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "groq",
+            new ProviderEndpoint("groq", "gemini-3.8-flash", "https://api.groq.com/openai/v1")));
+    }
+
+    [Fact]
+    public void Hydrogen_IsRescueOnly_AndRequiresGeminiHost()
+    {
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                EndpointPairing.HydrogenModel,
+                "https://generativelanguage.googleapis.com/v1beta/models")));
+
+        EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                EndpointPairing.HydrogenModel,
+                "https://generativelanguage.googleapis.com/v1beta/models"),
+            isRescueModel: true);
+
+        Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                "gemini-3.8-flash",
+                "https://generativelanguage.googleapis.com/v1beta/models"),
+            isRescueModel: true));
     }
 
     [Fact]

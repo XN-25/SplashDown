@@ -184,7 +184,8 @@ public class HybridLiveOrchestratorTests
             IEnumerable<CapturedFrame?>? frames = null,
             CapturedWindow? window = null,
             IGoalJudge? judge = null,
-            FakeGrounding? groundingService = null)
+            FakeGrounding? groundingService = null,
+            IRescuePlanner? rescuePlanner = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -229,7 +230,8 @@ public class HybridLiveOrchestratorTests
                 isLivePreferred: () => IsLivePreferred,
                 utcNow: () => Now,
                 liveCooldown: TimeSpan.FromMinutes(5),
-                judge: judge);
+                judge: judge,
+                rescuePlanner: rescuePlanner);
         }
 
         public FakeHud Hud { get; }
@@ -633,15 +635,16 @@ public class HybridLiveOrchestratorTests
                 new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
             ],
             executor: executor);
-        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
-        await failed;
+        await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.ExecuteFailed));
-        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=done-unverified", StringComparison.Ordinal));
         Assert.DoesNotContain("Done.", harness.Hud.Results);
         Assert.Equal(2, harness.Live.ToolResponses.Count);
         var actionJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
@@ -668,14 +671,16 @@ public class HybridLiveOrchestratorTests
                 new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
             ],
             executor: executor);
-        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save twice");
-        await failed;
+        await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=done-unverified", StringComparison.Ordinal));
         Assert.DoesNotContain("Done.", harness.Hud.Results);
         Assert.Equal(3, harness.Live.ToolResponses.Count);
         var nudgeJson = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
@@ -709,15 +714,16 @@ public class HybridLiveOrchestratorTests
                     InteractionStatus: null)
             ],
             executor: executor);
-        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
-        await failed;
+        await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.ExecuteFailed));
-        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=done-unverified", StringComparison.Ordinal));
         Assert.DoesNotContain("Done.", harness.Hud.Results);
         Assert.Contains(harness.Live.SentTexts, text => text.Contains("Do not claim success", StringComparison.Ordinal));
     }
@@ -821,19 +827,20 @@ public class HybridLiveOrchestratorTests
         }
 
         var harness = new Harness(events);
-        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("click save");
-        await failed;
+        await done;
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(
             3,
             harness.Live.SentTexts.Count(text =>
                 text.Contains("Tool step completed. Inspect the new screenshot", StringComparison.Ordinal)));
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.ExecuteFailed));
-        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=nudge-limit", StringComparison.Ordinal));
         Assert.DoesNotContain("Done.", harness.Hud.Results);
     }
 
@@ -873,7 +880,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_JudgeRejectsDoneThreeTimes_TerminatesVerifyFailedWithoutDone()
+    public async Task LiveGoal_JudgeRejectsDoneThreeTimes_EscalatesToDoerAndNeverReportsDone()
     {
         var judge = new FakeGoalJudge(
             new GoalJudgment(false, 0.1d, 0.95d, "Still not visible.", WasEvaluated: true));
@@ -892,8 +899,10 @@ public class HybridLiveOrchestratorTests
         await verifyFailed;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(3, judge.CallsCount);
-        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.VerifyFailed));
+        Assert.True(judge.CallsCount >= 3);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=judge-rejections", StringComparison.Ordinal));
         Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
         Assert.DoesNotContain("First claim.", harness.Hud.Results);
         Assert.DoesNotContain("Second claim.", harness.Hud.Results);
@@ -944,5 +953,158 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("btn-close|Close", responseJson, StringComparison.Ordinal);
         Assert.Contains("btn-play|Play", responseJson, StringComparison.Ordinal);
         Assert.True(harness.Live.SentFrames.Count >= 2);
+    }
+
+    private static LiveServerContentEvent TextTurn(string text)
+    {
+        return new LiveServerContentEvent(
+            OutputTranscript: text,
+            Text: null,
+            HasAudioChunk: false,
+            TurnComplete: true,
+            Interrupted: false,
+            InteractionStatus: null);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ResetsNudgeCounter_AfterToolCalls_SoLaterTextTurnsAreNudgedAgain()
+    {
+        var events = new List<LiveServerEvent?>
+        {
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+        };
+        for (var index = 0; index < 3; index++)
+        {
+            events.Add(TextTurn("Done."));
+        }
+
+        events.Add(new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]));
+        events.Add(TextTurn("Done."));
+        events.Add(new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")]));
+
+        var harness = new Harness(events);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save twice");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(
+            4,
+            harness.Live.SentTexts.Count(text =>
+                text.Contains("Tool step completed", StringComparison.Ordinal)));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("escalate=doer reason=nudge-limit", StringComparison.Ordinal));
+        Assert.Contains("Finished.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_CannotDo_EscalatesToRestDoer_InsteadOfAborting()
+    {
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("cannot_do", """{"reason":"stuck"}""")])]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("do something hard");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=cannot_do", StringComparison.Ordinal));
+        Assert.Equal(1, harness.Planner.Calls);
+    }
+
+    [Fact]
+    public async Task HardGoal_LogsDifficulty_AddsExploreGuidance_AndUsesTighterFailThreshold()
+    {
+        var judge = new FakeGoalJudge { Difficulty = TaskDifficulty.Hard };
+        var executor = new FakeCanvasExecutor(
+            receipts:
+            [
+                new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" },
+                new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" }
+            ]);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+            ],
+            executor: executor,
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("finish the multi-step workflow");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
+        Assert.Contains(
+            "[Planner Strategy: complex multi-step goal",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=consecutive-failures", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_TwoFailures_EscalatesOnceToHydrogenRescue_AndExecutesThroughSafetyPolicy()
+    {
+        var calls = 0;
+        var executor = new FakeExecutor(
+            handler: (_, _) =>
+            {
+                calls++;
+                return Task.FromResult(new ActionReceipt
+                {
+                    Status = calls <= 2 ? ActionStatus.Failed : ActionStatus.Success,
+                    Message = calls <= 2 ? "Mechanism=Test; boom" : "Mechanism=Test; ok"
+                });
+            });
+        var rescue = new FakeRescuePlanner(
+            new PlannerResponse(
+                new[]
+                {
+                    new ActionIntent
+                    {
+                        ActionType = "click_coords",
+                        Target = string.Empty,
+                        Parameters = new Dictionary<string, string>
+                        {
+                            ["x"] = "0.5",
+                            ["y"] = "0.5"
+                        }
+                    }
+                },
+                false,
+                null));
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false,
+            executor: executor,
+            rescuePlanner: rescue);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(rescue.Requests);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[rescue] invoking gemini-4-hydrogen after failures=2",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Safety.Evaluated,
+            intent => intent.ActionType == "click_coords");
     }
 }

@@ -26,14 +26,16 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
         ProviderEndpoint? endpoint = null,
         ISecretStore? secretStore = null,
         IRunLogSink? runLog = null,
-        string? thinkingLevel = null)
+        string? thinkingLevel = null,
+        bool allowRescueModel = false)
         : base(
             "gemini",
             CapabilitySet,
             transport,
             endpoint ?? ProviderConfig.Default.Get("gemini"),
             secretStore,
-            runLog)
+            runLog,
+            allowRescueModel)
     {
         _thinkingLevel = NormalizeThinkingForModel(
             Endpoint.Model,

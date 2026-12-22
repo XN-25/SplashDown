@@ -87,6 +87,22 @@ public class BootstrapperTests : IDisposable
     }
 
     [Fact]
+    public void GroqProvider_IsKnown_AndRoutesFirstWhenSelected()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("groq", "sk-groq-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("groq"),
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.True(bootstrapper.IsPlannerAvailable);
+        Assert.Equal("groq", planner.Router.ProviderIds[0]);
+        Assert.Equal("openai/gpt-oss-120b", AiProviderCatalog.DefaultModel("groq"));
+    }
+
+    [Fact]
     public void SelectedProvider_AppearsFirstInFallbackChain()
     {
         var secrets = new FakeProviderSecretStore();

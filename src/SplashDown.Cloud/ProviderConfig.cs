@@ -16,7 +16,8 @@ public sealed class ProviderConfig
     [
         new("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
         new("openrouter", "nvidia/nemotron-3.5-lightning:free", "https://openrouter.ai/api/v1"),
-        new("nemotron", "nvidia/nemotron-3.5-lightning", "https://integrate.api.nvidia.com/v1")
+        new("nemotron", "nvidia/nemotron-3.5-lightning", "https://integrate.api.nvidia.com/v1"),
+        new("groq", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1")
     ];
 
     public static ProviderConfig Default { get; } = new();

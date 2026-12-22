@@ -17,6 +17,7 @@ public class DefaultModelTests
     [Theory]
     [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free")]
     [InlineData("nemotron", "nvidia/nemotron-3.5-lightning")]
+    [InlineData("groq", "openai/gpt-oss-120b")]
     public void EveryProvider_HasCatalogDefaultModel(string providerId, string expected)
     {
         Assert.Equal(expected, AiProviderCatalog.DefaultModel(providerId));

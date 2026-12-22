@@ -13,9 +13,10 @@ public static class AiProviderCatalog
     public const string Gemini = "gemini";
     public const string OpenRouter = "openrouter";
     public const string Nemotron = "nemotron";
+    public const string Groq = "groq";
     public const string FreeAuto = ModelCatalog.FreeAutoProvider;
 
-    public static IReadOnlyList<string> All { get; } = [Gemini, OpenRouter, Nemotron];
+    public static IReadOnlyList<string> All { get; } = [Gemini, OpenRouter, Nemotron, Groq];
 
     public static string Normalize(string? providerId)
     {
@@ -47,6 +48,7 @@ public static class AiProviderCatalog
             FreeAuto => "Free auto",
             OpenRouter => "OpenRouter",
             Nemotron => "Nemotron",
+            Groq => "Groq",
             _ => "Gemini"
         };
     }

@@ -425,7 +425,56 @@ internal sealed class FakeGoalJudge : IGoalJudge
         byte[] frameImage,
         CancellationToken ct = default)
     {
-        return Task.FromResult(TaskDifficulty.Simple);
+        ct.ThrowIfCancellationRequested();
+        ClassifiedGoals.Add(goal);
+        return Task.FromResult(Difficulty);
+    }
+
+    public TaskDifficulty Difficulty { get; set; } = TaskDifficulty.Simple;
+
+    public List<string> ClassifiedGoals { get; } = [];
+}
+
+internal sealed class FakeRescuePlanner : IRescuePlanner
+{
+    private readonly Queue<PlannerResponse> _responses;
+
+    public FakeRescuePlanner(params PlannerResponse[] responses)
+    {
+        _responses = new Queue<PlannerResponse>(
+            responses.Length == 0
+                ? new[]
+                {
+                    new PlannerResponse(
+                        new[]
+                        {
+                            new ActionIntent
+                            {
+                                ActionType = "click_coords",
+                                Target = string.Empty,
+                                Parameters = new Dictionary<string, string>
+                                {
+                                    ["x"] = "0.5",
+                                    ["y"] = "0.5"
+                                }
+                            }
+                        },
+                        false,
+                        null)
+                }
+                : responses);
+    }
+
+    public bool IsAvailable { get; set; } = true;
+
+    public List<RescueRequest> Requests { get; } = [];
+
+    public Task<PlannerResponse> PlanRescueAsync(RescueRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Requests.Add(request);
+        var response = _responses.Count > 1 ? _responses.Dequeue() : _responses.Peek();
+        return Task.FromResult(response);
     }
 }
 

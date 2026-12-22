@@ -19,6 +19,7 @@ public class ModelCatalogTests
     [Theory]
     [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free")]
     [InlineData("nemotron", "nvidia/nemotron-3.5-lightning")]
+    [InlineData("groq", "openai/gpt-oss-120b")]
     public void EveryProvider_HasFreeModels_AndDefaultIsFirst(string providerId, string expectedDefault)
     {
         var models = ModelCatalog.ModelsFor(providerId);
@@ -52,6 +53,8 @@ public class ModelCatalogTests
         Assert.Contains("gemini-3.8-flash", models);
         Assert.Contains("nvidia/nemotron-3.5-lightning:free", models);
         Assert.Contains("nvidia/nemotron-3.5-lightning", models);
+        Assert.Contains("openai/gpt-oss-120b", models);
+        Assert.DoesNotContain("gemini-4-hydrogen", models);
         Assert.False(ModelCatalog.SupportsThinking("free-auto"));
     }
 
@@ -70,6 +73,7 @@ public class ModelCatalogTests
         Assert.True(ModelCatalog.SupportsThinking("gemini"));
         Assert.False(ModelCatalog.SupportsThinking("openrouter"));
         Assert.False(ModelCatalog.SupportsThinking("nemotron"));
+        Assert.False(ModelCatalog.SupportsThinking("groq"));
         Assert.False(ModelCatalog.SupportsThinking(null));
     }
 

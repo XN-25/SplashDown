@@ -11,18 +11,41 @@ public class ProviderAdapterTests
         var gemini = CreateGemini(new RecordingTransport(TestSupport.PlanJson));
         var openRouter = CreateOpenRouter(new RecordingTransport(TestSupport.PlanJson));
         var nemotron = CreateNemotron(new RecordingTransport(TestSupport.PlanJson));
+        var groq = CreateGroq(new RecordingTransport(TestSupport.PlanJson));
 
         Assert.Equal(new ProviderCapabilities(true, true, false, true, true, true), gemini.Capabilities);
         Assert.Equal(new ProviderCapabilities(true, false, false, true, true), openRouter.Capabilities);
         Assert.Equal(new ProviderCapabilities(true, false, false, true, true), nemotron.Capabilities);
+        Assert.Equal(new ProviderCapabilities(false, false, false, true, true), groq.Capabilities);
 
         Assert.True(gemini.Capabilities.SupportsThinking);
         Assert.False(openRouter.Capabilities.SupportsThinking);
         Assert.False(nemotron.Capabilities.SupportsThinking);
+        Assert.False(groq.Capabilities.SupportsThinking);
 
         Assert.True(gemini.Capabilities.SupportsVideo);
         Assert.False(openRouter.Capabilities.SupportsVideo);
         Assert.False(nemotron.Capabilities.SupportsVideo);
+        Assert.False(groq.Capabilities.SupportsVideo);
+    }
+
+    [Fact]
+    public async Task Groq_IsTextOnly_NeverSendsImages_AndUsesBearerAuth()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroq(transport, new FakeSecretStore("groq-key"));
+
+        var response = await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        var body = transport.LastRequestBody!;
+        Assert.DoesNotContain("image_url", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(TestSupport.ScreenshotBytes), body);
+        Assert.Equal("Bearer groq-key", transport.LastRequest!.Headers["Authorization"]);
+        Assert.Equal(
+            "https://api.groq.com/openai/v1/chat/completions",
+            transport.LastRequest.Endpoint.AbsoluteUri);
     }
 
     [Fact]
@@ -411,5 +434,15 @@ public class ProviderAdapterTests
             transport,
             TestSupport.NemotronEndpoint,
             secretStore ?? new FakeSecretStore("nemotron-key"));
+    }
+
+    private static GroqProviderAdapter CreateGroq(
+        RecordingTransport transport,
+        FakeSecretStore? secretStore = null)
+    {
+        return new GroqProviderAdapter(
+            transport,
+            TestSupport.GroqEndpoint,
+            secretStore ?? new FakeSecretStore("groq-key"));
     }
 }

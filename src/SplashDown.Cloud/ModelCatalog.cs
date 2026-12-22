@@ -12,7 +12,7 @@ public static class ModelCatalog
     public const string FreeAutoProvider = "free-auto";
 
     public static IReadOnlyList<string> ProviderIds { get; } =
-        ["gemini", "openrouter", "nemotron"];
+        ["gemini", "openrouter", "nemotron", "groq"];
 
     private static readonly Dictionary<string, string[]> ModelsByProvider =
         new(StringComparer.OrdinalIgnoreCase)
@@ -32,6 +32,10 @@ public static class ModelCatalog
             ["nemotron"] =
             [
                 "nvidia/nemotron-3.5-lightning"
+            ],
+            ["groq"] =
+            [
+                "openai/gpt-oss-120b"
             ]
         };
 

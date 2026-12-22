@@ -7,12 +7,16 @@ namespace SplashDown.Cloud;
 /// </summary>
 public static class EndpointPairing
 {
+    public const string HydrogenModel = "gemini-4-hydrogen";
+    public const string GroqModel = "openai/gpt-oss-120b";
+
     private static readonly Dictionary<string, string> Hosts =
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["gemini"] = "generativelanguage.googleapis.com",
             ["openrouter"] = "openrouter.ai",
-            ["nemotron"] = "integrate.api.nvidia.com"
+            ["nemotron"] = "integrate.api.nvidia.com",
+            ["groq"] = "api.groq.com"
         };
 
     public static string? ExpectedHost(string providerId)
@@ -22,7 +26,10 @@ public static class EndpointPairing
             : null;
     }
 
-    public static void Validate(string providerId, ProviderEndpoint endpoint)
+    public static void Validate(
+        string providerId,
+        ProviderEndpoint endpoint,
+        bool isRescueModel = false)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
 
@@ -56,6 +63,33 @@ public static class EndpointPairing
         if (model.Length == 0)
         {
             return;
+        }
+
+        if (isRescueModel)
+        {
+            // Hydrogen is allowed only through the rescue planner, on the
+            // Gemini host, and never in the normal provider rotation.
+            if (!string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(model, HydrogenModel, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"Rescue planner must use Gemini model '{HydrogenModel}'.",
+                    nameof(endpoint));
+            }
+        }
+        else if (string.Equals(model, HydrogenModel, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Model '{HydrogenModel}' is rescue-only and cannot be used in the planner rotation.",
+                nameof(endpoint));
+        }
+
+        if (!string.Equals(providerId, "groq", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(model, GroqModel, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Groq model '{GroqModel}' can only be sent to provider 'groq'.",
+                nameof(endpoint));
         }
 
         if (string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase) &&

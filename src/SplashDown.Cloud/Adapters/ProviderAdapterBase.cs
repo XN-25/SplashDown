@@ -30,7 +30,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         ICloudTransport transport,
         ProviderEndpoint endpoint,
         ISecretStore? secretStore,
-        IRunLogSink? runLog = null)
+        IRunLogSink? runLog = null,
+        bool allowRescueModel = false)
     {
         if (string.IsNullOrWhiteSpace(providerId))
         {
@@ -48,7 +49,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
                 nameof(endpoint));
         }
 
-        EndpointPairing.Validate(providerId, endpoint);
+        EndpointPairing.Validate(providerId, endpoint, allowRescueModel);
 
         ProviderId = providerId;
         Capabilities = capabilities;
@@ -108,6 +109,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "gemini" => "Gemini",
         "openrouter" => "OpenRouter",
         "nemotron" => "Nemotron",
+        "groq" => "Groq",
         _ => ProviderId
     };
 

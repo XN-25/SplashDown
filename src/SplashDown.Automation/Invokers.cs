@@ -297,7 +297,14 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                 case SafeCommandKind.DocInsert:
                 {
                     FocusTarget(target);
-                    TryClickTarget(target);
+                    // type_at_coords is atomic: when explicit canvas
+                    // coordinates are present, click that exact point instead
+                    // of guessing from element bounds.
+                    if (!TryClickCanvasPoint(command))
+                    {
+                        TryClickTarget(target);
+                    }
+
                     _input.Paste(command.Text);
                     return Task.FromResult(new InvocationResult(
                         true,
@@ -361,12 +368,33 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
     }
 
     /// <summary>
+    /// Clicks the explicit canvas point for coordinate-based commands. Returns
+    /// false when the command carries no coordinates or no canvas is known so
+    /// the caller can fall back to element bounds.
+    /// </summary>
+    private bool TryClickCanvasPoint(SafeCommand command)
+    {
+        if (!command.HasCanvasCoords || _canvasRect is not { } canvas)
+        {
+            return false;
+        }
+
+        var point = canvas.MapNormalized(command.X, command.Y, _dpiScale);
+        _input.Click(point);
+        Thread.Sleep(150);
+        return true;
+    }
+
+    /// <summary>
     /// Places the caret in the target before typing. Focusing the window is not
-    /// enough: the text control itself must receive a click.
+    /// enough: the text control itself must receive a click. Only editable or
+    /// text-bearing controls are auto-clicked; panes, windows and groups would
+    /// move focus to a container instead of a caret.
     /// </summary>
     private void TryClickTarget(UIElement? target)
     {
-        if (target?.BoundingBox is not { } box ||
+        if (!IsEditableControlType(target?.ControlType) ||
+            target?.BoundingBox is not { } box ||
             !double.IsFinite(box.X) ||
             !double.IsFinite(box.Y) ||
             !double.IsFinite(box.Width) ||
@@ -382,20 +410,43 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
         Thread.Sleep(150);
     }
 
+    private static bool IsEditableControlType(string? controlType)
+    {
+        if (string.IsNullOrWhiteSpace(controlType))
+        {
+            return false;
+        }
+
+        var normalized = controlType.Trim();
+        const string prefix = "ControlType.";
+        if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[prefix.Length..];
+        }
+
+        return normalized.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("Document", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("TextBox", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("RichEdit", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("ComboBox", StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool TryResolvePoint(SafeCommand command, UIElement? target, out Point point)
     {
+        // Explicit canvas coordinates (click_element with x/y, or
+        // type_at_coords) win over an element bounding box.
+        if (command.HasCanvasCoords && _canvasRect is not null)
+        {
+            point = _canvasRect.Value.MapNormalized(command.X, command.Y, _dpiScale);
+            return true;
+        }
+
         if (target?.BoundingBox is not null)
         {
             var logical = new Point(
                 (int)Math.Round(target.BoundingBox.X + (target.BoundingBox.Width / 2.0)),
                 (int)Math.Round(target.BoundingBox.Y + (target.BoundingBox.Height / 2.0)));
             point = DpiScaling.ToPhysical(logical, _dpiScale);
-            return true;
-        }
-
-        if (command.HasCanvasCoords && _canvasRect is not null)
-        {
-            point = _canvasRect.Value.MapNormalized(command.X, command.Y, _dpiScale);
             return true;
         }
 

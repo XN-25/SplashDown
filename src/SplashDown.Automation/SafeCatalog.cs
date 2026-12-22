@@ -133,6 +133,7 @@ public sealed class SafeCatalog
             case "vision_click":
                 return TryResolveVisionClick(intent, out command);
             case "type_text":
+            case "type_at_coords":
                 return TryResolveTypeText(intent, out command);
             case "scroll":
                 return TryResolveScroll(intent, out command);
@@ -357,11 +358,38 @@ public sealed class SafeCatalog
             return false;
         }
 
+        var hasX = GetParam(intent, "x") is not null;
+        var hasY = GetParam(intent, "y") is not null;
+        var requiresCoords = string.Equals(
+            intent.ActionType?.Trim(),
+            "type_at_coords",
+            StringComparison.OrdinalIgnoreCase);
+        if (!hasX && !hasY && requiresCoords)
+        {
+            return false;
+        }
+
+        var hasCoords = false;
+        double x = 0;
+        double y = 0;
+        if (hasX || hasY)
+        {
+            if (!hasX || !hasY || !TryReadNormalizedPoint(intent, "x", "y", out x, out y))
+            {
+                return false;
+            }
+
+            hasCoords = true;
+        }
+
         command = new SafeCommand
         {
             Kind = SafeCommandKind.UiType,
             Text = text,
-            ElementId = (intent.Target ?? string.Empty).Trim()
+            ElementId = (intent.Target ?? string.Empty).Trim(),
+            HasCanvasCoords = hasCoords,
+            X = hasCoords ? x : 0,
+            Y = hasCoords ? y : 0
         };
         return true;
     }

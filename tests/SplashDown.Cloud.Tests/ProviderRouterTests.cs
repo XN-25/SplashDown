@@ -225,6 +225,43 @@ public class ProviderRouterTests
     }
 
     [Fact]
+    public async Task PlanDetailedAsync_TextOnlyAdapter_WithoutGrounding_IsSkippedWithLog()
+    {
+        var groq = FakeProviderAdapter.Success("groq");
+        var gemini = FakeProviderAdapter.Success("gemini");
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(new IProviderAdapter[] { groq, gemini }, runLog: runLog);
+        var request = TestSupport.Request() with { Grounding = Array.Empty<UIElement>() };
+
+        var response = await router.PlanDetailedAsync(request, CancellationToken.None);
+
+        Assert.Equal(0, groq.CallCount);
+        Assert.Equal(1, gemini.CallCount);
+        Assert.Single(response.Intents);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains(
+                "[router] skip groq/openai/gpt-oss-120b reason=no-grounding-for-text-only-model",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_TextOnlyAdapter_WithGrounding_StripsScreenshotsAndVideo()
+    {
+        var groq = FakeProviderAdapter.Success("groq");
+        var router = new ProviderRouter(new IProviderAdapter[] { groq });
+
+        await router.PlanDetailedAsync(
+            TestSupport.Request(TestSupport.VideoBytes),
+            CancellationToken.None);
+
+        var sent = Assert.Single(groq.Requests);
+        Assert.Empty(sent.Screenshots);
+        Assert.Null(sent.VideoClip);
+        Assert.Single(sent.Grounding);
+    }
+
+    [Fact]
     public void Constructor_RequiresAtLeastOneAdapter()
     {
         Assert.Throws<ArgumentException>(

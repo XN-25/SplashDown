@@ -15,6 +15,9 @@ internal static class TestSupport
     public static readonly ProviderEndpoint NemotronEndpoint =
         new("nemotron", "test/nemotron-model", "https://integrate.api.nvidia.com/v1");
 
+    public static readonly ProviderEndpoint GroqEndpoint =
+        new("groq", EndpointPairing.GroqModel, "https://api.groq.com/openai/v1");
+
     public static readonly byte[] ScreenshotBytes =
         [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];
 
@@ -169,7 +172,9 @@ internal sealed class FakeProviderAdapter : IProviderAdapter, IProviderModel
 
     public string ProviderId { get; }
 
-    public string Model => ProviderId + "-model";
+    public string Model => string.Equals(ProviderId, "groq", StringComparison.OrdinalIgnoreCase)
+        ? EndpointPairing.GroqModel
+        : ProviderId + "-model";
 
     public ProviderCapabilities Capabilities { get; }
 
@@ -221,9 +226,17 @@ internal sealed class FakeProviderAdapter : IProviderAdapter, IProviderModel
 
     private static ProviderCapabilities CapabilitiesFor(string providerId)
     {
-        return string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase)
-            ? new ProviderCapabilities(true, true, false, true, true, true)
-            : new ProviderCapabilities(true, false, false, true, true);
+        if (string.Equals(providerId, "gemini", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ProviderCapabilities(true, true, false, true, true, true);
+        }
+
+        if (string.Equals(providerId, "groq", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ProviderCapabilities(false, false, false, true, true);
+        }
+
+        return new ProviderCapabilities(true, false, false, true, true);
     }
 }
 
