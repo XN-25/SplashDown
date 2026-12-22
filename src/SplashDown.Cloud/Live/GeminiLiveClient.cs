@@ -7,7 +7,7 @@ namespace SplashDown.Cloud.Live;
 /// The API key is sent only in the <c>x-goog-api-key</c> header and is never
 /// logged. Audio/image payloads are never logged either.
 /// </summary>
-public sealed class GeminiLiveClient : IAsyncDisposable
+public sealed class GeminiLiveClient : ILiveSession, IAsyncDisposable
 {
     private readonly ISecretStore _secretStore;
     private readonly GeminiLiveOptions _options;
@@ -169,5 +169,28 @@ public sealed class GeminiLiveClient : IAsyncDisposable
         return new CloudPlannerException(
             $"Gemini Live closed before setup completed " +
             $"(status={status}, description=\"{description}\").");
+    }
+}
+
+/// <summary>Creates Live sessions bound to the saved Gemini key and run log.</summary>
+public sealed class GeminiLiveSessionFactory : IGeminiLiveSessionFactory
+{
+    private readonly ISecretStore _secretStore;
+    private readonly IRunLogSink? _runLog;
+    private readonly Func<ILiveWebSocket>? _socketFactory;
+
+    public GeminiLiveSessionFactory(
+        ISecretStore secretStore,
+        IRunLogSink? runLog = null,
+        Func<ILiveWebSocket>? socketFactory = null)
+    {
+        _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
+        _runLog = runLog;
+        _socketFactory = socketFactory;
+    }
+
+    public ILiveSession Create(GeminiLiveOptions options)
+    {
+        return new GeminiLiveClient(_secretStore, options, _socketFactory, _runLog);
     }
 }

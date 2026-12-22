@@ -19,11 +19,18 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 {
     private readonly IReadOnlyList<IProviderAdapter> _adapters;
     private readonly IRunLogSink? _runLog;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly TimeSpan _fallbackCooldown;
+    private readonly object _cooldownSync = new();
+    private readonly Dictionary<string, DateTimeOffset> _cooldowns =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public ProviderRouter(
         IReadOnlyList<IProviderAdapter> adapters,
         ProviderConfig? config = null,
-        IRunLogSink? runLog = null)
+        IRunLogSink? runLog = null,
+        Func<DateTimeOffset>? utcNow = null,
+        TimeSpan? fallbackCooldown = null)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
@@ -43,6 +50,14 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         _adapters = adapters.ToArray();
         Config = config ?? ProviderConfig.Default;
         _runLog = runLog;
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _fallbackCooldown = fallbackCooldown ?? TimeSpan.FromMinutes(5);
+        if (_fallbackCooldown <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(fallbackCooldown),
+                "Fallback cooldown must be positive.");
+        }
     }
 
     public ProviderConfig Config { get; }
@@ -95,10 +110,15 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             $"providers={string.Join(',', _adapters.Select(adapter => adapter.ProviderId))} " +
             $"screenshots={request.Screenshots.Count} video={request.VideoClip is not null}");
 
-        for (var index = 0; index < _adapters.Count; index++)
+        var now = _utcNow();
+        var useCooldown = !request.IsDiagnosticPing;
+        var candidates = BuildCandidates(useCooldown, now);
+        var failedRetryably = new List<IProviderAdapter>();
+
+        for (var index = 0; index < candidates.Count; index++)
         {
-            var adapter = _adapters[index];
-            var nextAdapter = index + 1 < _adapters.Count ? _adapters[index + 1] : null;
+            var adapter = candidates[index];
+            var nextAdapter = index + 1 < candidates.Count ? candidates[index + 1] : null;
             ct.ThrowIfCancellationRequested();
 
             try
@@ -114,6 +134,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                         $"provider={adapter.ProviderId} selected " +
                         $"intents={response.Intents.Count} " +
                         $"types={string.Join(',', response.Intents.Select(intent => intent.ActionType))}");
+                    PinFallbackCooldown(useCooldown, now, failedRetryably, adapter);
                     return response;
                 }
 
@@ -123,6 +144,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                         "router",
                         $"provider={adapter.ProviderId} answer " +
                         $"chars={response.AnswerText!.Length}");
+                    PinFallbackCooldown(useCooldown, now, failedRetryably, adapter);
                     return response;
                 }
 
@@ -154,6 +176,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             {
                 // Rate limit, server error, timeout or transport failure: hop to
                 // the next configured provider (already key-filtered).
+                failedRetryably.Add(adapter);
                 var reason = ex switch
                 {
                     CloudPlannerHttpException http => http.StatusCode.ToString(),
@@ -173,6 +196,87 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 
         _runLog?.Log("router", "all providers failed; returning noop");
         return new PlannerResponse(new[] { IntentGuard.CreateNoop() }, false, null);
+    }
+
+    private IReadOnlyList<IProviderAdapter> BuildCandidates(
+        bool useCooldown,
+        DateTimeOffset now)
+    {
+        if (!useCooldown)
+        {
+            return _adapters.ToArray();
+        }
+
+        List<IProviderAdapter> candidates;
+        List<string> skipped;
+        lock (_cooldownSync)
+        {
+            foreach (var expired in _cooldowns
+                         .Where(pair => pair.Value <= now)
+                         .Select(pair => pair.Key)
+                         .ToList())
+            {
+                _cooldowns.Remove(expired);
+            }
+
+            candidates = _adapters
+                .Where(adapter => !_cooldowns.ContainsKey(Describe(adapter)))
+                .ToList();
+            skipped = _adapters
+                .Where(adapter => _cooldowns.ContainsKey(Describe(adapter)))
+                .Select(Describe)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                // Never lock the user out: if everything is cooling down, try
+                // the full order again.
+                _runLog?.Log("router", "all providers in cooldown; clearing cooldowns");
+                _cooldowns.Clear();
+                candidates = _adapters.ToList();
+                skipped.Clear();
+            }
+        }
+
+        if (skipped.Count > 0)
+        {
+            _runLog?.Log(
+                "router",
+                $"cooldown active; skipping {string.Join(',', skipped)} " +
+                $"using={Describe(candidates[0])}");
+        }
+
+        return candidates;
+    }
+
+    private void PinFallbackCooldown(
+        bool useCooldown,
+        DateTimeOffset now,
+        List<IProviderAdapter> failed,
+        IProviderAdapter winner)
+    {
+        if (!useCooldown || failed.Count == 0)
+        {
+            return;
+        }
+
+        var until = now + _fallbackCooldown;
+        var names = failed
+            .Select(Describe)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        lock (_cooldownSync)
+        {
+            foreach (var adapter in failed)
+            {
+                _cooldowns[Describe(adapter)] = until;
+            }
+        }
+
+        _runLog?.Log(
+            "router",
+            $"cooldown set {(int)_fallbackCooldown.TotalSeconds}s for " +
+            $"{string.Join(',', names)}; fallback={Describe(winner)}");
     }
 
     private static string Describe(IProviderAdapter? adapter)

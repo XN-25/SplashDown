@@ -45,7 +45,6 @@ public sealed class GeminiLiveOptions
 }
 
 public abstract record LiveServerEvent;
-
 public sealed record LiveSetupComplete() : LiveServerEvent;
 
 public sealed record LiveToolCallEvent(IReadOnlyList<LiveToolCall> Calls) : LiveServerEvent;
@@ -63,3 +62,29 @@ public sealed record LiveServerContentEvent(
 public sealed record LiveGoAwayEvent(string? TimeLeft) : LiveServerEvent;
 
 public sealed record LiveUnknownEvent(string RawJson) : LiveServerEvent;
+
+/// <summary>
+/// A bidirectional Live session. Implementations own their transport and must
+/// never expose credentials in URIs or logs.
+/// </summary>
+public interface ILiveSession : IAsyncDisposable
+{
+    Task ConnectAsync(CancellationToken ct = default);
+
+    Task SendClientTextAsync(string text, bool turnComplete = true, CancellationToken ct = default);
+
+    Task SendRealtimeTextAsync(string text, CancellationToken ct = default);
+
+    Task SendImageFrameAsync(byte[] imageBytes, string mimeType = "image/jpeg", CancellationToken ct = default);
+
+    Task SendToolResponsesAsync(IEnumerable<LiveToolResult> results, CancellationToken ct = default);
+
+    Task<LiveServerEvent?> ReceiveEventAsync(CancellationToken ct = default);
+
+    Task CloseAsync(CancellationToken ct = default);
+}
+
+public interface IGeminiLiveSessionFactory
+{
+    ILiveSession Create(GeminiLiveOptions options);
+}

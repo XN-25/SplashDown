@@ -76,3 +76,5 @@ S-010i complete.
 S-010j complete; next S-011 voice.
 
 S-013 M1 complete: Gemini 4 Live WebSocket client (ILiveWebSocket/ClientWebSocketTransport, GeminiLiveProtocol, GeminiLiveClient, offline fakes + opt-in live smoke) and Gemini catalog upgrade (gemini-3.8-flash default, gemma-4-31b-it backup/auto-fallback, model-specific thinking normalization, legacy gemini-helium migration).
+
+S-013 M2 complete: Gemini 4 Live hybrid actor + REST head + safe executor, 5-minute sticky provider fallback cooldown, Live session abstraction/tool bridge, and offline hybrid/cooldown tests.

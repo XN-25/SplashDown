@@ -43,3 +43,8 @@ Runtime flow:
 - Voice = push-to-talk via ON-DEVICE STT -> text (works with every provider). Gemini Live/Duplex optional premium path only.
 - Capture hygiene: per-window capture of target app only; exclude OpenCode/terminal/IDE/own HUD; redact sensitive regions.
 - Orchestrator owns subagent/parallel structure; model fills turns. SafetyPolicy + SettleWatcher + verification stay deterministic authority.
+
+## Hybrid Core & Fallback Cooldown (S-013 M2)
+- Hybrid actor: Gemini 4 Live drives the desktop one safe tool call at a time; every action still passes ISafetyPolicy, SafeCatalog/ActionExecutor, SettleWatcher and IVerificationService. Live may consult the REST planner ("head") for complex screens; it never bypasses the deterministic execution authority.
+- Live is preferred for Gemini/free-auto when a Gemini key exists. Any Live transport/setup failure sets a 5-minute Live cooldown and immediately falls back to the REST loop.
+- Provider routing uses a 5-minute sticky cooldown per provider/model after a retryable failure followed by a successful fallback. Expired entries restore primary ordering; diagnostic pings bypass it; an all-cooled-down state clears the map rather than locking the user out.

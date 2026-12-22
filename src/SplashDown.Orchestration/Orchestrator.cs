@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 using SplashDown.Automation;
 using SplashDown.Cloud;
+using SplashDown.Cloud.Live;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using SplashDown.Screen;
@@ -29,10 +30,18 @@ public sealed class Orchestrator : IOrchestrator
     private readonly ExclusionList _exclusion;
     private readonly ILocalIntentRouter _localRouter;
     private readonly IRunLog? _runLog;
+    private readonly IGeminiLiveSessionFactory? _liveSessionFactory;
+    private readonly Func<bool>? _isLivePreferred;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly TimeSpan _liveCooldown;
 
     private const int MaxPlannerAttempts = 3;
     private const int MaxSteps = 10;
+    private const int MaxLiveTurns = 15;
+    private const int MaxLiveFrames = 16;
+    private const int MaxLiveConsecutiveFailures = 2;
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
@@ -48,6 +57,7 @@ public sealed class Orchestrator : IOrchestrator
     private TaskCompletionSource<bool>? _pendingConfirmation;
     private Task? _loopTask;
     private bool _started;
+    private DateTimeOffset _liveCooldownUntil = DateTimeOffset.MinValue;
 
     public Orchestrator(
         IHud hud,
@@ -60,7 +70,11 @@ public sealed class Orchestrator : IOrchestrator
         IWindowProvider windowProvider,
         ExclusionList? exclusionList = null,
         ILocalIntentRouter? localRouter = null,
-        IRunLog? runLog = null)
+        IRunLog? runLog = null,
+        IGeminiLiveSessionFactory? liveSessionFactory = null,
+        Func<bool>? isLivePreferred = null,
+        Func<DateTimeOffset>? utcNow = null,
+        TimeSpan? liveCooldown = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -74,6 +88,20 @@ public sealed class Orchestrator : IOrchestrator
         _exclusion = exclusionList ?? new ExclusionList();
         _localRouter = localRouter ?? new LocalIntentRouter();
         _runLog = runLog;
+        _liveSessionFactory = liveSessionFactory;
+        _isLivePreferred = isLivePreferred;
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _liveCooldown = liveCooldown ?? TimeSpan.FromMinutes(5);
+        if (_liveCooldown <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(liveCooldown), "Live cooldown must be positive.");
+        }
+    }
+
+    /// <summary>Clears the Live fallback cooldown after settings/key changes.</summary>
+    public void ResetLiveCooldown()
+    {
+        _liveCooldownUntil = DateTimeOffset.MinValue;
     }
 
     private bool IsPlannerAvailable =>
@@ -379,10 +407,432 @@ public sealed class Orchestrator : IOrchestrator
     /// empty, a safety/verification terminal occurs, the user stops, or the
     /// step cap is reached.
     /// </summary>
+    private enum LiveGoalResult
+    {
+        Completed,
+        TerminalHandled,
+        FallbackToRest
+    }
+
+    private sealed record LiveGoalOutcome(
+        LiveGoalResult Result,
+        List<string>? History = null,
+        IntPtr TargetHwnd = default);
+
+    /// <summary>
+    /// Chooses the hybrid Live actor when eligible, otherwise the REST planner.
+    /// Any Live failure falls back to REST so the user's goal still completes.
+    /// </summary>
     private async Task ProcessCloudGoalAsync(string goal, CancellationToken ct)
     {
+        var liveEligible = _liveSessionFactory is not null &&
+                           (_isLivePreferred?.Invoke() ?? true);
+        if (!liveEligible)
+        {
+            await ProcessRestGoalAsync(goal, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_utcNow() < _liveCooldownUntil)
+        {
+            _runLog?.Log("live", "cooldown active; using REST planner");
+            await ProcessRestGoalAsync(goal, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var outcome = await TryRunLiveHybridGoalAsync(goal, ct).ConfigureAwait(false);
+        if (outcome.Result == LiveGoalResult.FallbackToRest)
+        {
+            await ProcessRestGoalAsync(goal, ct, outcome.History, outcome.TargetHwnd)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Gemini 4 Live actor loop. Every action tool call still goes through
+    /// SafetyPolicy -> ActionExecutor -> SettleWatcher -> verification.
+    /// </summary>
+    private async Task<LiveGoalOutcome> TryRunLiveHybridGoalAsync(
+        string goal,
+        CancellationToken ct)
+    {
+        var (captured, targetHwnd) = CaptureTargetWindow(IntPtr.Zero);
+        LogCapture("live", captured, targetHwnd);
+        if (captured is null)
+        {
+            var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+            _runLog?.Log("result", "status=cannot-see-window");
+            RaiseStatus(cannotSee);
+            _hudAdapter.SetIdle(cannotSee);
+            return new LiveGoalOutcome(LiveGoalResult.TerminalHandled);
+        }
+
+        var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+        var latestFrame = captured;
         var history = new List<string>();
-        var targetHwnd = IntPtr.Zero;
+        var options = new GeminiLiveOptions
+        {
+            Tools = SplashDownLiveTools.CreateHybridTools(),
+            SystemInstruction = SplashDownLiveTools.BuildHybridSystemInstruction()
+        };
+
+        ILiveSession? session = null;
+        try
+        {
+            session = _liveSessionFactory!.Create(options);
+            await session.ConnectAsync(ct).ConfigureAwait(false);
+            _runLog?.Log(
+                "live",
+                $"connected target=0x{targetHwnd.ToInt64():X} grounding={groundings.Count}");
+
+            var framesSent = 0;
+            if (captured.PngBytes is { Length: > 0 })
+            {
+                await session.SendImageFrameAsync(captured.PngBytes, "image/png", ct)
+                    .ConfigureAwait(false);
+                framesSent++;
+            }
+
+            await session
+                .SendClientTextAsync(BuildLiveContext(goal, captured, groundings), true, ct)
+                .ConfigureAwait(false);
+
+            var consecutiveFailures = 0;
+            var nudgeSent = false;
+            var actionsTaken = 0;
+
+            for (var turn = 1; turn <= MaxLiveTurns; turn++)
+            {
+                using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                turnCts.CancelAfter(LiveTurnTimeout);
+
+                LiveServerEvent? evt;
+                try
+                {
+                    evt = await session.ReceiveEventAsync(turnCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return FallbackToRest("timeout", history, targetHwnd);
+                }
+                catch (Exception ex)
+                {
+                    return FallbackToRest(
+                        $"{ex.GetType().Name}: {ex.Message}",
+                        history,
+                        targetHwnd);
+                }
+
+                if (evt is null)
+                {
+                    return FallbackToRest("socket closed", history, targetHwnd);
+                }
+
+                var turnHadToolCall = false;
+                switch (evt)
+                {
+                    case LiveToolCallEvent toolCalls:
+                        turnHadToolCall = true;
+                        foreach (var call in toolCalls.Calls)
+                        {
+                            var action = SplashDownLiveTools.MapToolCall(call);
+                            switch (action.Kind)
+                            {
+                                case LiveToolActionKind.Done:
+                                    _hudAdapter.ShowResult(action.Text ?? "Done.");
+                                    _runLog?.Log("result", "status=live-done");
+                                    var done = StatusNarrator.For(StatusPhase.Success);
+                                    RaiseStatus(done);
+                                    _hudAdapter.SetIdle(done);
+                                    return new LiveGoalOutcome(
+                                        LiveGoalResult.Completed,
+                                        history,
+                                        targetHwnd);
+
+                                case LiveToolActionKind.CannotDo:
+                                    _hudAdapter.ShowResult(action.Text ?? "I can't do that.");
+                                    _runLog?.Log("result", "status=live-cannot-do");
+                                    var cannot = StatusNarrator.For(StatusPhase.EmptyPlan);
+                                    RaiseStatus(cannot);
+                                    _hudAdapter.SetIdle(cannot);
+                                    return new LiveGoalOutcome(
+                                        LiveGoalResult.TerminalHandled,
+                                        history,
+                                        targetHwnd);
+
+                                case LiveToolActionKind.ConsultPlanner:
+                                {
+                                    var (consultFrame, _) = CaptureTargetWindow(targetHwnd);
+                                    var consultGrounding =
+                                        await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                                    var planned = await PlanWithBoundedRetryAsync(
+                                            $"{goal}\nLive assistant question: {action.Text}",
+                                            consultGrounding,
+                                            consultFrame ?? latestFrame,
+                                            history,
+                                            ct)
+                                        .ConfigureAwait(false);
+
+                                    object response = planned is null
+                                        ? new { ok = false, note = "planner unavailable" }
+                                        : new
+                                        {
+                                            ok = true,
+                                            answer = planned.AnswerText,
+                                            intents = planned.Intents.Select(intent => new
+                                            {
+                                                actionType = intent.ActionType,
+                                                target = intent.Target,
+                                                parameters = intent.Parameters
+                                            }).ToArray()
+                                        };
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, response)],
+                                        ct).ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.ExecuteIntent:
+                                {
+                                    var intent = action.Intent!;
+                                    var receipt = await ProcessIntentAsync(
+                                            intent,
+                                            latestFrame,
+                                            targetHwnd,
+                                            groundings,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                    if (receipt is null)
+                                    {
+                                        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                                        _runLog?.Log("result", "status=transient-failure");
+                                        RaiseStatus(transient);
+                                        _hudAdapter.SetIdle(transient);
+                                        return new LiveGoalOutcome(
+                                            LiveGoalResult.TerminalHandled,
+                                            history,
+                                            targetHwnd);
+                                    }
+
+                                    RecordReceipt(receipt);
+                                    if (receipt.Blocked)
+                                    {
+                                        var blocked = StatusNarrator.For(StatusPhase.Blocked);
+                                        _runLog?.Log("result", "status=live-blocked");
+                                        RaiseStatus(blocked);
+                                        _hudAdapter.SetIdle(blocked);
+                                        return new LiveGoalOutcome(
+                                            LiveGoalResult.TerminalHandled,
+                                            history,
+                                            targetHwnd);
+                                    }
+
+                                    if (IsCancellation(receipt))
+                                    {
+                                        var stopped = StatusNarrator.For(StatusPhase.Stopped);
+                                        _runLog?.Log("result", "status=live-stopped");
+                                        RaiseStatus(stopped);
+                                        _hudAdapter.SetIdle(stopped);
+                                        return new LiveGoalOutcome(
+                                            LiveGoalResult.TerminalHandled,
+                                            history,
+                                            targetHwnd);
+                                    }
+
+                                    if (receipt.Status == ActionStatus.Success && receipt.Verified)
+                                    {
+                                        consecutiveFailures = 0;
+                                        history.Add($"{intent.ActionType} {intent.Target}");
+                                        actionsTaken++;
+                                    }
+                                    else
+                                    {
+                                        consecutiveFailures++;
+                                        if (consecutiveFailures >= MaxLiveConsecutiveFailures)
+                                        {
+                                            var kind = receipt.Status != ActionStatus.Success
+                                                ? "execute-failed"
+                                                : "verify-failed";
+                                            var copy = receipt.Status != ActionStatus.Success
+                                                ? StatusNarrator.For(StatusPhase.ExecuteFailed)
+                                                : StatusNarrator.For(StatusPhase.VerifyFailed);
+                                            _runLog?.Log(
+                                                "result",
+                                                $"status=live-failed kind={kind} friendly=\"{copy}\"");
+                                            RaiseStatus(copy);
+                                            _hudAdapter.SetIdle(copy);
+                                            return new LiveGoalOutcome(
+                                                LiveGoalResult.TerminalHandled,
+                                                history,
+                                                targetHwnd);
+                                        }
+                                    }
+
+                                    var (after, _) = CaptureTargetWindow(targetHwnd);
+                                    if (after is not null)
+                                    {
+                                        latestFrame = after;
+                                    }
+
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, new
+                                        {
+                                            status = receipt.Status.ToString(),
+                                            executed = true,
+                                            verified = receipt.Verified,
+                                            mechanism = receipt.Mechanism,
+                                            error = receipt.Error
+                                        })],
+                                        ct).ConfigureAwait(false);
+
+                                    if (after?.PngBytes is { Length: > 0 } &&
+                                        framesSent < MaxLiveFrames)
+                                    {
+                                        await session.SendImageFrameAsync(
+                                                after.PngBytes,
+                                                "image/png",
+                                                ct)
+                                            .ConfigureAwait(false);
+                                        framesSent++;
+                                    }
+
+                                    break;
+                                }
+
+                                case LiveToolActionKind.Invalid:
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, new
+                                        {
+                                            ok = false,
+                                            error = action.Error
+                                        })],
+                                        ct).ConfigureAwait(false);
+                                    break;
+                            }
+                        }
+
+                        break;
+
+                    case LiveGoAwayEvent:
+                        _runLog?.Log("live", "goAway");
+                        return FallbackToRest("goAway", history, targetHwnd);
+
+                    case LiveServerContentEvent content when content.TurnComplete:
+                        if (!turnHadToolCall)
+                        {
+                            if (!nudgeSent && actionsTaken == 0)
+                            {
+                                nudgeSent = true;
+                                await session.SendClientTextAsync(
+                                        "Please take the next action or call done.",
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                var message = content.OutputTranscript ?? content.Text;
+                                if (!string.IsNullOrWhiteSpace(message))
+                                {
+                                    _hudAdapter.ShowResult(message);
+                                }
+
+                                _runLog?.Log("result", "status=live-completed");
+                                var done = StatusNarrator.For(StatusPhase.Success);
+                                RaiseStatus(done);
+                                _hudAdapter.SetIdle(done);
+                                return new LiveGoalOutcome(
+                                    LiveGoalResult.Completed,
+                                    history,
+                                    targetHwnd);
+                            }
+                        }
+
+                        break;
+                }
+            }
+
+            return FallbackToRest("turn limit", history, targetHwnd);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return FallbackToRest(
+                $"{ex.GetType().Name}: {ex.Message}",
+                history,
+                targetHwnd);
+        }
+        finally
+        {
+            if (session is not null)
+            {
+                try
+                {
+                    await session.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Session already gone.
+                }
+
+                try
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Disposal is best-effort.
+                }
+            }
+        }
+    }
+
+    private LiveGoalOutcome FallbackToRest(
+        string reason,
+        List<string> history,
+        IntPtr targetHwnd)
+    {
+        _liveCooldownUntil = _utcNow() + _liveCooldown;
+        _runLog?.Log(
+            "live",
+            $"fallback=rest reason={Truncate(reason, 200)} " +
+            $"cooldown={(int)_liveCooldown.TotalMinutes}m");
+        return new LiveGoalOutcome(LiveGoalResult.FallbackToRest, history, targetHwnd);
+    }
+
+    private static string BuildLiveContext(
+        string goal,
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? groundings)
+    {
+        var elements = (groundings ?? Array.Empty<UIElement>())
+            .Where(element => element is not null)
+            .Take(40)
+            .Select(element =>
+                $"{element.Id}|{element.Name}|{element.ControlType}|" +
+                $"({element.BoundingBox.X:0},{element.BoundingBox.Y:0}," +
+                $"{element.BoundingBox.Width:0},{element.BoundingBox.Height:0})");
+
+        return $"Goal: {goal}\n" +
+               $"Window process: {frame.ProcessName} size={frame.Width}x{frame.Height}\n" +
+               $"Top UI elements:\n{string.Join('\n', elements)}";
+    }
+
+    private async Task ProcessRestGoalAsync(
+        string goal,
+        CancellationToken ct,
+        List<string>? existingHistory = null,
+        IntPtr initialTargetHwnd = default)
+    {
+        var history = existingHistory ?? new List<string>();
+        var targetHwnd = initialTargetHwnd;
 
         for (var step = 1; step <= MaxSteps; step++)
         {

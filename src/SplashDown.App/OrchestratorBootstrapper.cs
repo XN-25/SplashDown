@@ -3,6 +3,7 @@ using System.Net.Http;
 using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Cloud.Adapters;
+using SplashDown.Cloud.Live;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using SplashDown.Orchestration;
@@ -286,7 +287,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         SettingsStore? settingsStore = null,
         IProviderSecretStore? secretStore = null,
         ICloudTransport? transport = null,
-        IRunLog? runLog = null)
+        IRunLog? runLog = null,
+        IGeminiLiveSessionFactory? liveSessionFactory = null)
     {
         ArgumentNullException.ThrowIfNull(hudWindow);
 
@@ -297,6 +299,11 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         {
             Timeout = TimeSpan.FromSeconds(45)
         };
+        var liveFactory = liveSessionFactory ?? (transport is null
+            ? new GeminiLiveSessionFactory(
+                new ProviderScopedSecretStore(secrets, AiProviderCatalog.Gemini),
+                diagnostics)
+            : null);
 
         var exclusion = new ExclusionList();
         var baseWindowProvider = new Win32WindowProvider(exclusion);
@@ -340,7 +347,25 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             verification,
             windowProvider,
             exclusion,
-            runLog: diagnostics);
+            runLog: diagnostics,
+            liveSessionFactory: liveFactory,
+            isLivePreferred: () =>
+            {
+                var selected = AiProviderCatalog.Normalize(settings.Settings.SelectedProvider);
+                if (selected != AiProviderCatalog.Gemini &&
+                    selected != AiProviderCatalog.FreeAuto)
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(apiKey))
+                {
+                    return true;
+                }
+
+                return secrets.TryRead(AiProviderCatalog.Gemini, out var geminiKey) &&
+                       !string.IsNullOrWhiteSpace(geminiKey);
+            });
 
         return new OrchestratorBootstrapper(
             orchestrator,
@@ -424,6 +449,11 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             _httpClient,
             _runLog);
         _planner.Swap(next);
+        if (_inner is Orchestrator orchestrator)
+        {
+            orchestrator.ResetLiveCooldown();
+        }
+
         _runLog.Log(
             "planner",
             $"reloaded available={_planner.IsAvailable} " +
