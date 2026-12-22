@@ -1,0 +1,240 @@
+using SplashDown.Core.Models;
+using SplashDown.Screen;
+
+namespace SplashDown.Screen.Tests;
+
+public class SetOfMarksAnnotatorTests
+{
+    private static GroundedElement Element(
+        string id,
+        string name,
+        string controlType,
+        double x,
+        double y,
+        double width,
+        double height,
+        string source = "uia")
+    {
+        return new GroundedElement
+        {
+            Id = id,
+            Name = name,
+            ControlType = controlType,
+            BoundingBox = TestBoxes.Box(x, y, width, height),
+            Confidence = 0.95,
+            Source = source
+        };
+    }
+
+    private static CapturedFrame Frame(
+        int x = 0,
+        int y = 0,
+        int width = 640,
+        int height = 480,
+        byte[]? png = null)
+    {
+        return new CapturedFrame(png ?? [1, 2, 3], x, y, width, height, "notepad.exe");
+    }
+
+    [Fact]
+    public void SelectTags_FiltersSmallNonFiniteAndGiantWrappers_ButKeepsGiantEdit()
+    {
+        var frame = Frame();
+        var elements = new List<UIElement>
+        {
+            Element("wrapper", "Wrapper", "ControlType.Pane", 0, 0, 600, 460),
+            Element("editor", "Editor", "ControlType.Edit", 0, 0, 600, 460),
+            Element("tiny", "Tiny", "ControlType.Button", 10, 10, 4, 4),
+            Element("nan", "NaN", "ControlType.Button", double.NaN, 10, 50, 20),
+            Element("save", "Save", "ControlType.Button", 10, 100, 100, 30),
+            Element("label", "Label", "ControlType.Text", 200, 200, 80, 20)
+        };
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        Assert.DoesNotContain(tags, tag => tag.Element.Id == "wrapper");
+        Assert.DoesNotContain(tags, tag => tag.Element.Id == "tiny");
+        Assert.DoesNotContain(tags, tag => tag.Element.Id == "nan");
+        Assert.Contains(tags, tag => tag.Element.Id == "editor");
+        Assert.Contains(tags, tag => tag.Element.Id == "save");
+        Assert.Contains(tags, tag => tag.Element.Id == "label");
+        Assert.Equal(Enumerable.Range(1, tags.Count), tags.Select(tag => tag.Tag));
+        // Named interactive controls are prioritized over non-interactive text.
+        Assert.Equal("save", tags[0].Element.Id);
+    }
+
+    [Fact]
+    public void SelectTags_DeduplicatesNearlyIdenticalOverlappingBoxes()
+    {
+        var frame = Frame();
+        var elements = new List<UIElement>
+        {
+            Element("dup-b", "Save", "ControlType.Button", 10, 10, 100, 30),
+            Element("dup-a", "Save", "ControlType.Button", 10, 10, 100, 30)
+        };
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        var tag = Assert.Single(tags);
+        Assert.Equal(1, tag.Tag);
+        Assert.Equal("dup-a", tag.Element.Id);
+    }
+
+    [Fact]
+    public void SelectTags_CapsAtFiftySequentialTags()
+    {
+        var frame = Frame(0, 0, 1200, 1200);
+        var elements = new List<UIElement>();
+        for (var i = 0; i < 70; i++)
+        {
+            var column = i % 10;
+            var row = i / 10;
+            elements.Add(Element(
+                $"btn-{i:00}",
+                $"Button {i}",
+                "ControlType.Button",
+                20 + (column * 100),
+                20 + (row * 80),
+                60,
+                30));
+        }
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        Assert.Equal(50, tags.Count);
+        Assert.Equal(Enumerable.Range(1, 50), tags.Select(tag => tag.Tag));
+        Assert.Equal(50, tags.Select(tag => tag.Element.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void DrawTags_RendersCrispBordersAndWhiteDigitsOnRealRgbaImage()
+    {
+        const int width = 320;
+        const int height = 200;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var frame = Frame(0, 0, width, height, PngEncoder.EncodeRgba(rgba, width, height));
+        var tagged = new TaggedElement(
+            12,
+            Element("save", "Save", "ControlType.Button", 20, 20, 100, 40));
+
+        SetOfMarksAnnotator.DrawTags(rgba, width, height, frame, [tagged]);
+
+        // Border at the right edge and bottom-left away from the badge.
+        AssertPixel(rgba, width, 119, 20, 0, 229, 255, 255);
+        AssertPixel(rgba, width, 20, 59, 0, 229, 255, 255);
+
+        // The badge is dark with white bitmap digits drawn inside the box.
+        var hasDarkBadgePixel = false;
+        var hasWhiteGlyphPixel = false;
+        for (var y = 20; y < 60; y++)
+        {
+            for (var x = 20; x < 120; x++)
+            {
+                var offset = ((y * width) + x) * 4;
+                var red = rgba[offset];
+                var green = rgba[offset + 1];
+                var blue = rgba[offset + 2];
+                if (red == 18 && green == 22 && blue == 30)
+                {
+                    hasDarkBadgePixel = true;
+                }
+
+                if (red == 255 && green == 255 && blue == 255)
+                {
+                    hasWhiteGlyphPixel = true;
+                }
+            }
+        }
+
+        Assert.True(hasDarkBadgePixel);
+        Assert.True(hasWhiteGlyphPixel);
+
+        var encoded = PngEncoder.EncodeRgba(rgba, width, height);
+        Assert.NotEmpty(encoded);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, encoded[..4]);
+    }
+
+    [Fact]
+    public void DrawTags_UsesScreenBoundsForUia_AndFrameLocalBoundsForOcr()
+    {
+        const int width = 640;
+        const int height = 480;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var frame = Frame(100, 200, width, height);
+
+        // UIA: screen (250, 330) -> local (150, 130).
+        var uia = new TaggedElement(
+            1,
+            Element("uia", "UIA", "ControlType.Button", 250, 330, 60, 30, "uia"));
+        // OCR: already frame-local at (400, 300).
+        var ocr = new TaggedElement(
+            2,
+            Element("ocr", "OCR", "ControlType.Button", 400, 300, 60, 30, "ocr"));
+
+        SetOfMarksAnnotator.DrawTags(rgba, width, height, frame, [uia, ocr]);
+
+        AssertPixel(rgba, width, 150, 130, 0, 229, 255, 255);
+        AssertPixel(rgba, width, 400, 300, 0, 229, 255, 255);
+        // OCR box must not have frame origin subtracted a second time.
+        AssertPixel(rgba, width, 300, 100, 255, 255, 255, 255);
+    }
+
+    [Fact]
+    public async Task AnnotateAsync_WithRealPng_RendersAndEncodesAnnotatedFrame()
+    {
+        const int width = 320;
+        const int height = 200;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var png = PngEncoder.EncodeRgba(rgba, width, height);
+        var frame = Frame(0, 0, width, height, png);
+        var elements = new List<UIElement>
+        {
+            Element("save", "Save", "ControlType.Button", 20, 20, 100, 40)
+        };
+
+        var annotated = await SetOfMarksAnnotator.AnnotateAsync(frame, elements);
+
+        var tag = Assert.Single(annotated.Tags);
+        Assert.Equal(1, tag.Tag);
+        Assert.Equal("save", tag.Element.Id);
+        Assert.NotEmpty(annotated.PngBytes);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, annotated.PngBytes[..4]);
+        Assert.False(png.AsSpan().SequenceEqual(annotated.PngBytes));
+    }
+
+    [Fact]
+    public async Task AnnotateAsync_InvalidPng_FallsBackToOriginalBytesAndTags()
+    {
+        var synthetic = new byte[] { 1, 2, 3 };
+        var frame = Frame(png: synthetic);
+        var elements = new List<UIElement>
+        {
+            Element("save", "Save", "ControlType.Button", 10, 10, 100, 30)
+        };
+
+        var annotated = await SetOfMarksAnnotator.AnnotateAsync(frame, elements);
+
+        Assert.Same(synthetic, annotated.PngBytes);
+        Assert.Equal("save", Assert.Single(annotated.Tags).Element.Id);
+    }
+
+    private static void AssertPixel(
+        byte[] rgba,
+        int width,
+        int x,
+        int y,
+        byte red,
+        byte green,
+        byte blue,
+        byte alpha)
+    {
+        var offset = ((y * width) + x) * 4;
+        Assert.Equal(red, rgba[offset]);
+        Assert.Equal(green, rgba[offset + 1]);
+        Assert.Equal(blue, rgba[offset + 2]);
+        Assert.Equal(alpha, rgba[offset + 3]);
+    }
+}

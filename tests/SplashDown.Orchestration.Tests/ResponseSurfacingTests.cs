@@ -76,7 +76,7 @@ public class ResponseSurfacingTests
             RunLog = runLog ?? new FakeRunLog();
             var provider = new FakeWindowProvider(
                 [TestData.Window()],
-                Enumerable.Range(0, 40)
+                Enumerable.Range(0, 80)
                     .Select(index => TestData.Frame([(byte)index, (byte)(index + 1), (byte)(index + 2)]))
                     .ToList());
             var grounding = new FakeGrounding(
@@ -357,7 +357,7 @@ public class ResponseSurfacingTests
         await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(10, planner.Calls);
+        Assert.Equal(25, planner.Calls);
         Assert.Contains(harness.Hud.IdleStatuses, status => status == limit);
     }
 }

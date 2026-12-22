@@ -98,7 +98,7 @@ public class BootstrapperTests : IDisposable
             transport: new FakeTransport("{}"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal(["nemotron", "gemini", "gemini"], planner.Router.ProviderIds);
+        Assert.Equal(["nemotron", "gemini", "gemini", "gemini"], planner.Router.ProviderIds);
     }
 
     [Fact]

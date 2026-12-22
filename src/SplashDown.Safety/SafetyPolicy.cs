@@ -28,7 +28,10 @@ public partial class SafetyPolicy : ISafetyPolicy
         "submit",
         "delete",
         "uninstall",
-        "password"
+        "password",
+        "bank",
+        "banking",
+        "transfer"
     ];
 
     private static readonly string[] ScriptExtensions =
@@ -39,14 +42,18 @@ public partial class SafetyPolicy : ISafetyPolicy
         ".vbs"
     ];
 
+    // Whole-word matching: "rd" must match "rd c:\temp" but never "coords",
+    // "word", "world", "order" or "record". Underscores count as word
+    // characters, so identifiers like "click_coords" never match.
+    private static readonly Regex ConfirmationRegex = BuildConfirmationRegex();
+
     public PolicyResult Evaluate(ActionIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
 
-        var valuesToScan = GetSearchableStrings(intent);
-
-        // 1. Blocked keywords
-        foreach (var value in valuesToScan)
+        // 1. Blocked keywords. Conservative substring scan across every field,
+        // including ActionType: a blocked action must fail closed.
+        foreach (var value in GetSearchableStrings(intent, includeActionType: true))
         {
             foreach (var keyword in BlockedKeywords)
             {
@@ -61,19 +68,19 @@ public partial class SafetyPolicy : ISafetyPolicy
             }
         }
 
-        // 2. Needs confirmation keywords
-        foreach (var value in valuesToScan)
+        // 2. Needs confirmation. ActionType is intentionally excluded: it is
+        // gated by SafeCatalog, and matching it caused false positives such as
+        // "click_coords" containing "rd". Targets and parameters are free text
+        // and are matched on whole-word token boundaries.
+        foreach (var value in GetSearchableStrings(intent, includeActionType: false))
         {
-            foreach (var keyword in ConfirmationKeywords)
+            if (ConfirmationRegex.IsMatch(value))
             {
-                if (value.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return new PolicyResult
                 {
-                    return new PolicyResult
-                    {
-                        Decision = PolicyDecision.NeedsConfirmation,
-                        Reason = $"Requires confirmation due to sensitive keyword '{keyword}'."
-                    };
-                }
+                    Decision = PolicyDecision.NeedsConfirmation,
+                    Reason = $"Requires confirmation due to sensitive keyword in '{value}'."
+                };
             }
         }
 
@@ -120,11 +127,11 @@ public partial class SafetyPolicy : ISafetyPolicy
         };
     }
 
-    private static List<string> GetSearchableStrings(ActionIntent intent)
+    private static List<string> GetSearchableStrings(ActionIntent intent, bool includeActionType)
     {
         var values = new List<string>(2 + (intent.Parameters?.Count ?? 0) * 2);
 
-        if (!string.IsNullOrEmpty(intent.ActionType))
+        if (includeActionType && !string.IsNullOrEmpty(intent.ActionType))
         {
             values.Add(intent.ActionType);
         }
@@ -151,6 +158,14 @@ public partial class SafetyPolicy : ISafetyPolicy
         }
 
         return values;
+    }
+
+    private static Regex BuildConfirmationRegex()
+    {
+        var alternation = string.Join('|', ConfirmationKeywords.Select(Regex.Escape));
+        return new Regex(
+            $@"(?<![A-Za-z0-9_])(?:{alternation})(?![A-Za-z0-9_])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     }
 
     [GeneratedRegex(@"\.exe""?\s+\S", RegexOptions.IgnoreCase)]

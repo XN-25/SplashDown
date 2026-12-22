@@ -1,0 +1,606 @@
+using System.Globalization;
+using SplashDown.Core.Models;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+namespace SplashDown.Screen;
+
+public sealed record TaggedElement(int Tag, UIElement Element);
+
+public sealed record AnnotatedFrame(byte[] PngBytes, IReadOnlyList<TaggedElement> Tags);
+
+/// <summary>
+/// Numbered Set-of-Marks overlay: selects up to 50 useful grounded elements,
+/// draws high-contrast [N] badges on the captured frame, and returns the
+/// annotated PNG plus the tag map. Rendering is pure C# on an RGBA buffer
+/// (no WPF STA or GDI handles); PNG decoding uses Windows.Graphics.Imaging
+/// with a safe fallback to the original bytes when the codec is unavailable.
+/// </summary>
+public static class SetOfMarksAnnotator
+{
+    public const int MaxTags = 50;
+
+    private const int BorderThickness = 2;
+    private const double GiantWrapperRatio = 0.70;
+
+    private static readonly string[] InteractiveControlHints =
+    [
+        "Edit",
+        "Document",
+        "TextBox",
+        "Button",
+        "Hyperlink",
+        "Link",
+        "MenuItem",
+        "TabItem",
+        "ComboBox",
+        "CheckBox",
+        "RadioButton",
+        "Slider",
+        "ListItem"
+    ];
+
+    private static readonly string[] GiantAllowedHints =
+    [
+        "Edit",
+        "Document",
+        "TextBox"
+    ];
+
+    private static readonly IReadOnlyDictionary<char, string[]> Glyphs =
+        new Dictionary<char, string[]>
+        {
+            ['0'] = ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+            ['1'] = ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+            ['2'] = ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+            ['3'] = ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+            ['4'] = ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+            ['5'] = ["11111", "10000", "10000", "11110", "00001", "00001", "11110"],
+            ['6'] = ["01110", "10000", "10000", "11110", "10001", "10001", "01110"],
+            ['7'] = ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+            ['8'] = ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+            ['9'] = ["01110", "10001", "10001", "01111", "00001", "00001", "01110"],
+            ['['] = ["01110", "01000", "01000", "01000", "01000", "01000", "01110"],
+            [']'] = ["01110", "00010", "00010", "00010", "00010", "00010", "01110"]
+        };
+
+    /// <summary>
+    /// Selects and numbers up to <see cref="MaxTags"/> useful elements.
+    /// Pure and deterministic: safe to call from tests and any thread.
+    /// </summary>
+    public static IReadOnlyList<TaggedElement> SelectTags(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+
+        if (frame.Width <= 0 || frame.Height <= 0 || grounding is null || grounding.Count == 0)
+        {
+            return Array.Empty<TaggedElement>();
+        }
+
+        var frameArea = (double)frame.Width * frame.Height;
+        var candidates = new List<Candidate>(grounding.Count);
+
+        foreach (var element in grounding)
+        {
+            if (element?.BoundingBox is not { })
+            {
+                continue;
+            }
+
+            if (!TryGetLocalBox(element, frame, out var localX, out var localY, out var width, out var height) ||
+                width < 8 ||
+                height < 8)
+            {
+                continue;
+            }
+
+            if (localX >= frame.Width ||
+                localY >= frame.Height ||
+                localX + width <= 0 ||
+                localY + height <= 0)
+            {
+                continue;
+            }
+
+            var localBox = new BoundingBox
+            {
+                X = localX,
+                Y = localY,
+                Width = width,
+                Height = height
+            };
+
+            var area = width * height;
+            if (area > frameArea * GiantWrapperRatio && !AllowsGiantWrapper(element.ControlType))
+            {
+                continue;
+            }
+
+            var priority = 0;
+            if (ContainsAny(element.ControlType, InteractiveControlHints))
+            {
+                priority += 2;
+            }
+
+            if (!string.IsNullOrWhiteSpace(element.Name))
+            {
+                priority += 1;
+            }
+
+            candidates.Add(new Candidate(element, localBox, priority, area));
+        }
+
+        var ordered = candidates
+            .OrderByDescending(candidate => candidate.Priority)
+            .ThenBy(candidate => candidate.Area)
+            .ThenBy(candidate => candidate.LocalBox.Y)
+            .ThenBy(candidate => candidate.LocalBox.X)
+            .ThenBy(candidate => candidate.Element.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var selected = new List<SelectedCandidate>(Math.Min(MaxTags, ordered.Count));
+        foreach (var candidate in ordered)
+        {
+            if (selected.Count >= MaxTags)
+            {
+                break;
+            }
+
+            var duplicate = false;
+            foreach (var existing in selected)
+            {
+                if (ComputeIoU(existing.Candidate.LocalBox, candidate.LocalBox) >= 0.90)
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (duplicate)
+            {
+                continue;
+            }
+
+            selected.Add(new SelectedCandidate(selected.Count + 1, candidate));
+        }
+
+        return selected
+            .Select(item => new TaggedElement(item.Tag, item.Candidate.Element))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Annotates the captured frame. Any decode/encode failure returns the
+    /// original PNG bytes together with the selected tag map.
+    /// </summary>
+    public static async Task<AnnotatedFrame> AnnotateAsync(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        ct.ThrowIfCancellationRequested();
+
+        var tags = SelectTags(frame, grounding);
+        if (frame.PngBytes is null or { Length: 0 } || tags.Count == 0)
+        {
+            return new AnnotatedFrame(frame.PngBytes ?? Array.Empty<byte>(), tags);
+        }
+
+        byte[]? annotated = null;
+        try
+        {
+            annotated = await TryAnnotatePngAsync(frame.PngBytes, frame, tags).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Headless hosts and synthetic test bytes may not have a usable
+            // WIC/PNG codec. Keep the original frame and the tag map.
+            annotated = null;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new AnnotatedFrame(annotated ?? frame.PngBytes, tags);
+    }
+
+    private static async Task<byte[]?> TryAnnotatePngAsync(
+        byte[] pngBytes,
+        CapturedFrame frame,
+        IReadOnlyList<TaggedElement> tags)
+    {
+        if (!HasPngSignature(pngBytes))
+        {
+            return null;
+        }
+
+        using var input = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(pngBytes);
+            await writer.StoreAsync();
+            await writer.FlushAsync();
+            writer.DetachStream();
+        }
+
+        input.Seek(0);
+
+        var decoder = await BitmapDecoder.CreateAsync(input);
+        var pixelData = await decoder.GetPixelDataAsync(
+            BitmapPixelFormat.Rgba8,
+            BitmapAlphaMode.Straight,
+            new BitmapTransform(),
+            ExifOrientationMode.IgnoreExifOrientation,
+            ColorManagementMode.DoNotColorManage);
+
+        var rgba = pixelData.DetachPixelData();
+        var pixelWidth = (int)decoder.PixelWidth;
+        var pixelHeight = (int)decoder.PixelHeight;
+        if (pixelWidth <= 0 ||
+            pixelHeight <= 0 ||
+            rgba.Length < checked(pixelWidth * pixelHeight * 4))
+        {
+            return null;
+        }
+
+        DrawTags(rgba, pixelWidth, pixelHeight, frame, tags);
+        return PngEncoder.EncodeRgba(rgba, pixelWidth, pixelHeight);
+    }
+
+    /// <summary>
+    /// Draws the 2px border and [N] badge for every tag onto an RGBA buffer.
+    /// Internal so offline tests can exercise the renderer without WinRT.
+    /// </summary>
+    internal static void DrawTags(
+        byte[] rgba,
+        int pixelWidth,
+        int pixelHeight,
+        CapturedFrame frame,
+        IReadOnlyList<TaggedElement> tags)
+    {
+        ArgumentNullException.ThrowIfNull(rgba);
+        ArgumentNullException.ThrowIfNull(frame);
+        if (tags is null ||
+            tags.Count == 0 ||
+            pixelWidth <= 0 ||
+            pixelHeight <= 0 ||
+            frame.Width <= 0 ||
+            frame.Height <= 0 ||
+            rgba.Length < checked(pixelWidth * pixelHeight * 4))
+        {
+            return;
+        }
+
+        var scaleX = pixelWidth / (double)frame.Width;
+        var scaleY = pixelHeight / (double)frame.Height;
+        var fontScale = Math.Min(pixelWidth, pixelHeight) >= 720 ? 3 : 2;
+
+        foreach (var tagged in tags)
+        {
+            if (tagged?.Element is not { } element ||
+                !TryGetLocalBox(element, frame, out var localX, out var localY, out var width, out var height))
+            {
+                continue;
+            }
+
+            var left = (int)Math.Round(localX * scaleX, MidpointRounding.AwayFromZero);
+            var top = (int)Math.Round(localY * scaleY, MidpointRounding.AwayFromZero);
+            var right = (int)Math.Round((localX + width) * scaleX, MidpointRounding.AwayFromZero) - 1;
+            var bottom = (int)Math.Round((localY + height) * scaleY, MidpointRounding.AwayFromZero) - 1;
+
+            left = Math.Clamp(left, 0, pixelWidth - 1);
+            top = Math.Clamp(top, 0, pixelHeight - 1);
+            right = Math.Clamp(right, 0, pixelWidth - 1);
+            bottom = Math.Clamp(bottom, 0, pixelHeight - 1);
+            if (right < left || bottom < top)
+            {
+                continue;
+            }
+
+            DrawBorder(rgba, pixelWidth, pixelHeight, left, top, right, bottom);
+
+            var label = "[" + tagged.Tag.ToString(CultureInfo.InvariantCulture) + "]";
+            DrawBadge(rgba, pixelWidth, pixelHeight, left, top, label, fontScale);
+        }
+    }
+
+    private static void DrawBorder(
+        byte[] rgba,
+        int pixelWidth,
+        int pixelHeight,
+        int left,
+        int top,
+        int right,
+        int bottom)
+    {
+        // Bright cyan reads on both light and dark app surfaces.
+        const byte red = 0;
+        const byte green = 229;
+        const byte blue = 255;
+
+        for (var thickness = 0; thickness < BorderThickness; thickness++)
+        {
+            var x1 = left + thickness;
+            var y1 = top + thickness;
+            var x2 = right - thickness;
+            var y2 = bottom - thickness;
+            if (x1 > x2 || y1 > y2)
+            {
+                break;
+            }
+
+            for (var x = x1; x <= x2; x++)
+            {
+                SetPixel(rgba, pixelWidth, pixelHeight, x, y1, red, green, blue, 255);
+                SetPixel(rgba, pixelWidth, pixelHeight, x, y2, red, green, blue, 255);
+            }
+
+            for (var y = y1; y <= y2; y++)
+            {
+                SetPixel(rgba, pixelWidth, pixelHeight, x1, y, red, green, blue, 255);
+                SetPixel(rgba, pixelWidth, pixelHeight, x2, y, red, green, blue, 255);
+            }
+        }
+    }
+
+    private static void DrawBadge(
+        byte[] rgba,
+        int pixelWidth,
+        int pixelHeight,
+        int boxLeft,
+        int boxTop,
+        string label,
+        int fontScale)
+    {
+        const int glyphWidth = 5;
+        const int glyphHeight = 7;
+        const int gapPixels = 1;
+
+        var textWidth = label.Length * glyphWidth * fontScale +
+                        Math.Max(0, label.Length - 1) * gapPixels * fontScale;
+        var textHeight = glyphHeight * fontScale;
+        var padding = fontScale + 1;
+        var badgeWidth = textWidth + (padding * 2);
+        var badgeHeight = textHeight + (padding * 2);
+
+        var badgeX = Math.Clamp(boxLeft, 0, Math.Max(0, pixelWidth - badgeWidth));
+        var badgeY = Math.Clamp(boxTop, 0, Math.Max(0, pixelHeight - badgeHeight));
+
+        // Solid dark pill background for high contrast.
+        FillRoundedRect(
+            rgba,
+            pixelWidth,
+            pixelHeight,
+            badgeX,
+            badgeY,
+            badgeWidth,
+            badgeHeight,
+            Math.Min(badgeHeight / 2, 6 * fontScale),
+            18,
+            22,
+            30,
+            255);
+
+        var textX = badgeX + padding;
+        var textY = badgeY + padding;
+        foreach (var character in label)
+        {
+            if (!Glyphs.TryGetValue(character, out var rows))
+            {
+                textX += (glyphWidth + gapPixels) * fontScale;
+                continue;
+            }
+
+            for (var row = 0; row < glyphHeight; row++)
+            {
+                var bits = rows[row];
+                for (var column = 0; column < glyphWidth && column < bits.Length; column++)
+                {
+                    if (bits[column] != '1')
+                    {
+                        continue;
+                    }
+
+                    for (var dy = 0; dy < fontScale; dy++)
+                    {
+                        for (var dx = 0; dx < fontScale; dx++)
+                        {
+                            SetPixel(
+                                rgba,
+                                pixelWidth,
+                                pixelHeight,
+                                textX + (column * fontScale) + dx,
+                                textY + (row * fontScale) + dy,
+                                255,
+                                255,
+                                255,
+                                255);
+                        }
+                    }
+                }
+            }
+
+            textX += (glyphWidth + gapPixels) * fontScale;
+        }
+    }
+
+    private static void FillRoundedRect(
+        byte[] rgba,
+        int pixelWidth,
+        int pixelHeight,
+        int x,
+        int y,
+        int width,
+        int height,
+        int radius,
+        byte red,
+        byte green,
+        byte blue,
+        byte alpha)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        var clampedRadius = Math.Clamp(radius, 0, Math.Min(width, height) / 2);
+        var radiusSquared = clampedRadius * clampedRadius;
+
+        for (var yy = 0; yy < height; yy++)
+        {
+            for (var xx = 0; xx < width; xx++)
+            {
+                if (clampedRadius > 0)
+                {
+                    var dx = 0;
+                    if (xx < clampedRadius)
+                    {
+                        dx = clampedRadius - xx;
+                    }
+                    else if (xx >= width - clampedRadius)
+                    {
+                        dx = xx - (width - clampedRadius - 1);
+                    }
+
+                    var dy = 0;
+                    if (yy < clampedRadius)
+                    {
+                        dy = clampedRadius - yy;
+                    }
+                    else if (yy >= height - clampedRadius)
+                    {
+                        dy = yy - (height - clampedRadius - 1);
+                    }
+
+                    if ((dx * dx) + (dy * dy) > radiusSquared)
+                    {
+                        continue;
+                    }
+                }
+
+                SetPixel(rgba, pixelWidth, pixelHeight, x + xx, y + yy, red, green, blue, alpha);
+            }
+        }
+    }
+
+    private static void SetPixel(
+        byte[] rgba,
+        int pixelWidth,
+        int pixelHeight,
+        int x,
+        int y,
+        byte red,
+        byte green,
+        byte blue,
+        byte alpha)
+    {
+        if (x < 0 || y < 0 || x >= pixelWidth || y >= pixelHeight)
+        {
+            return;
+        }
+
+        var offset = ((y * pixelWidth) + x) * 4;
+        rgba[offset] = red;
+        rgba[offset + 1] = green;
+        rgba[offset + 2] = blue;
+        rgba[offset + 3] = alpha;
+    }
+
+    private static bool ContainsAny(string? value, string[] hints)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        foreach (var hint in hints)
+        {
+            if (value.Contains(hint, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool AllowsGiantWrapper(string? controlType)
+    {
+        return ContainsAny(controlType, GiantAllowedHints);
+    }
+
+    private static bool TryGetLocalBox(
+        UIElement element,
+        CapturedFrame frame,
+        out double x,
+        out double y,
+        out double width,
+        out double height)
+    {
+        x = 0;
+        y = 0;
+        width = 0;
+        height = 0;
+
+        if (element?.BoundingBox is not { } box ||
+            !double.IsFinite(box.X) ||
+            !double.IsFinite(box.Y) ||
+            !double.IsFinite(box.Width) ||
+            !double.IsFinite(box.Height))
+        {
+            return false;
+        }
+
+        // UIA boxes are screen physical pixels; OCR boxes are frame-local.
+        var isOcr = string.Equals(
+            element.GetSource(),
+            "ocr",
+            StringComparison.OrdinalIgnoreCase);
+        x = isOcr ? box.X : box.X - frame.X;
+        y = isOcr ? box.Y : box.Y - frame.Y;
+        width = box.Width;
+        height = box.Height;
+        return double.IsFinite(x) && double.IsFinite(y);
+    }
+
+    private static double ComputeIoU(BoundingBox first, BoundingBox second)
+    {
+        var left = Math.Max(first.X, second.X);
+        var top = Math.Max(first.Y, second.Y);
+        var right = Math.Min(first.X + first.Width, second.X + second.Width);
+        var bottom = Math.Min(first.Y + first.Height, second.Y + second.Height);
+
+        var intersectionWidth = Math.Max(0d, right - left);
+        var intersectionHeight = Math.Max(0d, bottom - top);
+        var intersection = intersectionWidth * intersectionHeight;
+        if (!double.IsFinite(intersection) || intersection <= 0)
+        {
+            return 0;
+        }
+
+        var union = (first.Width * first.Height) + (second.Width * second.Height) - intersection;
+        return double.IsFinite(union) && union > 0 ? intersection / union : 0;
+    }
+
+    private static bool HasPngSignature(byte[] bytes)
+    {
+        return bytes.Length >= 8 &&
+               bytes[0] == 0x89 &&
+               bytes[1] == 0x50 &&
+               bytes[2] == 0x4E &&
+               bytes[3] == 0x47 &&
+               bytes[4] == 0x0D &&
+               bytes[5] == 0x0A &&
+               bytes[6] == 0x1A &&
+               bytes[7] == 0x0A;
+    }
+
+    private sealed record Candidate(
+        UIElement Element,
+        BoundingBox LocalBox,
+        int Priority,
+        double Area);
+
+    private sealed record SelectedCandidate(int Tag, Candidate Candidate);
+}

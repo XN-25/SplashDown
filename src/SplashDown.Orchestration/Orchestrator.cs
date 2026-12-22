@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using SplashDown.Automation;
@@ -38,7 +39,8 @@ public sealed class Orchestrator : IOrchestrator
     private readonly TimeSpan _minPostActionSettle;
 
     private const int MaxPlannerAttempts = 3;
-    private const int MaxSteps = 10;
+    private const int MaxSteps = 25;
+    private const int MaxLiveActions = 25;
     private const int MaxLiveTurns = 15;
     private const int MaxLiveEvents = 400;
     private const int MaxLiveFrames = 16;
@@ -437,6 +439,11 @@ public sealed class Orchestrator : IOrchestrator
         List<string>? History = null,
         IntPtr TargetHwnd = default);
 
+    private sealed record LiveIntentResult(
+        ExecutionReceipt? Receipt,
+        LiveGoalOutcome? Terminal,
+        bool FrameUpdated = false);
+
     /// <summary>
     /// Chooses the hybrid Live actor when eligible, otherwise the REST planner.
     /// Any Live failure falls back to REST so the user's goal still completes.
@@ -503,23 +510,203 @@ public sealed class Orchestrator : IOrchestrator
                 "live",
                 $"connected target=0x{targetHwnd.ToInt64():X} grounding={groundings.Count}");
 
+            IReadOnlyList<TaggedElement> latestTags = Array.Empty<TaggedElement>();
+            byte[] latestAnnotatedBytes = captured.PngBytes ?? Array.Empty<byte>();
+            var initialAnnotated = await SetOfMarksAnnotator
+                .AnnotateAsync(captured, groundings, ct)
+                .ConfigureAwait(false);
+            latestTags = initialAnnotated.Tags;
+            latestAnnotatedBytes = initialAnnotated.PngBytes;
+
             var framesSent = 0;
             if (captured.PngBytes is { Length: > 0 })
             {
-                await SendLiveFrameAsync(session, captured.PngBytes, ct).ConfigureAwait(false);
+                await SendLiveFrameAsync(session, latestAnnotatedBytes, ct).ConfigureAwait(false);
                 framesSent++;
             }
 
             await session
-                .SendClientTextAsync(BuildLiveContext(goal, captured, groundings), true, ct)
+                .SendClientTextAsync(
+                    BuildLiveContext(goal, captured, groundings, latestTags),
+                    true,
+                    ct)
                 .ConfigureAwait(false);
 
             var consecutiveFailures = 0;
             var nudgeSent = false;
+            var completionNudged = false;
+            var anyActionAttempted = false;
             var actionsTaken = 0;
+            var actionAttempts = 0;
+            var lastActionFailed = false;
             var transcript = new StringBuilder();
             var turns = 0;
             var events = 0;
+
+            async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
+            {
+                if (actionAttempts >= MaxLiveActions)
+                {
+                    var limit = StatusNarrator.For(StatusPhase.StepLimit);
+                    _runLog?.Log(
+                        "result",
+                        $"status=live-step-limit actions={actionAttempts} friendly=\"{limit}\"");
+                    RaiseStatus(limit);
+                    _hudAdapter.SetIdle(limit);
+                    return new LiveIntentResult(
+                        null,
+                        new LiveGoalOutcome(
+                            LiveGoalResult.TerminalHandled,
+                            history,
+                            targetHwnd));
+                }
+
+                actionAttempts++;
+                anyActionAttempted = true;
+
+                var receipt = await ProcessIntentAsync(
+                        intent,
+                        latestFrame,
+                        targetHwnd,
+                        groundings,
+                        ct)
+                    .ConfigureAwait(false);
+                if (receipt is null)
+                {
+                    var transient = StatusNarrator.For(StatusPhase.TransientFailure);
+                    _runLog?.Log("result", "status=transient-failure");
+                    RaiseStatus(transient);
+                    _hudAdapter.SetIdle(transient);
+                    return new LiveIntentResult(
+                        null,
+                        new LiveGoalOutcome(
+                            LiveGoalResult.TerminalHandled,
+                            history,
+                            targetHwnd));
+                }
+
+                RecordReceipt(receipt);
+                if (receipt.Blocked)
+                {
+                    var blocked = StatusNarrator.For(StatusPhase.Blocked);
+                    _runLog?.Log("result", "status=live-blocked");
+                    RaiseStatus(blocked);
+                    _hudAdapter.SetIdle(blocked);
+                    return new LiveIntentResult(
+                        receipt,
+                        new LiveGoalOutcome(
+                            LiveGoalResult.TerminalHandled,
+                            history,
+                            targetHwnd));
+                }
+
+                if (IsCancellation(receipt))
+                {
+                    var stopped = StatusNarrator.For(StatusPhase.Stopped);
+                    _runLog?.Log("result", "status=live-stopped");
+                    RaiseStatus(stopped);
+                    _hudAdapter.SetIdle(stopped);
+                    return new LiveIntentResult(
+                        receipt,
+                        new LiveGoalOutcome(
+                            LiveGoalResult.TerminalHandled,
+                            history,
+                            targetHwnd));
+                }
+
+                if (receipt.Status == ActionStatus.Success)
+                {
+                    consecutiveFailures = 0;
+                    history.Add($"{intent.ActionType} {intent.Target}");
+                    actionsTaken++;
+                    lastActionFailed = false;
+                }
+                else
+                {
+                    // Deterministic pixel/UIA verification is advisory for Live:
+                    // only hard execution failures count, and the Live model
+                    // gets the fresh frame to judge visually.
+                    lastActionFailed = true;
+                    consecutiveFailures++;
+                    if (consecutiveFailures >= MaxLiveConsecutiveFailures)
+                    {
+                        var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
+                        _runLog?.Log(
+                            "result",
+                            $"status=live-failed kind=execute-failed friendly=\"{copy}\"");
+                        RaiseStatus(copy);
+                        _hudAdapter.SetIdle(copy);
+                        return new LiveIntentResult(
+                            receipt,
+                            new LiveGoalOutcome(
+                                LiveGoalResult.TerminalHandled,
+                                history,
+                                targetHwnd));
+                    }
+                }
+
+                var frameUpdated = false;
+                var (after, _) = CaptureTargetWindow(targetHwnd);
+                if (after is not null)
+                {
+                    latestFrame = after;
+                    var annotated = await SetOfMarksAnnotator
+                        .AnnotateAsync(after, groundings, ct)
+                        .ConfigureAwait(false);
+                    latestTags = annotated.Tags;
+                    latestAnnotatedBytes = annotated.PngBytes;
+                    frameUpdated = true;
+                }
+
+                return new LiveIntentResult(receipt, null, frameUpdated);
+            }
+
+            object BuildActionResponse(ExecutionReceipt receipt)
+            {
+                return new
+                {
+                    status = receipt.Status.ToString(),
+                    executed = receipt.Status == ActionStatus.Success,
+                    deterministicVerified = receipt.Verified,
+                    tags = BuildLiveTagTable(latestTags),
+                    note = "Inspect the updated window screenshot carefully to visually confirm whether the user's goal is actually achieved. Only call done(summary) if you confirm on the screenshot that it worked; otherwise try another approach (e.g., click the exact UI button instead of a shortcut) or call consult_planner."
+                };
+            }
+
+            async Task SendActionFeedbackAsync(
+                LiveToolCall call,
+                ExecutionReceipt receipt,
+                bool frameUpdated)
+            {
+                await session!
+                    .SendToolResponsesAsync(
+                        [new LiveToolResult(call.Id, call.Name, BuildActionResponse(receipt))],
+                        ct)
+                    .ConfigureAwait(false);
+
+                if (frameUpdated &&
+                    latestAnnotatedBytes is { Length: > 0 } &&
+                    framesSent < MaxLiveFrames)
+                {
+                    await SendLiveFrameAsync(session!, latestAnnotatedBytes, ct)
+                        .ConfigureAwait(false);
+                    framesSent++;
+                }
+            }
+
+            LiveGoalOutcome FinishLiveFailure(string logStatus)
+            {
+                var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
+                _runLog?.Log(
+                    "result",
+                    $"{logStatus} kind=execute-failed friendly=\"{copy}\"");
+                RaiseStatus(copy);
+                _hudAdapter.SetIdle(copy);
+                return new LiveGoalOutcome(
+                    LiveGoalResult.TerminalHandled,
+                    history,
+                    targetHwnd);
+            }
 
             while (turns < MaxLiveTurns && events < MaxLiveEvents)
             {
@@ -567,7 +754,23 @@ public sealed class Orchestrator : IOrchestrator
                         }
 
                         turns++;
-                        if (!nudgeSent && actionsTaken == 0)
+                        if (anyActionAttempted && (actionsTaken == 0 || lastActionFailed))
+                        {
+                            if (!completionNudged)
+                            {
+                                completionNudged = true;
+                                await session.SendClientTextAsync(
+                                        "The action did not succeed or could not be verified. Do not claim success: take another action and inspect the fresh screenshot, or call cannot_do(reason) if it is impossible.",
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                return FinishLiveFailure("status=live-failed");
+                            }
+                        }
+                        else if (!nudgeSent && actionsTaken == 0)
                         {
                             nudgeSent = true;
                             await session.SendClientTextAsync(
@@ -608,6 +811,25 @@ public sealed class Orchestrator : IOrchestrator
                             switch (action.Kind)
                             {
                                 case LiveToolActionKind.Done:
+                                    if (anyActionAttempted && (actionsTaken == 0 || lastActionFailed))
+                                    {
+                                        if (!completionNudged)
+                                        {
+                                            completionNudged = true;
+                                            var error = actionsTaken == 0
+                                                ? "No action succeeded yet. Take another action on the latest screenshot, verify it visually, or call cannot_do(reason)."
+                                                : "The last action failed. Retry on the latest screenshot, verify it visually, or call cannot_do(reason).";
+                                            await session
+                                                .SendToolResponsesAsync(
+                                                    [new LiveToolResult(call.Id, call.Name, new { ok = false, error })],
+                                                    ct)
+                                                .ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        return FinishLiveFailure("status=live-failed");
+                                    }
+
                                     _hudAdapter.ShowResult(action.Text ?? "Done.");
                                     _runLog?.Log("result", "status=live-done");
                                     var done = StatusNarrator.For(StatusPhase.Success);
@@ -663,103 +885,135 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.ExecuteIntent:
                                 {
-                                    var intent = action.Intent!;
-                                    var receipt = await ProcessIntentAsync(
-                                            intent,
-                                            latestFrame,
-                                            targetHwnd,
-                                            groundings,
-                                            ct)
+                                    var result = await RunLiveIntentAsync(action.Intent!)
                                         .ConfigureAwait(false);
-                                    if (receipt is null)
+                                    if (result.Terminal is not null)
                                     {
-                                        var transient = StatusNarrator.For(StatusPhase.TransientFailure);
-                                        _runLog?.Log("result", "status=transient-failure");
-                                        RaiseStatus(transient);
-                                        _hudAdapter.SetIdle(transient);
-                                        return new LiveGoalOutcome(
-                                            LiveGoalResult.TerminalHandled,
-                                            history,
-                                            targetHwnd);
+                                        return result.Terminal;
                                     }
 
-                                    RecordReceipt(receipt);
-                                    if (receipt.Blocked)
+                                    await SendActionFeedbackAsync(
+                                            call,
+                                            result.Receipt!,
+                                            result.FrameUpdated)
+                                        .ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.ClickTag:
+                                {
+                                    if (!TryResolveTaggedCenter(
+                                            latestTags,
+                                            latestFrame,
+                                            action.Tag ?? 0,
+                                            out var normalizedX,
+                                            out var normalizedY,
+                                            out var tagError))
                                     {
-                                        var blocked = StatusNarrator.For(StatusPhase.Blocked);
-                                        _runLog?.Log("result", "status=live-blocked");
-                                        RaiseStatus(blocked);
-                                        _hudAdapter.SetIdle(blocked);
-                                        return new LiveGoalOutcome(
-                                            LiveGoalResult.TerminalHandled,
-                                            history,
-                                            targetHwnd);
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = tagError
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
                                     }
 
-                                    if (IsCancellation(receipt))
+                                    var result = await RunLiveIntentAsync(
+                                            BuildClickCoordsIntent(normalizedX, normalizedY))
+                                        .ConfigureAwait(false);
+                                    if (result.Terminal is not null)
                                     {
-                                        var stopped = StatusNarrator.For(StatusPhase.Stopped);
-                                        _runLog?.Log("result", "status=live-stopped");
-                                        RaiseStatus(stopped);
-                                        _hudAdapter.SetIdle(stopped);
-                                        return new LiveGoalOutcome(
-                                            LiveGoalResult.TerminalHandled,
-                                            history,
-                                            targetHwnd);
+                                        return result.Terminal;
                                     }
 
-                                    if (receipt.Status == ActionStatus.Success)
+                                    await SendActionFeedbackAsync(
+                                            call,
+                                            result.Receipt!,
+                                            result.FrameUpdated)
+                                        .ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.TypeIntoTag:
+                                {
+                                    if (!TryResolveTaggedCenter(
+                                            latestTags,
+                                            latestFrame,
+                                            action.Tag ?? 0,
+                                            out var normalizedX,
+                                            out var normalizedY,
+                                            out var tagError))
                                     {
-                                        consecutiveFailures = 0;
-                                        history.Add($"{intent.ActionType} {intent.Target}");
-                                        actionsTaken++;
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = tagError
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
                                     }
-                                    else
+
+                                    var clickResult = await RunLiveIntentAsync(
+                                            BuildClickCoordsIntent(normalizedX, normalizedY))
+                                        .ConfigureAwait(false);
+                                    if (clickResult.Terminal is not null)
                                     {
-                                        // Deterministic pixel/UIA verification is
-                                        // advisory for Live: only hard execution
-                                        // failures count, and the Live model gets
-                                        // the fresh frame to judge visually.
-                                        consecutiveFailures++;
-                                        if (consecutiveFailures >= MaxLiveConsecutiveFailures)
+                                        return clickResult.Terminal;
+                                    }
+
+                                    var lastReceipt = clickResult.Receipt!;
+                                    var frameUpdated = clickResult.FrameUpdated;
+
+                                    if (lastReceipt.Status == ActionStatus.Success)
+                                    {
+                                        var typeIntent = new ActionIntent
                                         {
-                                            var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
-                                            _runLog?.Log(
-                                                "result",
-                                                $"status=live-failed kind=execute-failed friendly=\"{copy}\"");
-                                            RaiseStatus(copy);
-                                            _hudAdapter.SetIdle(copy);
-                                            return new LiveGoalOutcome(
-                                                LiveGoalResult.TerminalHandled,
-                                                history,
-                                                targetHwnd);
+                                            ActionType = "type_text",
+                                            Target = string.Empty,
+                                            Parameters = new Dictionary<string, string>
+                                            {
+                                                ["text"] = action.Text ?? string.Empty
+                                            }
+                                        };
+                                        var typeResult = await RunLiveIntentAsync(typeIntent)
+                                            .ConfigureAwait(false);
+                                        if (typeResult.Terminal is not null)
+                                        {
+                                            return typeResult.Terminal;
+                                        }
+
+                                        lastReceipt = typeResult.Receipt!;
+                                        frameUpdated |= typeResult.FrameUpdated;
+
+                                        if (lastReceipt.Status == ActionStatus.Success &&
+                                            action.PressEnter)
+                                        {
+                                            var enterIntent = new ActionIntent
+                                            {
+                                                ActionType = "key_combo",
+                                                Target = string.Empty,
+                                                Parameters = new Dictionary<string, string>
+                                                {
+                                                    ["keys"] = "enter"
+                                                }
+                                            };
+                                            var enterResult = await RunLiveIntentAsync(enterIntent)
+                                                .ConfigureAwait(false);
+                                            if (enterResult.Terminal is not null)
+                                            {
+                                                return enterResult.Terminal;
+                                            }
+
+                                            lastReceipt = enterResult.Receipt!;
+                                            frameUpdated |= enterResult.FrameUpdated;
                                         }
                                     }
 
-                                    var (after, _) = CaptureTargetWindow(targetHwnd);
-                                    if (after is not null)
-                                    {
-                                        latestFrame = after;
-                                    }
-
-                                    await session.SendToolResponsesAsync(
-                                        [new LiveToolResult(call.Id, call.Name, new
-                                        {
-                                            status = receipt.Status.ToString(),
-                                            executed = receipt.Status == ActionStatus.Success,
-                                            deterministicVerified = receipt.Verified,
-                                            note = "Inspect the updated window screenshot carefully to visually confirm whether the user's goal is actually achieved. Only call done(summary) if you confirm on the screenshot that it worked; otherwise try another approach (e.g., click the exact UI button instead of a shortcut) or call consult_planner."
-                                        })],
-                                        ct).ConfigureAwait(false);
-
-                                    if (after?.PngBytes is { Length: > 0 } &&
-                                        framesSent < MaxLiveFrames)
-                                    {
-                                        await SendLiveFrameAsync(session, after.PngBytes, ct)
-                                            .ConfigureAwait(false);
-                                        framesSent++;
-                                    }
-
+                                    await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
+                                        .ConfigureAwait(false);
                                     break;
                                 }
 
@@ -846,7 +1100,8 @@ public sealed class Orchestrator : IOrchestrator
     private static string BuildLiveContext(
         string goal,
         CapturedFrame frame,
-        IReadOnlyList<UIElement>? groundings)
+        IReadOnlyList<UIElement>? groundings,
+        IReadOnlyList<TaggedElement>? tags = null)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null)
@@ -862,9 +1117,94 @@ public sealed class Orchestrator : IOrchestrator
                 return $"{element.Id}|{name}|{element.ControlType}";
             });
 
+        var tagLines = BuildLiveTagTable(tags);
+
         return $"Goal: {goal}\n" +
                $"Window process: {frame.ProcessName} size={frame.Width}x{frame.Height}\n" +
+               $"Numbered visual tags on the screenshot ([tag] id|name|controlType):\n" +
+               $"{string.Join('\n', tagLines)}\n" +
                $"Top UI elements:\n{string.Join('\n', elements)}";
+    }
+
+    private static string[] BuildLiveTagTable(IReadOnlyList<TaggedElement>? tags)
+    {
+        if (tags is null || tags.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return tags
+            .Where(tagged => tagged?.Element is not null)
+            .Select(tagged =>
+            {
+                var name = (tagged.Element.Name ?? string.Empty).Trim();
+                if (name.Length > MaxLiveContextNameLength)
+                {
+                    name = name[..MaxLiveContextNameLength];
+                }
+
+                return $"[{tagged.Tag}] {tagged.Element.Id}|{name}|{tagged.Element.ControlType}";
+            })
+            .ToArray();
+    }
+
+    private static bool TryResolveTaggedCenter(
+        IReadOnlyList<TaggedElement>? tags,
+        CapturedFrame frame,
+        int tag,
+        out double normalizedX,
+        out double normalizedY,
+        out string error)
+    {
+        normalizedX = 0;
+        normalizedY = 0;
+
+        var tagged = tags?.FirstOrDefault(item => item is not null && item.Tag == tag);
+        if (tagged?.Element?.BoundingBox is not { } box)
+        {
+            error = $"Unknown visual tag [{tag}]. Use a visible [tag] from the latest screenshot.";
+            return false;
+        }
+
+        if (frame.Width <= 0 || frame.Height <= 0)
+        {
+            error = "No captured window bounds are available for the visual tag.";
+            return false;
+        }
+
+        // UIA boxes are screen physical pixels; OCR boxes are frame-local.
+        var isOcr = string.Equals(
+            tagged.Element.GetSource(),
+            "ocr",
+            StringComparison.OrdinalIgnoreCase);
+        var originX = isOcr ? 0d : frame.X;
+        var originY = isOcr ? 0d : frame.Y;
+        var centerX = box.X + (box.Width / 2d) - originX;
+        var centerY = box.Y + (box.Height / 2d) - originY;
+        if (!double.IsFinite(centerX) || !double.IsFinite(centerY))
+        {
+            error = "The visual tag bounds are not finite.";
+            return false;
+        }
+
+        normalizedX = Math.Clamp(centerX / frame.Width, 0d, 1d);
+        normalizedY = Math.Clamp(centerY / frame.Height, 0d, 1d);
+        error = string.Empty;
+        return true;
+    }
+
+    private static ActionIntent BuildClickCoordsIntent(double normalizedX, double normalizedY)
+    {
+        return new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string>
+            {
+                ["x"] = normalizedX.ToString("R", CultureInfo.InvariantCulture),
+                ["y"] = normalizedY.ToString("R", CultureInfo.InvariantCulture)
+            }
+        };
     }
 
     private static void AppendLiveText(StringBuilder transcript, LiveServerContentEvent content)
@@ -1223,7 +1563,7 @@ public sealed class Orchestrator : IOrchestrator
             RaiseStatus(working);
             await FocusTargetForInputAsync(intent, targetHwnd, ct).ConfigureAwait(false);
             _runLog?.Log("execute", $"start action={intent.ActionType} target={intent.Target}");
-            actionReceipt = await ExecuteAsync(intent, grounding, ct).ConfigureAwait(false);
+            actionReceipt = await ExecuteAsync(intent, grounding, before, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1648,8 +1988,19 @@ public sealed class Orchestrator : IOrchestrator
     private Task<ActionReceipt> ExecuteAsync(
         ActionIntent intent,
         IReadOnlyList<UIElement>? grounding,
+        CapturedFrame? before,
         CancellationToken ct)
     {
+        if (_executor is ICanvasAwareActionExecutor canvasAware &&
+            before is { Width: > 0, Height: > 0 } frame)
+        {
+            return canvasAware.ExecuteAsync(
+                intent,
+                grounding,
+                new CanvasRect(frame.X, frame.Y, frame.Width, frame.Height),
+                ct);
+        }
+
         if (_executor is IGroundedActionExecutor grounded)
         {
             return grounded.ExecuteAsync(intent, grounding, ct);

@@ -31,7 +31,7 @@ public class SafetyPolicyTests
     }
 
     [Theory]
-    [InlineData("delete_file", "notes.txt")]
+    [InlineData("delete_file", "delete notes.txt")]
     [InlineData("click_element", "rmdir temp")]
     [InlineData("click_element", "taskkill /IM app.exe")]
     [InlineData("click_element", "regedit")]
@@ -42,6 +42,72 @@ public class SafetyPolicyTests
         var intent = new ActionIntent
         {
             ActionType = actionType,
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_ClickCoords_DoesNotMatchRdInsideCoords_ReturnsAllowed()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.25" }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_RdAsWholeWordInTarget_ReturnsNeedsConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = @"rd c:\temp"
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("word")]
+    [InlineData("world")]
+    [InlineData("order")]
+    [InlineData("record")]
+    [InlineData("model")]
+    [InlineData("forward")]
+    public void Evaluate_KeywordSubstringsInsideOtherWords_ReturnAllowed(string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("bank account")]
+    [InlineData("banking app")]
+    [InlineData("transfer funds")]
+    public void Evaluate_BankingTerms_ReturnNeedsConfirmation(string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
             Target = target
         };
 

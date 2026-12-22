@@ -18,32 +18,52 @@ public interface IGroundedActionExecutor
 }
 
 /// <summary>
+/// Optional executor capability: the orchestrator supplies the captured
+/// window's physical-pixel rectangle so canvas-relative click/drag
+/// coordinates resolve against the real target window instead of a hardcoded
+/// 1920x1080 desktop.
+/// </summary>
+public interface ICanvasAwareActionExecutor
+{
+    Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CanvasRect? canvasRect,
+        CancellationToken ct);
+}
+
+/// <summary>
 /// Hybrid, direct-first action executor. Every intent goes through the
 /// <see cref="SafeCatalog"/> and the <see cref="MechanismResolver"/> ladder;
 /// blocked/unknown intents fail closed with a failed receipt and never invoke
 /// anything. The mechanism used is recorded in the receipt message as
 /// <c>Mechanism=&lt;name&gt;</c>.
 /// </summary>
-public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
+public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasAwareActionExecutor
 {
     private readonly SafeCatalog _catalog;
     private readonly MechanismResolver _resolver;
     private readonly IElementLookup _elementLookup;
+    private readonly Func<CanvasRect, MechanismResolver>? _resolverFactory;
 
     public ActionExecutor(IProcessLauncher processLauncher)
         : this(CreateDefaultResolver(
             processLauncher ?? throw new ArgumentNullException(nameof(processLauncher))))
     {
+        var launcher = processLauncher;
+        _resolverFactory = canvasRect => CreateDefaultResolver(launcher, canvasRect);
     }
 
     public ActionExecutor(
         MechanismResolver resolver,
         SafeCatalog? catalog = null,
-        IElementLookup? elementLookup = null)
+        IElementLookup? elementLookup = null,
+        Func<CanvasRect, MechanismResolver>? resolverFactory = null)
     {
         _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
         _catalog = catalog ?? new SafeCatalog();
         _elementLookup = elementLookup ?? new NullElementLookup();
+        _resolverFactory = resolverFactory;
     }
 
     public Task<ActionReceipt> ExecuteAsync(ActionIntent intent)
@@ -56,9 +76,38 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
         return await ExecuteAsync(intent, null, ct).ConfigureAwait(false);
     }
 
-    public async Task<ActionReceipt> ExecuteAsync(
+    public Task<ActionReceipt> ExecuteAsync(
         ActionIntent intent,
         IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct)
+    {
+        return ExecuteAsync(intent, grounding, canvasRect: null, ct);
+    }
+
+    public Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CanvasRect? canvasRect,
+        CancellationToken ct)
+    {
+        var resolver = _resolver;
+        if (canvasRect is { Width: > 0, Height: > 0 } rect &&
+            double.IsFinite(rect.Left) &&
+            double.IsFinite(rect.Top) &&
+            double.IsFinite(rect.Width) &&
+            double.IsFinite(rect.Height) &&
+            _resolverFactory is not null)
+        {
+            resolver = _resolverFactory(rect);
+        }
+
+        return ExecuteCoreAsync(intent, grounding, resolver, ct);
+    }
+
+    private async Task<ActionReceipt> ExecuteCoreAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        MechanismResolver resolver,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(intent);
@@ -92,7 +141,7 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
                     stopwatch);
             }
 
-            var decision = _resolver.Resolve(command, target);
+            var decision = resolver.Resolve(command, target);
             mechanism = decision.Mechanism;
 
             var result = await decision.Invoker
@@ -237,17 +286,22 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor
         return string.IsNullOrWhiteSpace(detail) ? tag : $"{tag}; {detail}";
     }
 
-    private static MechanismResolver CreateDefaultResolver(IProcessLauncher processLauncher)
+    private static MechanismResolver CreateDefaultResolver(
+        IProcessLauncher processLauncher,
+        CanvasRect? canvasRect = null)
     {
         var input = new Win32InputSimulator();
+
+        // Captured frame bounds are physical pixels, so the DPI scale is 1.0.
+        var canvas = canvasRect ?? new CanvasRect(0, 0, 1920, 1080);
         var invokers = new IMechanismInvoker[]
         {
             new ApiOrComInvoker(new SystemApiBridge()),
             new VettedLaunchInvoker(processLauncher),
             new UiaInvoker(new NoopUiaBridge()),
             new Win32MessageInvoker(new NoopWin32MessageSender()),
-            new SynthesizedInputInvoker(input),
-            new VisionCoordsInvoker(input, new CanvasRect(0, 0, 1920, 1080))
+            new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas),
+            new VisionCoordsInvoker(input, canvas, dpiScale: 1.0)
         };
 
         return new MechanismResolver(

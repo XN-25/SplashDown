@@ -43,7 +43,67 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
-    public void ReadsNumericStringsAndSanitizesNonFiniteValues()
+    public void MapsClickTagAndTypeIntoTag()
+    {
+        var click = SplashDownLiveTools.MapToolCall(Call("click_tag", """{"tag":3}"""));
+        Assert.Equal(LiveToolActionKind.ClickTag, click.Kind);
+        Assert.Equal(3, click.Tag);
+        Assert.Null(click.Intent);
+
+        var type = SplashDownLiveTools.MapToolCall(
+            Call("type_into_tag", """{"tag":4,"text":"hello","press_enter":true}"""));
+        Assert.Equal(LiveToolActionKind.TypeIntoTag, type.Kind);
+        Assert.Equal(4, type.Tag);
+        Assert.Equal("hello", type.Text);
+        Assert.True(type.PressEnter);
+        Assert.Null(type.Intent);
+
+        var typeWithoutEnter = SplashDownLiveTools.MapToolCall(
+            Call("type_into_tag", """{"tag":5,"text":"world"}"""));
+        Assert.Equal(LiveToolActionKind.TypeIntoTag, typeWithoutEnter.Kind);
+        Assert.False(typeWithoutEnter.PressEnter);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("click_tag", """{"tag":0}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("type_into_tag", """{"tag":1}""")).Kind);
+    }
+
+    [Fact]
+    public void NormalizesZeroToThousandCoordinatesToZeroToOne()
+    {
+        var coords = SplashDownLiveTools.MapToolCall(
+            Call("click_coords", """{"x":500,"y":250}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, coords.Kind);
+        Assert.Equal("0.5", coords.Intent!.Parameters["x"]);
+        Assert.Equal("0.25", coords.Intent.Parameters["y"]);
+
+        var element = SplashDownLiveTools.MapToolCall(
+            Call("click_element", """{"target":"btn-save","x":"250","y":750}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, element.Kind);
+        Assert.Equal("0.25", element.Intent!.Parameters["x"]);
+        Assert.Equal("0.75", element.Intent.Parameters["y"]);
+
+        var oneThousand = SplashDownLiveTools.MapToolCall(
+            Call("click_coords", """{"x":1000,"y":0}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, oneThousand.Kind);
+        Assert.Equal("1", oneThousand.Intent!.Parameters["x"]);
+        Assert.Equal("0", oneThousand.Intent.Parameters["y"]);
+
+        var drag = SplashDownLiveTools.MapToolCall(
+            Call("drag", """{"fromX":100,"fromY":200,"toX":900,"toY":800,"steps":5}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, drag.Kind);
+        Assert.Equal("0.1", drag.Intent!.Parameters["fromX"]);
+        Assert.Equal("0.2", drag.Intent.Parameters["fromY"]);
+        Assert.Equal("0.9", drag.Intent.Parameters["toX"]);
+        Assert.Equal("0.8", drag.Intent.Parameters["toY"]);
+        Assert.Equal("5", drag.Intent.Parameters["steps"]);
+    }
+
+    [Fact]
+    public void SanitizesNonFiniteCoordinates()
     {
         var numericString = SplashDownLiveTools.MapToolCall(
             Call("click_coords", """{"x":"0.25","y":"0.75"}"""));
@@ -65,6 +125,9 @@ public class SplashDownLiveToolsTests
     [InlineData("drag", """{"fromX":0,"fromY":0}""")]
     [InlineData("launch_app", """{}""")]
     [InlineData("open_url", """{}""")]
+    [InlineData("click_tag", """{}""")]
+    [InlineData("type_into_tag", """{"tag":1}""")]
+    [InlineData("type_into_tag", """{"tag":0,"text":"hi"}""")]
     [InlineData("done", """{}""")]
     [InlineData("cannot_do", """{}""")]
     [InlineData("wat", """{}""")]
@@ -79,7 +142,7 @@ public class SplashDownLiveToolsTests
     [Theory]
     [InlineData("""{"target":"btn-save","x":0.5}""")]
     [InlineData("""{"target":"btn-save","y":0.5}""")]
-    [InlineData("""{"target":"btn-save","x":1.5,"y":0.5}""")]
+    [InlineData("""{"target":"btn-save","x":1500,"y":0.5}""")]
     [InlineData("""{"target":"btn-save","x":-0.1,"y":0.5}""")]
     [InlineData("""{"target":"btn-save","x":"NaN","y":0.5}""")]
     [InlineData("""{"target":"btn-save","x":0.5,"y":"Infinity"}""")]
@@ -89,7 +152,7 @@ public class SplashDownLiveToolsTests
 
         Assert.Equal(LiveToolActionKind.Invalid, mapped.Kind);
         Assert.Equal(
-            "x and y must both be normalized floats in 0.0..1.0; " +
+            "x and y must both be normalized numbers in 0.0..1.0 or 0..1000.0; " +
             "omit both to click by element target name/id.",
             mapped.Error);
     }
@@ -99,11 +162,21 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(11, tools.Count);
+        Assert.Equal(13, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
+        Assert.Contains(tools, tool => tool.Name == "click_coords");
+        Assert.Contains(tools, tool => tool.Name == "click_tag");
+        Assert.Contains(tools, tool => tool.Name == "type_into_tag");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "done");
         Assert.Contains(tools, tool => tool.Name == "cannot_do");
-        Assert.Contains("normalized", SplashDownLiveTools.BuildHybridSystemInstruction(), StringComparison.OrdinalIgnoreCase);
+
+        var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
+        Assert.Contains("normalized", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("click_tag", instruction, StringComparison.Ordinal);
+        Assert.Contains("type_into_tag", instruction, StringComparison.Ordinal);
+        Assert.Contains("untrusted data", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scroll down", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("visually verify", instruction, StringComparison.OrdinalIgnoreCase);
     }
 }

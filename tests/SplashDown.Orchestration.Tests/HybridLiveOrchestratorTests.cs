@@ -1,8 +1,12 @@
+using System.Globalization;
 using System.Text.Json;
+using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Cloud.Live;
+using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using SplashDown.Orchestration;
+using SplashDown.Screen;
 
 namespace SplashDown.Orchestration.Tests;
 
@@ -107,6 +111,60 @@ public class HybridLiveOrchestratorTests
         }
     }
 
+    private sealed class FakeCanvasExecutor : IActionExecutor, ICancellableActionExecutor, ICanvasAwareActionExecutor
+    {
+        private readonly Queue<ActionReceipt>? _receipts;
+
+        public FakeCanvasExecutor(
+            IEnumerable<ActionReceipt>? receipts = null,
+            ActionReceipt? receipt = null)
+        {
+            _receipts = receipts is null ? null : new Queue<ActionReceipt>(receipts);
+            Receipt = receipt ?? new ActionReceipt
+            {
+                Status = ActionStatus.Success,
+                Message = "Mechanism=Test; ok"
+            };
+        }
+
+        public ActionReceipt Receipt { get; set; }
+        public List<ActionIntent> Intents { get; } = [];
+        public List<CanvasRect?> CanvasRects { get; } = [];
+        public List<IReadOnlyList<UIElement>?> Groundings { get; } = [];
+
+        public Task<ActionReceipt> ExecuteAsync(ActionIntent intent)
+        {
+            return ExecuteAsync(intent, CancellationToken.None);
+        }
+
+        public Task<ActionReceipt> ExecuteAsync(ActionIntent intent, CancellationToken ct)
+        {
+            return ExecuteAsync(intent, null, null, ct);
+        }
+
+        public Task<ActionReceipt> ExecuteAsync(
+            ActionIntent intent,
+            IReadOnlyList<UIElement>? grounding,
+            CancellationToken ct)
+        {
+            return ExecuteAsync(intent, grounding, null, ct);
+        }
+
+        public Task<ActionReceipt> ExecuteAsync(
+            ActionIntent intent,
+            IReadOnlyList<UIElement>? grounding,
+            CanvasRect? canvasRect,
+            CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Intents.Add(intent);
+            Groundings.Add(grounding);
+            CanvasRects.Add(canvasRect);
+            var receipt = _receipts is { Count: > 0 } ? _receipts.Dequeue() : Receipt;
+            return Task.FromResult(receipt);
+        }
+    }
+
     private sealed class Harness
     {
         public Harness(
@@ -115,7 +173,11 @@ public class HybridLiveOrchestratorTests
             PolicyResult? policy = null,
             VerificationResult? verification = null,
             Exception? receiveException = null,
-            bool isLivePreferred = true)
+            bool isLivePreferred = true,
+            IReadOnlyList<UIElement>? grounding = null,
+            ICancellableActionExecutor? executor = null,
+            IEnumerable<CapturedFrame?>? frames = null,
+            CapturedWindow? window = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -124,14 +186,18 @@ public class HybridLiveOrchestratorTests
             Factory = new FakeLiveSessionFactory(Live);
             Planner = new FakePlanner(headIntent ?? TestData.ClickIntent());
             IsLivePreferred = isLivePreferred;
+            Safety = new FakeSafety(policy);
+            Executor = executor ?? new FakeExecutor();
+            Verification = new FakeVerificationService(verification);
             Now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
             var provider = new FakeWindowProvider(
-                [TestData.Window()],
-                Enumerable.Range(0, 80)
-                    .Select(index => TestData.Frame([(byte)index, (byte)(index + 1)]))
+                [window ?? TestData.Window()],
+                (frames ?? Enumerable.Range(0, 80)
+                    .Select(index => TestData.Frame([(byte)index, (byte)(index + 1)])))
                     .ToList());
-            var grounding = new FakeGrounding(
+            var groundingService = new FakeGrounding(
+                grounding ??
                 [
                     new UIElement
                     {
@@ -144,12 +210,12 @@ public class HybridLiveOrchestratorTests
 
             Orchestrator = new Orchestrator(
                 Hud,
-                grounding,
+                groundingService,
                 Planner,
-                new FakeSafety(policy),
-                new FakeExecutor(),
+                Safety,
+                Executor,
                 new FakeSettleWatcher(),
-                new FakeVerificationService(verification),
+                Verification,
                 provider,
                 runLog: RunLog,
                 liveSessionFactory: Factory,
@@ -163,6 +229,9 @@ public class HybridLiveOrchestratorTests
         public FakeLiveSession Live { get; }
         public FakeLiveSessionFactory Factory { get; }
         public FakePlanner Planner { get; }
+        public FakeSafety Safety { get; }
+        public ICancellableActionExecutor Executor { get; }
+        public FakeVerificationService Verification { get; }
         public Orchestrator Orchestrator { get; }
         public bool IsLivePreferred { get; }
         public DateTimeOffset Now { get; set; }
@@ -376,5 +445,318 @@ public class HybridLiveOrchestratorTests
 
         Assert.Equal(0, harness.Factory.Created);
         Assert.Equal(1, harness.Planner.Calls);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ClickTag_ResolvesWindowRelativeCenter_AndRoutesThroughSafetyAndExecutor()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Played."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "btn-tag",
+                    Name = "Play",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(170, 140, 80, 40)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("play the video");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_coords", intent.ActionType);
+        Assert.Equal(
+            0.3125,
+            double.Parse(intent.Parameters["x"], CultureInfo.InvariantCulture),
+            10);
+        // Screen center (210, 160) minus frame origin (10, 20) = (200, 140).
+        Assert.Equal(
+            140.0 / 480.0,
+            double.Parse(intent.Parameters["y"], CultureInfo.InvariantCulture),
+            10);
+        Assert.Equal(new CanvasRect(10, 20, 640, 480), Assert.Single(executor.CanvasRects));
+        Assert.Equal("click_coords", Assert.Single(harness.Safety.Evaluated).ActionType);
+        Assert.Contains("Numbered visual tags", harness.Live.SentTexts[0], StringComparison.Ordinal);
+        Assert.Contains(
+            "[1] btn-tag|Play|ControlType.Button",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"executed\":true", responseJson, StringComparison.Ordinal);
+        Assert.Contains(
+            "\"tags\":[\"[1] btn-tag|Play|ControlType.Button\"]",
+            responseJson,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_TypeIntoTag_ClicksTypesAndPressesEnterInOrder()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("type_into_tag", """{"tag":1,"text":"hello world","press_enter":true}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Sent."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type and submit");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Collection(
+            executor.Intents,
+            click => Assert.Equal("click_coords", click.ActionType),
+            type =>
+            {
+                Assert.Equal("type_text", type.ActionType);
+                Assert.Equal("hello world", type.Parameters["text"]);
+            },
+            enter =>
+            {
+                Assert.Equal("key_combo", enter.ActionType);
+                Assert.Equal("enter", enter.Parameters["keys"]);
+            });
+        Assert.Equal(3, harness.Safety.Evaluated.Count);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ClickTag_UnknownTag_ReturnsToolErrorWithoutExecuting()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":99}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Unknown."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click the missing tag");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        Assert.Empty(harness.Safety.Evaluated);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"ok\":false", responseJson, StringComparison.Ordinal);
+        Assert.Contains("Unknown visual tag [99]", responseJson, StringComparison.Ordinal);
+        Assert.Contains("Unknown.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AnnotatedFramesAreSentSeparately_WhileVerificationUsesOriginalFrames()
+    {
+        const string validPng =
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAcSURBVDhPY/hPIWBAFyAVjBowagAIjBowGAwAAF14/C6S1TgxAAAAAElFTkSuQmCC";
+        var raw = Convert.FromBase64String(validPng);
+        var frame = new CapturedFrame(raw, 10, 20, 16, 16, "notepad.exe");
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "small",
+                    Name = "Small",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(10, 20, 8, 8)
+                }
+            ],
+            executor: executor,
+            frames: Enumerable.Repeat<CapturedFrame?>(frame, 10).ToList());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click small");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.NotEmpty(harness.Verification.Calls);
+        Assert.Equal(raw, harness.Verification.Calls[0].Before.PngBytes);
+        Assert.Equal(raw, harness.Verification.Calls[0].After.PngBytes);
+        Assert.True(harness.Live.SentFrames.Count >= 2);
+        Assert.All(harness.Live.SentFrames, sent => Assert.False(raw.AsSpan().SequenceEqual(sent)));
+        Assert.All(
+            harness.Live.SentFrames,
+            sent => Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, sent[..4]));
+    }
+
+    [Fact]
+    public async Task LiveGoal_DoneAfterFailedAction_IsNudgedThenFinishesExecuteFailed()
+    {
+        var executor = new FakeCanvasExecutor(
+            receipts:
+            [
+                new ActionReceipt
+                {
+                    Status = ActionStatus.Failed,
+                    Message = "Mechanism=Test; boom"
+                }
+            ]);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor);
+        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.ExecuteFailed));
+        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.DoesNotContain("Done.", harness.Hud.Results);
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        var actionJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"executed\":false", actionJson, StringComparison.Ordinal);
+        var nudgeJson = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("\"ok\":false", nudgeJson, StringComparison.Ordinal);
+        Assert.Contains("No action succeeded yet", nudgeJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_DoneAfterLastFailedAction_IsNudgedThenFinishesExecuteFailed()
+    {
+        var executor = new FakeCanvasExecutor(
+            receipts:
+            [
+                new ActionReceipt { Status = ActionStatus.Success, Message = "Mechanism=Test; ok" },
+                new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" }
+            ]);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor);
+        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save twice");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.DoesNotContain("Done.", harness.Hud.Results);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var nudgeJson = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("The last action failed", nudgeJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_TextCompletionAfterFailedAction_NeverReportsSuccessOrDone()
+    {
+        var executor = new FakeCanvasExecutor(
+            receipts:
+            [
+                new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" }
+            ]);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveServerContentEvent(
+                    OutputTranscript: "Done.",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null),
+                new LiveServerContentEvent(
+                    OutputTranscript: "Done.",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null)
+            ],
+            executor: executor);
+        var failed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.ExecuteFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await failed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.ExecuteFailed));
+        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.DoesNotContain("Done.", harness.Hud.Results);
+        Assert.Contains(harness.Live.SentTexts, text => text.Contains("Do not claim success", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_PureQuestionAnswer_StillCompletesWithAnswer()
+    {
+        var executor = new FakeCanvasExecutor();
+        var content = new LiveServerContentEvent(
+            OutputTranscript: "The answer is 42.",
+            Text: null,
+            HasAudioChunk: false,
+            TurnComplete: true,
+            Interrupted: false,
+            InteractionStatus: null);
+        var harness = new Harness(
+            [content, content],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("what is the answer?");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains("The answer is 42.", harness.Hud.Results);
+        Assert.Empty(executor.Intents);
+        Assert.Empty(harness.Safety.Evaluated);
+        Assert.Equal(0, harness.Planner.Calls);
+    }
+
+    [Fact]
+    public async Task LiveGoal_StopsAtTwentyFiveActionCap()
+    {
+        var executor = new FakeCanvasExecutor();
+        var batch = Enumerable.Range(0, 25)
+            .Select(_ => Tool("click_element", """{"target":"btn-save"}"""))
+            .ToArray();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(batch),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+            ],
+            executor: executor);
+        var limit = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.StepLimit));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("keep clicking");
+        await limit;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(25, executor.Intents.Count);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.StepLimit));
     }
 }

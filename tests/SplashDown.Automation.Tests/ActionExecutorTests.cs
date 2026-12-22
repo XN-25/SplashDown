@@ -169,6 +169,65 @@ public class ActionExecutorTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_CanvasAwareClick_UsesSuppliedWindowRectInsteadOfHardcodedDesktop()
+    {
+        var input = new FakeInputSimulator();
+        var seenRects = new List<CanvasRect>();
+        var defaultInput = new FakeInputSimulator();
+        var defaultResolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                new FakeMechanismInvoker(Mechanism.Uia),
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                new SynthesizedInputInvoker(defaultInput, dpiScale: 1.0, canvasRect: new CanvasRect(0, 0, 1920, 1080)),
+                new VisionCoordsInvoker(defaultInput, new CanvasRect(0, 0, 1920, 1080), dpiScale: 1.0)
+            });
+
+        var executor = new ActionExecutor(
+            defaultResolver,
+            new SafeCatalog(),
+            new NullElementLookup(),
+            resolverFactory: canvasRect =>
+            {
+                seenRects.Add(canvasRect);
+                return new MechanismResolver(
+                    new FakeUiaProbe(available: false),
+                    new ExecutionCapabilities(),
+                    new IMechanismInvoker[]
+                    {
+                        new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                        new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                        new FakeMechanismInvoker(Mechanism.Uia),
+                        new FakeMechanismInvoker(Mechanism.Win32Message),
+                        new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvasRect),
+                        new VisionCoordsInvoker(input, canvasRect, dpiScale: 1.0)
+                    });
+            });
+        var windowRect = new CanvasRect(100, 200, 800, 600);
+        var intent = TestData.Intent(
+            "click_coords",
+            string.Empty,
+            new Dictionary<string, string> { ["x"] = "0.25", ["y"] = "0.5" });
+
+        var receipt = await ((ICanvasAwareActionExecutor)executor).ExecuteAsync(
+            intent,
+            grounding: null,
+            windowRect,
+            CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VisionCoords", receipt.Message);
+        Assert.Equal(windowRect, Assert.Single(seenRects));
+        Assert.Empty(defaultInput.Clicks);
+        // 100 + 0.25*800 = 300; 200 + 0.5*600 = 500.
+        Assert.Equal(new Point(300, 500), Assert.Single(input.Clicks));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_LaunchApp_InvokesVettedLaunchWithArgsAndRecordsMechanism()
     {
         var launcher = new FakeProcessLauncher(shouldSucceed: true);

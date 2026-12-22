@@ -10,9 +10,10 @@ public class ModelCatalogTests
         var models = ModelCatalog.ModelsFor("gemini");
 
         Assert.Equal(
-            ["gemini-3.8-flash", "gemma-4-31b-it"],
+            ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it"],
             models);
         Assert.Equal("gemini-3.8-flash", ModelCatalog.DefaultModel("gemini"));
+        Assert.Equal(3, models.Count);
     }
 
     [Theory]
