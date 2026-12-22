@@ -34,7 +34,8 @@ public static class SplashDownLiveTools
         return
             "You drive a Windows desktop app through safe tools, one step at a time, while looking at the captured target window. " +
             "All coordinates (x, y, fromX, fromY, toX, toY) MUST be normalized 0.0 to 1.0 relative to the captured window. " +
-            "After each action tool, inspect the returned verification status and updated window frame before deciding the next action. " +
+            "After every action tool you receive a fresh screenshot of the window and MUST visually verify on that screenshot that the user's goal actually succeeded before calling done(summary). " +
+            "If a keyboard shortcut like F11 did not change the screen, look at the screenshot and click the actual on-screen UI control (for example the video player's fullscreen icon) instead. " +
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +
             "Call done(summary) when the user's goal is complete, or cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands.";
@@ -194,15 +195,25 @@ public static class SplashDownLiveTools
                     return Invalid("click_element requires target.");
                 }
 
-                var hasX = TryDouble(args, "x", out var x);
-                var hasY = TryDouble(args, "y", out var y);
-                if (hasX != hasY)
+                const string coordError =
+                    "x and y must both be normalized floats in 0.0..1.0; " +
+                    "omit both to click by element target name/id.";
+
+                var hasXProperty = TryGetProperty(args, "x", out _);
+                var hasYProperty = TryGetProperty(args, "y", out _);
+                if (hasXProperty != hasYProperty)
                 {
-                    return Invalid("click_element requires both x and y or neither.");
+                    return Invalid(coordError);
                 }
 
-                if (hasX)
+                if (hasXProperty)
                 {
+                    if (!TryNormalizedCoordinate(args, "x", out var x) ||
+                        !TryNormalizedCoordinate(args, "y", out var y))
+                    {
+                        return Invalid(coordError);
+                    }
+
                     parameters["x"] = Format(x);
                     parameters["y"] = Format(y);
                 }
@@ -407,6 +418,48 @@ public static class SplashDownLiveTools
         }
 
         value = SafeJson.Finite(number);
+        return true;
+    }
+
+    private static bool TryNormalizedCoordinate(JsonElement args, string name, out double value)
+    {
+        value = 0;
+        if (args.ValueKind != JsonValueKind.Object ||
+            !TryGetProperty(args, name, out var property))
+        {
+            return false;
+        }
+
+        double number;
+        if (property.ValueKind == JsonValueKind.Number)
+        {
+            if (!property.TryGetDouble(out number))
+            {
+                return false;
+            }
+        }
+        else if (property.ValueKind == JsonValueKind.String)
+        {
+            if (!double.TryParse(
+                    property.GetString(),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out number))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        if (!double.IsFinite(number) || number < 0.0 || number > 1.0)
+        {
+            return false;
+        }
+
+        value = number;
         return true;
     }
 

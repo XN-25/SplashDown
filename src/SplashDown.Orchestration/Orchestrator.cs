@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 using SplashDown.Automation;
 using SplashDown.Cloud;
@@ -34,14 +35,19 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _liveCooldown;
+    private readonly TimeSpan _minPostActionSettle;
 
     private const int MaxPlannerAttempts = 3;
     private const int MaxSteps = 10;
     private const int MaxLiveTurns = 15;
+    private const int MaxLiveEvents = 400;
     private const int MaxLiveFrames = 16;
-    private const int MaxLiveConsecutiveFailures = 2;
+    private const int MaxLiveConsecutiveFailures = 3;
+    private const int MaxLiveContextElements = 35;
+    private const int MaxLiveContextNameLength = 50;
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
@@ -74,7 +80,8 @@ public sealed class Orchestrator : IOrchestrator
         IGeminiLiveSessionFactory? liveSessionFactory = null,
         Func<bool>? isLivePreferred = null,
         Func<DateTimeOffset>? utcNow = null,
-        TimeSpan? liveCooldown = null)
+        TimeSpan? liveCooldown = null,
+        TimeSpan? minPostActionSettle = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -95,6 +102,14 @@ public sealed class Orchestrator : IOrchestrator
         if (_liveCooldown <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(liveCooldown), "Live cooldown must be positive.");
+        }
+
+        _minPostActionSettle = minPostActionSettle ?? TimeSpan.Zero;
+        if (_minPostActionSettle < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(minPostActionSettle),
+                "Post-action settle delay must not be negative.");
         }
     }
 
@@ -248,6 +263,9 @@ public sealed class Orchestrator : IOrchestrator
         {
             ct.ThrowIfCancellationRequested();
             _runLog?.Log("prompt", $"command=\"{Truncate(command, 200)}\"");
+            var captureCopy = StatusNarrator.For(StatusPhase.Capture);
+            _hudAdapter.SetRunning(captureCopy);
+            RaiseStatus(captureCopy);
 
             IReadOnlyList<ActionIntent> intents;
             CapturedFrame before;
@@ -488,8 +506,7 @@ public sealed class Orchestrator : IOrchestrator
             var framesSent = 0;
             if (captured.PngBytes is { Length: > 0 })
             {
-                await session.SendImageFrameAsync(captured.PngBytes, "image/png", ct)
-                    .ConfigureAwait(false);
+                await SendLiveFrameAsync(session, captured.PngBytes, ct).ConfigureAwait(false);
                 framesSent++;
             }
 
@@ -500,9 +517,13 @@ public sealed class Orchestrator : IOrchestrator
             var consecutiveFailures = 0;
             var nudgeSent = false;
             var actionsTaken = 0;
+            var transcript = new StringBuilder();
+            var turns = 0;
+            var events = 0;
 
-            for (var turn = 1; turn <= MaxLiveTurns; turn++)
+            while (turns < MaxLiveTurns && events < MaxLiveEvents)
             {
+                events++;
                 using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 turnCts.CancelAfter(LiveTurnTimeout);
 
@@ -532,11 +553,55 @@ public sealed class Orchestrator : IOrchestrator
                     return FallbackToRest("socket closed", history, targetHwnd);
                 }
 
-                var turnHadToolCall = false;
                 switch (evt)
                 {
+                    case LiveServerContentEvent content:
+                    {
+                        AppendLiveText(transcript, content);
+                        if (!content.TurnComplete)
+                        {
+                            // Streaming audio/transcript chunks are partial
+                            // pieces of the current turn and must not consume
+                            // the model-turn budget.
+                            break;
+                        }
+
+                        turns++;
+                        if (!nudgeSent && actionsTaken == 0)
+                        {
+                            nudgeSent = true;
+                            await session.SendClientTextAsync(
+                                    "Please take the next action or call done.",
+                                    true,
+                                    ct)
+                                .ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var message = transcript.ToString().Trim();
+                            if (!string.IsNullOrWhiteSpace(message))
+                            {
+                                _hudAdapter.ShowResult(message);
+                            }
+
+                            _runLog?.Log("result", "status=live-completed");
+                            var done = StatusNarrator.For(StatusPhase.Success);
+                            RaiseStatus(done);
+                            _hudAdapter.SetIdle(done);
+                            return new LiveGoalOutcome(
+                                LiveGoalResult.Completed,
+                                history,
+                                targetHwnd);
+                        }
+
+                        transcript.Clear();
+                        break;
+                    }
+
                     case LiveToolCallEvent toolCalls:
-                        turnHadToolCall = true;
+                    {
+                        turns++;
+                        transcript.Clear();
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
@@ -643,7 +708,7 @@ public sealed class Orchestrator : IOrchestrator
                                             targetHwnd);
                                     }
 
-                                    if (receipt.Status == ActionStatus.Success && receipt.Verified)
+                                    if (receipt.Status == ActionStatus.Success)
                                     {
                                         consecutiveFailures = 0;
                                         history.Add($"{intent.ActionType} {intent.Target}");
@@ -651,18 +716,17 @@ public sealed class Orchestrator : IOrchestrator
                                     }
                                     else
                                     {
+                                        // Deterministic pixel/UIA verification is
+                                        // advisory for Live: only hard execution
+                                        // failures count, and the Live model gets
+                                        // the fresh frame to judge visually.
                                         consecutiveFailures++;
                                         if (consecutiveFailures >= MaxLiveConsecutiveFailures)
                                         {
-                                            var kind = receipt.Status != ActionStatus.Success
-                                                ? "execute-failed"
-                                                : "verify-failed";
-                                            var copy = receipt.Status != ActionStatus.Success
-                                                ? StatusNarrator.For(StatusPhase.ExecuteFailed)
-                                                : StatusNarrator.For(StatusPhase.VerifyFailed);
+                                            var copy = StatusNarrator.For(StatusPhase.ExecuteFailed);
                                             _runLog?.Log(
                                                 "result",
-                                                $"status=live-failed kind={kind} friendly=\"{copy}\"");
+                                                $"status=live-failed kind=execute-failed friendly=\"{copy}\"");
                                             RaiseStatus(copy);
                                             _hudAdapter.SetIdle(copy);
                                             return new LiveGoalOutcome(
@@ -682,20 +746,16 @@ public sealed class Orchestrator : IOrchestrator
                                         [new LiveToolResult(call.Id, call.Name, new
                                         {
                                             status = receipt.Status.ToString(),
-                                            executed = true,
-                                            verified = receipt.Verified,
-                                            mechanism = receipt.Mechanism,
-                                            error = receipt.Error
+                                            executed = receipt.Status == ActionStatus.Success,
+                                            deterministicVerified = receipt.Verified,
+                                            note = "Inspect the updated window screenshot carefully to visually confirm whether the user's goal is actually achieved. Only call done(summary) if you confirm on the screenshot that it worked; otherwise try another approach (e.g., click the exact UI button instead of a shortcut) or call consult_planner."
                                         })],
                                         ct).ConfigureAwait(false);
 
                                     if (after?.PngBytes is { Length: > 0 } &&
                                         framesSent < MaxLiveFrames)
                                     {
-                                        await session.SendImageFrameAsync(
-                                                after.PngBytes,
-                                                "image/png",
-                                                ct)
+                                        await SendLiveFrameAsync(session, after.PngBytes, ct)
                                             .ConfigureAwait(false);
                                         framesSent++;
                                     }
@@ -716,47 +776,23 @@ public sealed class Orchestrator : IOrchestrator
                         }
 
                         break;
+                    }
 
                     case LiveGoAwayEvent:
+                        turns++;
                         _runLog?.Log("live", "goAway");
                         return FallbackToRest("goAway", history, targetHwnd);
 
-                    case LiveServerContentEvent content when content.TurnComplete:
-                        if (!turnHadToolCall)
-                        {
-                            if (!nudgeSent && actionsTaken == 0)
-                            {
-                                nudgeSent = true;
-                                await session.SendClientTextAsync(
-                                        "Please take the next action or call done.",
-                                        true,
-                                        ct)
-                                    .ConfigureAwait(false);
-                            }
-                            else
-                            {
-                                var message = content.OutputTranscript ?? content.Text;
-                                if (!string.IsNullOrWhiteSpace(message))
-                                {
-                                    _hudAdapter.ShowResult(message);
-                                }
-
-                                _runLog?.Log("result", "status=live-completed");
-                                var done = StatusNarrator.For(StatusPhase.Success);
-                                RaiseStatus(done);
-                                _hudAdapter.SetIdle(done);
-                                return new LiveGoalOutcome(
-                                    LiveGoalResult.Completed,
-                                    history,
-                                    targetHwnd);
-                            }
-                        }
-
+                    default:
+                        // LiveSetupComplete, tool-call cancellations and unknown
+                        // frames are stream noise and must not consume a turn.
                         break;
                 }
             }
 
-            return FallbackToRest("turn limit", history, targetHwnd);
+            return turns >= MaxLiveTurns
+                ? FallbackToRest("turn limit", history, targetHwnd)
+                : FallbackToRest("event limit", history, targetHwnd);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -814,15 +850,47 @@ public sealed class Orchestrator : IOrchestrator
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null)
-            .Take(40)
+            .Take(MaxLiveContextElements)
             .Select(element =>
-                $"{element.Id}|{element.Name}|{element.ControlType}|" +
-                $"({element.BoundingBox.X:0},{element.BoundingBox.Y:0}," +
-                $"{element.BoundingBox.Width:0},{element.BoundingBox.Height:0})");
+            {
+                var name = (element.Name ?? string.Empty).Trim();
+                if (name.Length > MaxLiveContextNameLength)
+                {
+                    name = name[..MaxLiveContextNameLength];
+                }
+
+                return $"{element.Id}|{name}|{element.ControlType}";
+            });
 
         return $"Goal: {goal}\n" +
                $"Window process: {frame.ProcessName} size={frame.Width}x{frame.Height}\n" +
                $"Top UI elements:\n{string.Join('\n', elements)}";
+    }
+
+    private static void AppendLiveText(StringBuilder transcript, LiveServerContentEvent content)
+    {
+        if (!string.IsNullOrEmpty(content.OutputTranscript))
+        {
+            transcript.Append(content.OutputTranscript);
+        }
+        else if (!string.IsNullOrEmpty(content.Text))
+        {
+            transcript.Append(content.Text);
+        }
+    }
+
+    private static async Task SendLiveFrameAsync(
+        ILiveSession session,
+        byte[] pngBytes,
+        CancellationToken ct)
+    {
+        var (bytes, mimeType) = await ScreenshotCompressor
+            .CompressIfNeededAsync(
+                pngBytes,
+                "image/png",
+                ScreenshotCompressor.LiveThresholdBytes)
+            .ConfigureAwait(false);
+        await session.SendImageFrameAsync(bytes, mimeType, ct).ConfigureAwait(false);
     }
 
     private async Task ProcessRestGoalAsync(
@@ -1153,6 +1221,7 @@ public sealed class Orchestrator : IOrchestrator
             var working = StatusNarrator.For(StatusPhase.Execute);
             _hudAdapter.SetRunning(working);
             RaiseStatus(working);
+            await FocusTargetForInputAsync(intent, targetHwnd, ct).ConfigureAwait(false);
             _runLog?.Log("execute", $"start action={intent.ActionType} target={intent.Target}");
             actionReceipt = await ExecuteAsync(intent, grounding, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -1220,6 +1289,15 @@ public sealed class Orchestrator : IOrchestrator
                 "settle",
                 $"status={observation?.Status.ToString() ?? "null"} " +
                 $"elapsedMs={observation?.ElapsedMs ?? 0} note=\"{observation?.Note ?? string.Empty}\"");
+            if (_minPostActionSettle > TimeSpan.Zero &&
+                (observation?.ElapsedMs ?? 0) < 150)
+            {
+                // Production settle watcher has no frame source and returns
+                // immediately; give the target app time to repaint before
+                // the re-capture and verification step.
+                await Task.Delay(_minPostActionSettle, ct).ConfigureAwait(false);
+            }
+
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1511,6 +1589,60 @@ public sealed class Orchestrator : IOrchestrator
             Intents.Count == 0 && PlannerText.IsAnswer(RawText)
                 ? RawText!.Trim()
                 : null;
+    }
+
+    private async Task FocusTargetForInputAsync(
+        ActionIntent intent,
+        IntPtr targetHwnd,
+        CancellationToken ct)
+    {
+        if (targetHwnd == IntPtr.Zero ||
+            _windowProvider is not IWindowFocuser focuser ||
+            !NeedsTargetFocus(intent))
+        {
+            return;
+        }
+
+        if (_windowProvider is IForegroundWindowSource foregroundSource)
+        {
+            try
+            {
+                if (foregroundSource.GetForegroundHwnd() == targetHwnd)
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // Fall through to the focus attempt.
+            }
+        }
+
+        bool focused;
+        try
+        {
+            focused = focuser.EnsureForeground(targetHwnd);
+        }
+        catch
+        {
+            focused = false;
+        }
+
+        if (focused)
+        {
+            _runLog?.Log("focus", $"target={targetHwnd} action={intent.ActionType}");
+            await Task.Delay(FocusSettleDelay, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool NeedsTargetFocus(ActionIntent intent)
+    {
+        if (string.Equals(intent.ActionType, "key_combo", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return string.IsNullOrWhiteSpace(intent.Target);
     }
 
     private Task<ActionReceipt> ExecuteAsync(

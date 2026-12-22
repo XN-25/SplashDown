@@ -27,6 +27,16 @@ public interface IWindowProvider
 }
 
 /// <summary>
+/// Optional capability for a window provider that can bring a captured target
+/// window to the foreground before synthesized input (key combos, scroll,
+/// coordinate clicks) is delivered.
+/// </summary>
+public interface IWindowFocuser
+{
+    bool EnsureForeground(IntPtr hwnd);
+}
+
+/// <summary>
 /// Measurement-only finding: a <see cref="UIElement"/> plus provenance and the
 /// confidence reported by the measuring source (UIA or OCR). No semantic role
 /// is inferred here; <see cref="UIElement.ControlType"/> is always the raw

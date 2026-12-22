@@ -1,7 +1,33 @@
+using SplashDown.Orchestration;
+
 namespace SplashDown.App.Tests;
 
 public class HudOutcomeTests
 {
+    [Fact]
+    public void SubmitPrompt_NonEmpty_StartsRunningImmediately()
+    {
+        Assert.True(HudOutcome.ShouldStartRunningOnSubmit("open fullscreen"));
+        Assert.False(HudOutcome.ShouldStartRunningOnSubmit("   "));
+        Assert.False(HudOutcome.ShouldStartRunningOnSubmit(null));
+        Assert.Equal(
+            StatusNarrator.For(StatusPhase.Capture),
+            HudOutcome.RunningOnSubmit());
+    }
+
+    [Fact]
+    public void ExpandToInput_ClearsStaleOutcome_AndResetsIdleStatus()
+    {
+        var withKey = HudOutcome.OnExpandToInput(hasUsablePlanner: true);
+        Assert.Null(withKey.ExpandedOutcome);
+        Assert.Equal(StatusNarrator.For(StatusPhase.Ready), withKey.StatusText);
+        Assert.Null(HudOutcome.ForExpanded(withKey.ExpandedOutcome, false, true));
+
+        var noKey = HudOutcome.OnExpandToInput(hasUsablePlanner: false);
+        Assert.Null(noKey.ExpandedOutcome);
+        Assert.Equal(StatusNarrator.For(StatusPhase.ReadyNoKey), noKey.StatusText);
+    }
+
     [Theory]
     [InlineData("Done.", false, true, "Done.")]
     [InlineData("That didn't work. Try again.", false, true, "That didn't work. Try again.")]

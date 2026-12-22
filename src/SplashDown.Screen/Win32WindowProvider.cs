@@ -9,7 +9,7 @@ namespace SplashDown.Screen;
 /// only. Never captures the desktop or a region spanning multiple windows.
 /// Excluded processes/titles are filtered before selection and capture.
 /// </summary>
-public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource
+public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWindowFocuser
 {
     private const uint PwRenderFullContent = 0x00000002;
     private const uint BiRgb = 0;
@@ -17,6 +17,7 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource
     private const uint Srccopy = 0x00CC0020;
     private const int DwmwaExtendedFrameBounds = 9;
     private const int DwmwaCloaked = 14;
+    private const int SwRestore = 9;
 
     private readonly ExclusionList _exclusion;
     private readonly bool _includeMinimized;
@@ -114,6 +115,61 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource
     }
 
     public virtual IntPtr GetForegroundHwnd() => GetForegroundWindow();
+
+    /// <summary>
+    /// Brings a captured target window to the foreground before synthesized
+    /// input so key combos and clicks land in the intended app rather than
+    /// SplashDown's own HUD or the desktop. Refuses excluded/own windows.
+    /// </summary>
+    public bool EnsureForeground(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+        {
+            return false;
+        }
+
+        // TryDescribeWindow returns false for our own process and untitled
+        // helper windows, so SplashDown's own HUD can never be focused here.
+        if (!TryDescribeWindow(hwnd, out var window) || _exclusion.IsExcluded(window))
+        {
+            return false;
+        }
+
+        if (GetForegroundWindow() == hwnd)
+        {
+            return true;
+        }
+
+        if (IsIconic(hwnd))
+        {
+            ShowWindow(hwnd, SwRestore);
+        }
+
+        var currentThread = GetCurrentThreadId();
+        var foreground = GetForegroundWindow();
+        var foregroundThread = foreground != IntPtr.Zero
+            ? GetWindowThreadProcessId(foreground, out _)
+            : 0u;
+        var attached = false;
+        if (foregroundThread != 0 && foregroundThread != currentThread)
+        {
+            attached = AttachThreadInput(currentThread, foregroundThread, true);
+        }
+
+        try
+        {
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached)
+            {
+                AttachThreadInput(currentThread, foregroundThread, false);
+            }
+        }
+
+        return GetForegroundWindow() == hwnd;
+    }
 
     /// <summary>
     /// Raw OS window enumeration (visible, optionally minimized, not cloaked).
@@ -408,6 +464,25 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int GetWindowTextLength(IntPtr hWnd);

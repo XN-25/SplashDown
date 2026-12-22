@@ -80,7 +80,8 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             }
 
             var video = SelectVideo(request);
-            var body = SafeJson.Serialize(BuildRequestBody(SafeJson.Sanitize(request), video));
+            var body = SafeJson.Serialize(
+                await BuildRequestBodyAsync(SafeJson.Sanitize(request), video).ConfigureAwait(false));
             LogOutgoingRequest(request, "intents[actionType,target,parameters]", _thinkingLevel);
 
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -120,7 +121,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
         }
     }
 
-    private object BuildRequestBody(PlannerRequest request, byte[]? video)
+    private async Task<object> BuildRequestBodyAsync(PlannerRequest request, byte[]? video)
     {
         var parts = new List<object>
         {
@@ -129,12 +130,18 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
         foreach (var screenshot in request.Screenshots)
         {
+            var (bytes, mimeType) = await ScreenshotCompressor
+                .CompressIfNeededAsync(
+                    screenshot,
+                    "image/png",
+                    ScreenshotCompressor.DefaultThresholdBytes)
+                .ConfigureAwait(false);
             parts.Add(new
             {
                 inlineData = new
                 {
-                    mimeType = "image/png",
-                    data = Convert.ToBase64String(screenshot)
+                    mimeType,
+                    data = Convert.ToBase64String(bytes)
                 }
             });
         }

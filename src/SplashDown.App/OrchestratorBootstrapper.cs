@@ -111,16 +111,18 @@ public sealed class SwitchablePlanner : ICloudPlanner, IPlannerAvailability, IDe
 /// the switchable planner proxy. Never captures anything itself; all capture,
 /// exclusion and per-window scoping stay in <see cref="Win32WindowProvider"/>.
 /// </summary>
-internal sealed class CapturingWindowProvider : IWindowProvider, IForegroundWindowSource
+internal sealed class CapturingWindowProvider : IWindowProvider, IForegroundWindowSource, IWindowFocuser
 {
     private readonly IWindowProvider _inner;
     private readonly IForegroundWindowSource? _foreground;
+    private readonly IWindowFocuser? _focuser;
     private volatile CapturedFrame? _lastCapturedFrame;
 
     public CapturingWindowProvider(IWindowProvider inner)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _foreground = inner as IForegroundWindowSource;
+        _focuser = inner as IWindowFocuser;
     }
 
     public CapturedFrame? LastCapturedFrame => _lastCapturedFrame;
@@ -144,6 +146,11 @@ internal sealed class CapturingWindowProvider : IWindowProvider, IForegroundWind
     public IntPtr GetForegroundHwnd()
     {
         return _foreground?.GetForegroundHwnd() ?? IntPtr.Zero;
+    }
+
+    public bool EnsureForeground(IntPtr hwnd)
+    {
+        return _focuser?.EnsureForeground(hwnd) ?? false;
     }
 }
 
@@ -365,7 +372,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
                 return secrets.TryRead(AiProviderCatalog.Gemini, out var geminiKey) &&
                        !string.IsNullOrWhiteSpace(geminiKey);
-            });
+            },
+            minPostActionSettle: TimeSpan.FromMilliseconds(350));
 
         return new OrchestratorBootstrapper(
             orchestrator,

@@ -146,19 +146,85 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         }
     }
 
+    /// <summary>Hard cap on grounding elements serialized into a planner prompt.</summary>
+    protected const int MaxGroundingElements = 80;
+
+    private const int MaxGroundingNameLength = 60;
+
+    private static readonly HashSet<string> InteractiveControlTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Button",
+        "Edit",
+        "Document",
+        "TextBox",
+        "MenuItem",
+        "TabItem",
+        "ComboBox",
+        "CheckBox",
+        "RadioButton",
+        "Hyperlink",
+        "Link",
+        "ListItem",
+        "Slider"
+    };
+
     protected static string BuildUserText(PlannerRequest request)
     {
-        var elementMap = request.Grounding.Select(element =>
+        // Raw UIA trees can contain 1,600+ elements; sending all of them blows
+        // free-tier token caps. Keep only meaningful, visible controls (named or
+        // interactive), deduplicate, round boxes and cap at 80 in UI order.
+        var elementMap = new List<object>(MaxGroundingElements);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var element in request.Grounding)
         {
+            if (element is null)
+            {
+                continue;
+            }
+
             var safe = SafeJson.Sanitize(element);
-            return new
+            var box = safe.BoundingBox;
+            if (box.Width <= 0 || box.Height <= 0)
+            {
+                continue;
+            }
+
+            var name = TruncateGroundingName(safe.Name);
+            if (name.Length == 0 && !IsInteractiveControlType(safe.ControlType))
+            {
+                continue;
+            }
+
+            var roundedBox = new
+            {
+                X = Math.Round(box.X),
+                Y = Math.Round(box.Y),
+                Width = Math.Round(box.Width),
+                Height = Math.Round(box.Height)
+            };
+
+            var key = $"{safe.Id}\u0001{name}\u0001{safe.ControlType}\u0001" +
+                      $"{roundedBox.X}\u0001{roundedBox.Y}\u0001" +
+                      $"{roundedBox.Width}\u0001{roundedBox.Height}";
+            if (!seen.Add(key))
+            {
+                continue;
+            }
+
+            elementMap.Add(new
             {
                 safe.Id,
-                safe.Name,
+                Name = name,
                 safe.ControlType,
-                safe.BoundingBox
-            };
-        }).ToList();
+                BoundingBox = roundedBox
+            });
+
+            if (elementMap.Count >= MaxGroundingElements)
+            {
+                break;
+            }
+        }
 
         var elementMapJson = SafeJson.Serialize(elementMap);
         var history = request.History is { Count: > 0 }
@@ -167,6 +233,36 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         return $"User goal: {request.UserCommand}\n" +
                $"Completed steps: {history}\n" +
                $"UI element map: {elementMapJson}";
+    }
+
+    private static string TruncateGroundingName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = name.Trim();
+        return trimmed.Length <= MaxGroundingNameLength
+            ? trimmed
+            : trimmed[..MaxGroundingNameLength];
+    }
+
+    private static bool IsInteractiveControlType(string? controlType)
+    {
+        if (string.IsNullOrWhiteSpace(controlType))
+        {
+            return false;
+        }
+
+        var normalized = controlType.Trim();
+        const string prefix = "ControlType.";
+        if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[prefix.Length..];
+        }
+
+        return InteractiveControlTypes.Contains(normalized);
     }
 
     /// <summary>

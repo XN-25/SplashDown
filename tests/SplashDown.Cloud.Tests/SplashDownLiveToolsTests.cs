@@ -76,6 +76,24 @@ public class SplashDownLiveToolsTests
         Assert.False(string.IsNullOrWhiteSpace(mapped.Error));
     }
 
+    [Theory]
+    [InlineData("""{"target":"btn-save","x":0.5}""")]
+    [InlineData("""{"target":"btn-save","y":0.5}""")]
+    [InlineData("""{"target":"btn-save","x":1.5,"y":0.5}""")]
+    [InlineData("""{"target":"btn-save","x":-0.1,"y":0.5}""")]
+    [InlineData("""{"target":"btn-save","x":"NaN","y":0.5}""")]
+    [InlineData("""{"target":"btn-save","x":0.5,"y":"Infinity"}""")]
+    public void ClickElement_InvalidCoordinates_ReturnsInvalid_WithoutMalformedParams(string args)
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(Call("click_element", args));
+
+        Assert.Equal(LiveToolActionKind.Invalid, mapped.Kind);
+        Assert.Equal(
+            "x and y must both be normalized floats in 0.0..1.0; " +
+            "omit both to click by element target name/id.",
+            mapped.Error);
+    }
+
     [Fact]
     public void ToolsMatchSafeCatalogSurface()
     {

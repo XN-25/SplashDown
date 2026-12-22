@@ -151,10 +151,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? PromptSubmitted;
-    // Retained for orchestrator compatibility; the HUD no longer has a stop control.
-#pragma warning disable CS0067 // Intentionally unused until the orchestrator wires stop handling.
     public event Action? StopRequested;
-#pragma warning restore CS0067
     // Retained but no longer raised by the HUD; settings are opened via the system tray / main window in a future task.
 #pragma warning disable CS0067 // Intentionally unused until the tray/main-window settings flow lands.
     public event Action? SettingsRequested;
@@ -615,9 +612,32 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     public void ExpandToInput()
     {
+        if (!_isRunning)
+        {
+            var presentation = HudOutcome.OnExpandToInput(HasUsablePlanner());
+            _expandedOutcome = presentation.ExpandedOutcome;
+            SetStatus(presentation.StatusText, HudStatusColors.Ready);
+        }
+        else
+        {
+            _expandedOutcome = null;
+        }
+
         TransitionTo(HudState.ExpandedInput);
         FocusWindow();
         FocusActiveInputControl();
+    }
+
+    private bool HasUsablePlanner()
+    {
+        if (_hasKey is null)
+        {
+            return true;
+        }
+
+        var provider = SelectedProviderFromCombo() ??
+                       AiProviderCatalog.Normalize(_settings.SelectedProvider);
+        return HasStoredKey(provider);
     }
 
     public void ShowConfirmation(string description)
@@ -647,7 +667,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             StopBorderTrace();
             BorderTracePath.Opacity = 0;
-            ClearRunning();
+
+            // Collapsing is not a stop request: a run submitted from the input
+            // pill keeps its running indicator while orchestration proceeds.
         }
 
         ApplyStateVisuals(state);
@@ -1392,12 +1414,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void SubmitPrompt()
     {
         var prompt = PromptTextBox.Text.Trim();
-        if (prompt.Length == 0)
+        if (!HudOutcome.ShouldStartRunningOnSubmit(prompt))
         {
             return;
         }
 
         PromptTextBox.Text = string.Empty;
+        SetRunning(HudOutcome.RunningOnSubmit());
         try
         {
             PromptSubmitted?.Invoke(prompt);
@@ -2049,10 +2072,33 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return IntPtr.Zero;
         }
 
-        if (msg == WmKeyDown && wParam.ToInt32() == VkEscape && State != HudState.Collapsed)
+        if (msg == WmKeyDown && wParam.ToInt32() == VkEscape)
         {
-            Collapse();
-            return IntPtr.Zero;
+            if (_isRunning)
+            {
+                try
+                {
+                    StopRequested?.Invoke();
+                }
+                finally
+                {
+                    ClearRunning();
+                    _expandedOutcome = StatusNarrator.For(StatusPhase.Ready);
+                    SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+                    if (State != HudState.Collapsed)
+                    {
+                        Collapse();
+                    }
+                }
+
+                return IntPtr.Zero;
+            }
+
+            if (State != HudState.Collapsed)
+            {
+                Collapse();
+                return IntPtr.Zero;
+            }
         }
 
         return CallWindowProc(_originalWndProc, hWnd, msg, wParam, lParam);

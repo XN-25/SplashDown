@@ -204,7 +204,79 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("All set.", harness.Hud.Results);
         Assert.Single(harness.Live.ToolResponses);
         var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
-        Assert.Contains("\"verified\":true", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"deterministicVerified\":true", responseJson, StringComparison.Ordinal);
+        Assert.True(harness.Live.SentFrames.Count >= 2);
+    }
+
+    [Fact]
+    public async Task LiveGoal_StreamingAudioChunksBeforeTurnComplete_DoesNotTripTurnLimit()
+    {
+        var events = new List<LiveServerEvent?>
+        {
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+        };
+
+        // More than MaxLiveTurns streaming chunks belonging to the same turn.
+        for (var i = 0; i < 25; i++)
+        {
+            var fragment = i == 0 ? "Hel" : i == 1 ? "lo" : null;
+            events.Add(new LiveServerContentEvent(
+                OutputTranscript: fragment,
+                Text: null,
+                HasAudioChunk: true,
+                TurnComplete: false,
+                Interrupted: false,
+                InteractionStatus: null));
+        }
+
+        events.Add(new LiveServerContentEvent(
+            OutputTranscript: "!",
+            Text: null,
+            HasAudioChunk: false,
+            TurnComplete: true,
+            Interrupted: false,
+            InteractionStatus: null));
+
+        var harness = new Harness(events);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save and confirm");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains("Hello!", harness.Hud.Results);
+        Assert.Equal(0, harness.Planner.Calls);
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ExecutedActionWithPixelDiffFalse_PassesFreshFrameToLive_AndCompletesOnDone()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All set visually."}""")])
+            ],
+            verification: new VerificationResult(false, "Pixel diff below floor."));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains("All set visually.", harness.Hud.Results);
+        Assert.Single(harness.Live.ToolResponses);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"deterministicVerified\":false", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"executed\":true", responseJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("verify-failed", StringComparison.Ordinal));
         Assert.True(harness.Live.SentFrames.Count >= 2);
     }
 

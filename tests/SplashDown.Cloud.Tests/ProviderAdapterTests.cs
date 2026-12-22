@@ -269,6 +269,105 @@ public class ProviderAdapterTests
         }
     }
 
+    [Fact]
+    public async Task BuildUserText_CapsGroundingAt80Elements_AndFiltersNoise()
+    {
+        var grounding = new List<SplashDown.Core.Models.UIElement>
+        {
+            new()
+            {
+                Id = "empty-pane",
+                Name = "",
+                ControlType = "Pane",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 0, Y = 0, Width = 50, Height = 50
+                }
+            },
+            new()
+            {
+                Id = "zero-area",
+                Name = "Hidden",
+                ControlType = "Button",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 0, Y = 0, Width = 0, Height = 40
+                }
+            },
+            new()
+            {
+                Id = "long-name",
+                Name = new string('N', 90),
+                ControlType = "Button",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 1.4, Y = 2.6, Width = 30.5, Height = 12.2
+                }
+            },
+            new()
+            {
+                Id = "empty-interactive",
+                Name = "",
+                ControlType = "ControlType.Button",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 4, Y = 5, Width = 16, Height = 8
+                }
+            }
+        };
+
+        for (var i = 0; i < 120; i++)
+        {
+            grounding.Add(new SplashDown.Core.Models.UIElement
+            {
+                Id = $"item-{i}",
+                Name = $"Item {i}",
+                ControlType = "Text",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = i, Y = i, Width = 10, Height = 20
+                }
+            });
+        }
+
+        var request = TestSupport.Request() with { Grounding = grounding };
+        var transport = new RecordingTransport(
+            """{"intents":[{"actionType":"click_element","target":"item-0","parameters":{}}]}""");
+        var adapter = CreateGemini(transport);
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var userText = document.RootElement
+            .GetProperty("contents")[0]
+            .GetProperty("parts")[0]
+            .GetProperty("text")
+            .GetString()!;
+        const string marker = "UI element map: ";
+        var markerIndex = userText.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(markerIndex >= 0);
+        using var mapDocument = JsonDocument.Parse(userText[(markerIndex + marker.Length)..]);
+        var map = mapDocument.RootElement.EnumerateArray().ToList();
+
+        Assert.Equal(80, map.Count);
+        Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "empty-pane");
+        Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "zero-area");
+        Assert.Equal("long-name", map[0].GetProperty("id").GetString());
+        Assert.Equal(60, map[0].GetProperty("name").GetString()!.Length);
+        Assert.Equal(1d, map[0].GetProperty("boundingBox").GetProperty("x").GetDouble());
+        Assert.Equal(3d, map[0].GetProperty("boundingBox").GetProperty("y").GetDouble());
+        Assert.Equal("empty-interactive", map[1].GetProperty("id").GetString());
+        Assert.All(map, item =>
+        {
+            Assert.True(item.GetProperty("name").GetString()!.Length <= 60);
+            var box = item.GetProperty("boundingBox");
+            Assert.Equal(Math.Round(box.GetProperty("x").GetDouble()), box.GetProperty("x").GetDouble());
+            Assert.Equal(Math.Round(box.GetProperty("y").GetDouble()), box.GetProperty("y").GetDouble());
+            Assert.Equal(Math.Round(box.GetProperty("width").GetDouble()), box.GetProperty("width").GetDouble());
+            Assert.Equal(Math.Round(box.GetProperty("height").GetDouble()), box.GetProperty("height").GetDouble());
+        });
+    }
+
     private static GeminiProviderAdapter CreateGemini(
         RecordingTransport transport,
         FakeSecretStore? secretStore = null)

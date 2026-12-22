@@ -1,4 +1,9 @@
+using SplashDown.Orchestration;
+
 namespace SplashDown.App;
+
+/// <summary>Idle HUD state to apply when the expanded input opens.</summary>
+public readonly record struct HudExpandedInputState(string? ExpandedOutcome, string StatusText);
 
 /// <summary>
 /// Pure presentation rules for a terminal outcome inside the expanded pill.
@@ -9,6 +14,30 @@ namespace SplashDown.App;
 public static class HudOutcome
 {
     public const string DefaultAutomationName = "Outcome";
+
+    /// <summary>A non-empty prompt should flip the pill to running immediately.</summary>
+    public static bool ShouldStartRunningOnSubmit(string? prompt)
+    {
+        return !string.IsNullOrWhiteSpace(prompt);
+    }
+
+    /// <summary>Friendly running copy shown the instant a prompt is submitted.</summary>
+    public static string RunningOnSubmit()
+    {
+        return StatusNarrator.For(StatusPhase.Capture);
+    }
+
+    /// <summary>
+    /// Opening the input clears any stale terminal outcome and resets the idle
+    /// status to Ready (or the no-key nudge when no provider key is usable).
+    /// </summary>
+    public static HudExpandedInputState OnExpandToInput(bool hasUsablePlanner)
+    {
+        return new HudExpandedInputState(
+            ExpandedOutcome: null,
+            StatusText: StatusNarrator.For(
+                hasUsablePlanner ? StatusPhase.Ready : StatusPhase.ReadyNoKey));
+    }
 
     /// <summary>
     /// Outcome text to render in the expanded layout, or null when collapsed,
