@@ -2,8 +2,8 @@ namespace SplashDown.Cloud;
 
 /// <summary>
 /// Prevents cross-sending: a provider's model id can only travel to that
-/// provider's host. Gemini ids are plain names; OpenRouter/Nemotron use
-/// vendor-prefixed slugs.
+/// provider's host. Gemini ids are plain names; Groq uses vendor-prefixed
+/// slugs.
 /// </summary>
 public static class EndpointPairing
 {
@@ -14,8 +14,6 @@ public static class EndpointPairing
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["gemini"] = "generativelanguage.googleapis.com",
-            ["openrouter"] = "openrouter.ai",
-            ["nemotron"] = "integrate.api.nvidia.com",
             ["groq"] = "api.groq.com"
         };
 
@@ -96,7 +94,7 @@ public static class EndpointPairing
             model.Contains('/', StringComparison.Ordinal))
         {
             throw new ArgumentException(
-                $"Gemini model '{model}' looks like an OpenRouter slug and cannot be sent to Gemini.",
+                $"Gemini model '{model}' looks like a vendor-prefixed gateway slug and cannot be sent to Gemini.",
                 nameof(endpoint));
         }
 

@@ -9,7 +9,7 @@ public class ProviderRouterTests
     public async Task PlanAsync_FirstSuccessWins()
     {
         var first = FakeProviderAdapter.Success("gemini");
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var intent = await router.PlanAsync(
@@ -26,7 +26,7 @@ public class ProviderRouterTests
     public async Task PlanAsync_TransportFailure_AdvancesFallbackChain()
     {
         var first = FakeProviderAdapter.Failure("gemini", new HttpRequestException("boom"));
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var intent = await router.PlanAsync(
@@ -44,7 +44,7 @@ public class ProviderRouterTests
         var first = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerRateLimitException("429 from gemini"));
-        var second = FakeProviderAdapter.Success("nemotron");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var intent = await router.PlanAsync(
@@ -60,7 +60,7 @@ public class ProviderRouterTests
     public async Task PlanAsync_AllAdaptersFail_ReturnsNoopWithoutThrowing()
     {
         var first = FakeProviderAdapter.Failure("gemini", new CloudPlannerException("bad json"));
-        var second = FakeProviderAdapter.Failure("openrouter", new HttpRequestException("down"));
+        var second = FakeProviderAdapter.Failure("groq", new HttpRequestException("down"));
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var intent = await router.PlanAsync(
@@ -89,18 +89,18 @@ public class ProviderRouterTests
     }
 
     [Fact]
-    public async Task PlanDetailedAsync_OpenRouterFirst_DropsVideo()
+    public async Task PlanDetailedAsync_GroqFirst_DropsVideo()
     {
-        var openRouter = FakeProviderAdapter.Success("openrouter");
+        var groq = FakeProviderAdapter.Success("groq");
         var gemini = FakeProviderAdapter.Success("gemini");
-        var router = new ProviderRouter(new IProviderAdapter[] { openRouter, gemini });
+        var router = new ProviderRouter(new IProviderAdapter[] { groq, gemini });
 
         await router.PlanDetailedAsync(
             TestSupport.Request(TestSupport.VideoBytes),
             CancellationToken.None);
 
-        Assert.Single(openRouter.Requests);
-        Assert.Null(openRouter.Requests[0].VideoClip);
+        Assert.Single(groq.Requests);
+        Assert.Null(groq.Requests[0].VideoClip);
         Assert.Equal(0, gemini.CallCount);
     }
 
@@ -124,7 +124,7 @@ public class ProviderRouterTests
         var first = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerHttpException(404, "Provider 'gemini' request failed with status 404."));
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var ex = await Assert.ThrowsAsync<CloudPlannerHttpException>(
@@ -145,7 +145,7 @@ public class ProviderRouterTests
                 Array.Empty<ActionIntent>(),
                 false,
                 "I couldn't find that button."));
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var response = await router.PlanDetailedAsync(
@@ -167,7 +167,7 @@ public class ProviderRouterTests
                 Array.Empty<ActionIntent>(),
                 false,
                 """{"intents":[]}"""));
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(new IProviderAdapter[] { first, second });
 
         var response = await router.PlanDetailedAsync(
@@ -186,7 +186,7 @@ public class ProviderRouterTests
         var first = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerHttpException(503, "Provider 'gemini' request failed with status 503."));
-        var second = FakeProviderAdapter.Success("openrouter");
+        var second = FakeProviderAdapter.Success("groq");
         var runLog = new RecordingRunLog();
         var router = new ProviderRouter(
             new IProviderAdapter[] { first, second },
@@ -201,7 +201,7 @@ public class ProviderRouterTests
         Assert.Equal(1, second.CallCount);
         Assert.Contains(
             runLog.Lines,
-            line => line.Contains("hop gemini/gemini-model -> openrouter/openrouter-model reason=503", StringComparison.Ordinal));
+            line => line.Contains("hop gemini/gemini-model -> groq/openai/gpt-oss-120b reason=503", StringComparison.Ordinal));
     }
 
     [Fact]

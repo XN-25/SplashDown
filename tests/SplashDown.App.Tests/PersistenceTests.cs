@@ -1,5 +1,6 @@
 using SplashDown.App;
 using SplashDown.Cloud;
+using SplashDown.Core.Models;
 
 namespace SplashDown.App.Tests;
 
@@ -36,7 +37,7 @@ public class PersistenceTests : IDisposable
     [Fact]
     public void SaveAiSettings_StoresKeyUnderSplashDownSelectedProviderResource_AndPersistsProviderAndModel()
     {
-        const string key = "sk-persist-openrouter-secret";
+        const string key = "sk-persist-groq-secret";
         var vault = new FakeCredentialVault();
         var secrets = new CredentialVaultSecretStore(vault);
         var settings = new SettingsStore(_settingsPath);
@@ -46,20 +47,19 @@ public class PersistenceTests : IDisposable
             settings,
             transport: new RecordingTransport("""{"intents":[{"actionType":"noop","target":""}]}"""));
 
-        var result = bootstrapper.SaveAiSettings("openrouter", "custom/model-v1", key);
+        var result = bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", key);
 
         Assert.True(result.Success);
         var entry = Assert.Single(vault.Entries);
-        Assert.Equal("SplashDown.openrouter", entry.Resource);
-        Assert.Equal("openrouter", entry.UserName);
+        Assert.Equal("SplashDown.groq", entry.Resource);
+        Assert.Equal("groq", entry.UserName);
         Assert.Equal(key, entry.Password);
         Assert.False(secrets.TryRead("gemini", out _));
 
         var reloaded = new SettingsStore(_settingsPath).Load();
-        Assert.Equal("openrouter", reloaded.SelectedProvider);
-        Assert.Equal("custom/model-v1", reloaded.GetModelId("openrouter"));
+        Assert.Equal("groq", reloaded.SelectedProvider);
+        Assert.Equal("openai/gpt-oss-120b", reloaded.GetModelId("groq"));
         Assert.Equal("gemini-3.8-flash", reloaded.GetModelId("gemini"));
-        Assert.Equal("nvidia/nemotron-3.5-lightning", reloaded.GetModelId("nemotron"));
 
         var json = File.ReadAllText(_settingsPath);
         Assert.DoesNotContain(key, json, StringComparison.Ordinal);
@@ -77,21 +77,17 @@ public class PersistenceTests : IDisposable
             transport: new RecordingTransport("""{"intents":[{"actionType":"noop","target":""}]}"""));
 
         Assert.True(bootstrapper.SaveAiSettings("gemini", "gemini-custom", "sk-gemini").Success);
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "openrouter/custom", "sk-openrouter").Success);
-        Assert.True(bootstrapper.SaveAiSettings("nemotron", "nvidia/custom", "sk-nemotron").Success);
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "openrouter/custom", string.Empty).Success);
+        Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", "sk-groq").Success);
+        Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", string.Empty).Success);
 
         var reloaded = new SettingsStore(_settingsPath).Load();
-        Assert.Equal("openrouter", reloaded.SelectedProvider);
+        Assert.Equal("groq", reloaded.SelectedProvider);
         Assert.Equal("gemini-custom", reloaded.GetModelId("gemini"));
-        Assert.Equal("openrouter/custom", reloaded.GetModelId("openrouter"));
-        Assert.Equal("nvidia/custom", reloaded.GetModelId("nemotron"));
+        Assert.Equal("openai/gpt-oss-120b", reloaded.GetModelId("groq"));
         Assert.True(secrets.TryRead("gemini", out var geminiKey));
-        Assert.True(secrets.TryRead("openrouter", out var openRouterKey));
-        Assert.True(secrets.TryRead("nemotron", out var nemotronKey));
+        Assert.True(secrets.TryRead("groq", out var groqKey));
         Assert.Equal("sk-gemini", geminiKey);
-        Assert.Equal("sk-openrouter", openRouterKey);
-        Assert.Equal("sk-nemotron", nemotronKey);
+        Assert.Equal("sk-groq", groqKey);
     }
 
     [Fact]
@@ -109,17 +105,27 @@ public class PersistenceTests : IDisposable
             explicitApiKey: "sk-explicit-fallback",
             transport: transport);
 
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "deepseek/deepseek-v4.1-flash:free", savedKey).Success);
-        Assert.True(bootstrapper.SaveAiSettings("openrouter", "deepseek/deepseek-v4.1-flash:free", string.Empty).Success);
+        Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", savedKey).Success);
+        Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", string.Empty).Success);
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal("openrouter", planner.Router.ProviderIds[0]);
+        Assert.Equal("groq", planner.Router.ProviderIds[0]);
 
-        await planner.PlanAsync("click save", []);
+        await planner.PlanAsync(
+            "click save",
+            [
+                new UIElement
+                {
+                    Id = "btn-save",
+                    Name = "Save",
+                    ControlType = "Button",
+                    BoundingBox = new BoundingBox { X = 0, Y = 0, Width = 80, Height = 24 }
+                }
+            ]);
 
         var request = Assert.Single(transport.Requests);
         Assert.Contains(
-            "\"model\":\"deepseek/deepseek-v4.1-flash:free\"",
+            "\"model\":\"openai/gpt-oss-120b\"",
             request.Body,
             StringComparison.Ordinal);
         Assert.Equal($"Bearer {savedKey}", request.Headers["Authorization"]);

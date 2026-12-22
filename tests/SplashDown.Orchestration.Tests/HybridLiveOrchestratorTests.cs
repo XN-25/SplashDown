@@ -524,7 +524,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveNotPreferred_WhenOpenRouterSelected_UsesRestDirectly()
+    public async Task LiveNotPreferred_WhenGroqSelected_UsesRestDirectly()
     {
         var harness = new Harness(
             Array.Empty<LiveServerEvent?>(),
@@ -1298,6 +1298,60 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.ExceptionLines,
             line => line.Contains("User command must not be empty", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_RepeatedActionRejectedByJudge_TriggersHydrogenRescueAfterTwoRepeats()
+    {
+        var judgeCalls = 0;
+        var judge = new FakeGoalJudge((_, _, _) =>
+        {
+            judgeCalls++;
+            return judgeCalls <= 3
+                ? new GoalJudgment(false, 0.1d, 0.9d, "Not done.", WasEvaluated: true)
+                : new GoalJudgment(true, 0.95d, 0.9d, "Done.", WasEvaluated: true);
+        });
+        var rescue = new FakeRescuePlanner();
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false,
+            judge: judge,
+            rescuePlanner: rescue);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(rescue.Requests);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[rescue] invoking gemini-4-hydrogen after failures=2",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_RepeatedActionAfterRescue_TerminatesWithVerifyFailed()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.1d, 0.9d, "Not done.", WasEvaluated: true));
+        var rescue = new FakeRescuePlanner();
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false,
+            judge: judge,
+            rescuePlanner: rescue);
+        var verifyFailed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.VerifyFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await verifyFailed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(rescue.Requests);
+        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
     }
 
     private static LiveServerContentEvent TextTurn(string text)

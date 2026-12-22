@@ -38,9 +38,9 @@ public class SettingsStoreTests : IDisposable
     public void SaveAndLoad_RoundTripsNonSecretPreferences()
     {
         var store = new SettingsStore(_path);
-        store.Settings.SelectedProvider = "openrouter";
-        store.Settings.SetModelId("openrouter", "custom/openrouter-model");
-        store.Settings.SetModelId("nemotron", "custom/nemotron-model");
+        store.Settings.SelectedProvider = "groq";
+        store.Settings.SetModelId("groq", "openai/gpt-oss-120b");
+        store.Settings.SetModelId("gemini", "gemini-3.8-flash");
         store.Settings.Theme = "Dark";
         store.Settings.Shortcut = "Ctrl+Shift+Space";
         store.Settings.OpenAtLogin = true;
@@ -53,9 +53,8 @@ public class SettingsStoreTests : IDisposable
         var reloaded = new SettingsStore(_path);
         var loaded = reloaded.Load();
 
-        Assert.Equal("openrouter", loaded.SelectedProvider);
-        Assert.Equal("custom/openrouter-model", loaded.GetModelId("openrouter"));
-        Assert.Equal("custom/nemotron-model", loaded.GetModelId("nemotron"));
+        Assert.Equal("groq", loaded.SelectedProvider);
+        Assert.Equal("openai/gpt-oss-120b", loaded.GetModelId("groq"));
         Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
         Assert.Equal("Dark", loaded.Theme);
         Assert.Equal("Ctrl+Shift+Space", loaded.Shortcut);
@@ -85,6 +84,24 @@ public class SettingsStoreTests : IDisposable
             StringComparison.Ordinal);
         File.WriteAllText(_path, raw);
         Assert.Equal(SpeakRepliesMode.WhenSpokenTo, new SettingsStore(_path).Load().SpeakReplies);
+    }
+
+    [Theory]
+    [InlineData("openrouter")]
+    [InlineData("nemotron")]
+    [InlineData("free-auto")]
+    public void Load_LegacyProvider_MigratesToGemini_AndDropsUnknownModelKeys(string legacy)
+    {
+        File.WriteAllText(
+            _path,
+            "{\"SelectedProvider\":\"" + legacy +
+            "\",\"ModelIds\":{\"" + legacy + "\":\"legacy/model\",\"gemini\":\"gemini-3.8-flash\"}}");
+
+        var loaded = new SettingsStore(_path).Load();
+
+        Assert.Equal("gemini", loaded.SelectedProvider);
+        Assert.False(loaded.ModelIds.ContainsKey(legacy));
+        Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
     }
 
     [Fact]

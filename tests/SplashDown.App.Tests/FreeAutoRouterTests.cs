@@ -1,13 +1,14 @@
 using SplashDown.App;
 using SplashDown.Cloud;
+using SplashDown.Core.Models;
 
 namespace SplashDown.App.Tests;
 
-public class FreeAutoRouterTests : IDisposable
+public class ProviderFallbackTests : IDisposable
 {
     private readonly string _directory;
 
-    public FreeAutoRouterTests()
+    public ProviderFallbackTests()
     {
         _directory = Path.Combine(
             Path.GetTempPath(),
@@ -32,13 +33,14 @@ public class FreeAutoRouterTests : IDisposable
     }
 
     [Fact]
-    public async Task FreeAuto_ExpandsToFreeModelsOfEveryKeyedProvider_AndFailsOver()
+    public async Task GeminiExhausted_CrossProviderFallback_ReachesGroqWhenGroundingExists()
     {
         var secrets = new FakeSecrets();
         secrets.Save("gemini", "gemini-key");
-        secrets.Save("openrouter", "openrouter-key");
+        secrets.Save("groq", "groq-key");
         var settings = new SettingsStore(Path.Combine(_directory, "settings.json"));
-        settings.Settings.SelectedProvider = AiProviderCatalog.FreeAuto;
+        settings.Settings.SelectedProvider = "gemini";
+        settings.Settings.AllowCrossProviderFallback = true;
         settings.Save();
         var transport = new SequencedTransport(failuresBeforeSuccess: 3);
         var runLog = new FileRunLog(Path.Combine(_directory, "logs"));
@@ -49,14 +51,29 @@ public class FreeAutoRouterTests : IDisposable
             runLog: runLog);
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        await planner.PlanAsync("click the editor", []);
+        await planner.PlanDetailedAsync(
+            new PlannerRequest(
+                "click the editor",
+                [
+                    new UIElement
+                    {
+                        Id = "editor",
+                        Name = "Editor",
+                        ControlType = "Edit",
+                        BoundingBox = new BoundingBox { X = 0, Y = 0, Width = 100, Height = 30 }
+                    }
+                ],
+                Array.Empty<byte[]>(),
+                null),
+            CancellationToken.None);
 
         Assert.Equal(4, transport.Requests.Count);
         Assert.Contains("gemini-3.8-flash", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
         Assert.Contains("gemini-3.5-flash-lite", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
         Assert.Contains("gemma-4-31b-it", transport.Requests[2].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("api.groq.com", transport.Requests[3].Endpoint.AbsoluteUri, StringComparison.Ordinal);
         Assert.Contains(
-            "\"model\":\"nvidia/nemotron-3.5-lightning:free\"",
+            "\"model\":\"openai/gpt-oss-120b\"",
             transport.Requests[3].Body,
             StringComparison.Ordinal);
 
@@ -66,21 +83,9 @@ public class FreeAutoRouterTests : IDisposable
             tail,
             StringComparison.Ordinal);
         Assert.Contains(
-            "hop gemini/gemini-3.5-flash-lite -> gemini/gemma-4-31b-it reason=429",
+            "hop gemini/gemma-4-31b-it -> groq/openai/gpt-oss-120b reason=429",
             tail,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "hop gemini/gemma-4-31b-it -> openrouter/nvidia/nemotron-3.5-lightning:free reason=429",
-            tail,
-            StringComparison.Ordinal);
-
-        foreach (var request in transport.Requests)
-        {
-            Assert.DoesNotContain("gemini-4-carbon", request.Endpoint.AbsoluteUri, StringComparison.Ordinal);
-            Assert.DoesNotContain("gemini-4-carbon", request.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain("google/gemini-helium", request.Endpoint.AbsoluteUri, StringComparison.Ordinal);
-            Assert.DoesNotContain("google/gemini-helium", request.Body, StringComparison.Ordinal);
-        }
     }
 
     [Fact]
@@ -107,7 +112,7 @@ public class FreeAutoRouterTests : IDisposable
     }
 
     [Fact]
-    public void SaveFreeAuto_PersistsSelection_WithoutStoringAKey()
+    public void SaveGroq_PersistsSelectionAndKey()
     {
         var secrets = new FakeSecrets();
         secrets.Save("gemini", "gemini-key");
@@ -116,14 +121,15 @@ public class FreeAutoRouterTests : IDisposable
         settings.Save();
         var bootstrapper = OrchestratorBootstrapper.CreateForTesting(secrets, settings);
 
-        var saved = bootstrapper.SaveAiSettings("free-auto", string.Empty, null);
-        var rejectedKey = bootstrapper.SaveAiSettings("free-auto", string.Empty, "sk-should-not-save");
+        var saved = bootstrapper.SaveAiSettings(
+            "groq",
+            "openai/gpt-oss-120b",
+            "sk-groq");
 
         Assert.True(saved.Success);
-        Assert.False(rejectedKey.Success);
-        Assert.Equal("Choose a provider to save a key.", rejectedKey.Message);
-        Assert.Equal("free-auto", new SettingsStore(settings.FilePath).Load().SelectedProvider);
-        Assert.False(secrets.TryRead("free-auto", out _));
+        Assert.Equal("groq", new SettingsStore(settings.FilePath).Load().SelectedProvider);
+        Assert.True(secrets.TryRead("groq", out var stored));
+        Assert.Equal("sk-groq", stored);
     }
 
     private sealed class FakeSecrets : IProviderSecretStore

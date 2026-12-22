@@ -9,10 +9,9 @@ namespace SplashDown.Cloud;
 public static class ModelCatalog
 {
     public const string DefaultThinkingLevel = "medium";
-    public const string FreeAutoProvider = "free-auto";
 
     public static IReadOnlyList<string> ProviderIds { get; } =
-        ["gemini", "openrouter", "nemotron", "groq"];
+        ["gemini", "groq"];
 
     private static readonly Dictionary<string, string[]> ModelsByProvider =
         new(StringComparer.OrdinalIgnoreCase)
@@ -22,16 +21,6 @@ public static class ModelCatalog
                 "gemini-3.8-flash",
                 "gemini-3.5-flash-lite",
                 "gemma-4-31b-it"
-            ],
-            ["openrouter"] =
-            [
-                "nvidia/nemotron-3.5-lightning:free",
-                "deepseek/deepseek-v4.1-flash:free",
-                "google/gemini-3.5-flash-lite:free"
-            ],
-            ["nemotron"] =
-            [
-                "nvidia/nemotron-3.5-lightning"
             ],
             ["groq"] =
             [
@@ -45,17 +34,6 @@ public static class ModelCatalog
     public static IReadOnlyList<string> ModelsFor(string? providerId)
     {
         var normalized = Normalize(providerId);
-        if (string.Equals(normalized, FreeAutoProvider, StringComparison.OrdinalIgnoreCase))
-        {
-            // The auto router only ever walks the curated free list.
-            return ProviderIds
-                .SelectMany(provider => ModelsByProvider.TryGetValue(provider, out var models)
-                    ? models
-                    : Array.Empty<string>())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-        }
-
         return ModelsByProvider.TryGetValue(normalized, out var providerModels)
             ? providerModels
             : Array.Empty<string>();

@@ -6,7 +6,7 @@ public class CredentialVaultSecretStoreTests
     public void ResourceFor_UsesSplashDownPrefixAndProviderId()
     {
         Assert.Equal("SplashDown.gemini", CredentialVaultSecretStore.ResourceFor("gemini"));
-        Assert.Equal("SplashDown.openrouter", CredentialVaultSecretStore.ResourceFor(" OpenRouter "));
+        Assert.Equal("SplashDown.groq", CredentialVaultSecretStore.ResourceFor(" Groq "));
     }
 
     [Fact]
@@ -37,11 +37,11 @@ public class CredentialVaultSecretStoreTests
         var vault = new FakeCredentialVault();
         var store = new CredentialVaultSecretStore(vault);
 
-        store.Save(" OpenRouter ", "  sk-or-key  ");
+        store.Save(" Groq ", "  sk-or-key  ");
 
         var entry = Assert.Single(vault.Entries);
-        Assert.Equal("SplashDown.openrouter", entry.Resource);
-        Assert.Equal("openrouter", entry.UserName);
+        Assert.Equal("SplashDown.groq", entry.Resource);
+        Assert.Equal("groq", entry.UserName);
         Assert.Equal("sk-or-key", entry.Password);
     }
 
@@ -89,15 +89,15 @@ public class CredentialVaultSecretStoreTests
         var vault = new FakeCredentialVault();
         var store = new CredentialVaultSecretStore(vault);
         store.Save("gemini", "sk-gemini");
-        store.Save("openrouter", "sk-openrouter");
+        store.Save("groq", "sk-groq");
 
         var gemini = new ProviderScopedSecretStore(store, "gemini");
-        var openRouter = new ProviderScopedSecretStore(store, "openrouter");
-        var nemotron = new ProviderScopedSecretStore(store, "nemotron");
+        var groqStore = new ProviderScopedSecretStore(store, "groq");
+        var missing = new ProviderScopedSecretStore(store, "another-provider");
 
         Assert.Equal("sk-gemini", gemini.GetApiKey());
-        Assert.Equal("sk-openrouter", openRouter.GetApiKey());
-        Assert.Equal(string.Empty, nemotron.GetApiKey());
+        Assert.Equal("sk-groq", groqStore.GetApiKey());
+        Assert.Equal(string.Empty, missing.GetApiKey());
     }
 
     private sealed class FakeCredentialVault : ICredentialVault

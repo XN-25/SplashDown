@@ -5,10 +5,11 @@ using SplashDown.Core.Interfaces;
 namespace SplashDown.Cloud.Adapters;
 
 /// <summary>
-/// Shared OpenAI-compatible chat-completions adapter. OpenRouter and Nemotron
-/// use this wire format. Video is never attached: these providers declare
+/// Shared OpenAI-compatible chat-completions adapter. Groq uses this wire
+/// format. Video is never attached: these providers declare
 /// <c>SupportsVideo = false</c>, so <see cref="ProviderAdapterBase.SelectVideo"/>
-/// always returns null and the body only carries screenshots.
+/// always returns null and the body only carries screenshots when the adapter
+/// declares image support.
 /// </summary>
 public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
 {

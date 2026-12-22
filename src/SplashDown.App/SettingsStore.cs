@@ -12,12 +12,9 @@ namespace SplashDown.App;
 public static class AiProviderCatalog
 {
     public const string Gemini = "gemini";
-    public const string OpenRouter = "openrouter";
-    public const string Nemotron = "nemotron";
     public const string Groq = "groq";
-    public const string FreeAuto = ModelCatalog.FreeAutoProvider;
 
-    public static IReadOnlyList<string> All { get; } = [Gemini, OpenRouter, Nemotron, Groq];
+    public static IReadOnlyList<string> All { get; } = [Gemini, Groq];
 
     public static string Normalize(string? providerId)
     {
@@ -27,28 +24,19 @@ public static class AiProviderCatalog
         }
 
         var trimmed = providerId.Trim().ToLowerInvariant();
-        if (string.Equals(trimmed, FreeAuto, StringComparison.OrdinalIgnoreCase))
-        {
-            return FreeAuto;
-        }
-
         return All.Contains(trimmed, StringComparer.OrdinalIgnoreCase) ? trimmed : Gemini;
     }
 
     public static bool IsKnown(string? providerId)
     {
         return !string.IsNullOrWhiteSpace(providerId) &&
-               (All.Contains(providerId.Trim(), StringComparer.OrdinalIgnoreCase) ||
-                string.Equals(providerId.Trim(), FreeAuto, StringComparison.OrdinalIgnoreCase));
+               All.Contains(providerId.Trim(), StringComparer.OrdinalIgnoreCase);
     }
 
     public static string DisplayName(string? providerId)
     {
         return Normalize(providerId) switch
         {
-            FreeAuto => "Free auto",
-            OpenRouter => "OpenRouter",
-            Nemotron => "Nemotron",
             Groq => "Groq",
             _ => "Gemini"
         };

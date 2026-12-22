@@ -259,13 +259,6 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         try
         {
-            if (string.Equals(providerId, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase))
-            {
-                return ModelCatalog.ProviderIds.Any(provider =>
-                    _secretStore.TryRead(provider, out var anyKey) &&
-                    !string.IsNullOrWhiteSpace(anyKey));
-            }
-
             return _secretStore.TryRead(
                        AiProviderCatalog.Normalize(providerId),
                        out var stored) &&
@@ -391,8 +384,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             isLivePreferred: () =>
             {
                 var selected = AiProviderCatalog.Normalize(settings.Settings.SelectedProvider);
-                if (selected != AiProviderCatalog.Gemini &&
-                    selected != AiProviderCatalog.FreeAuto)
+                if (selected != AiProviderCatalog.Gemini)
                 {
                     return false;
                 }
@@ -523,9 +515,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         }
 
         var provider = AiProviderCatalog.Normalize(providerId);
-        var isFreeAuto = string.Equals(provider, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase);
         var model = modelId?.Trim() ?? string.Empty;
-        if (model.Length == 0 && !isFreeAuto)
+        if (model.Length == 0)
         {
             _runLog.Log("settings", $"save rejected provider={provider} reason=empty-model");
             return new AiSaveResult(false, IsPlannerAvailable, "Enter a model id.");
@@ -534,33 +525,16 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var trimmedKey = apiKey?.Trim();
         _runLog.RegisterSecret(trimmedKey);
 
-        if (isFreeAuto)
-        {
-            if (!string.IsNullOrWhiteSpace(trimmedKey))
-            {
-                return new AiSaveResult(
-                    false,
-                    IsPlannerAvailable,
-                    "Choose a provider to save a key.");
-            }
-
-            if (!HasKeyForProvider(AiProviderCatalog.FreeAuto))
-            {
-                return new AiSaveResult(false, IsPlannerAvailable, "Add an AI key in Settings.");
-            }
-        }
-
         var hasExistingKey = false;
         string? existingKey = null;
-        if (!isFreeAuto &&
-            _secretStore.TryRead(provider, out existingKey) &&
+        if (_secretStore.TryRead(provider, out existingKey) &&
             !string.IsNullOrWhiteSpace(existingKey))
         {
             hasExistingKey = true;
             _runLog.RegisterSecret(existingKey);
         }
 
-        if (!isFreeAuto && string.IsNullOrWhiteSpace(trimmedKey) && !hasExistingKey)
+        if (string.IsNullOrWhiteSpace(trimmedKey) && !hasExistingKey)
         {
             _runLog.Log("settings", $"save rejected provider={provider} model=\"{model}\" reason=empty-key");
             return new AiSaveResult(false, IsPlannerAvailable, "Enter an API key.");
@@ -568,17 +542,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         try
         {
-            if (!isFreeAuto && !string.IsNullOrWhiteSpace(trimmedKey))
+            if (!string.IsNullOrWhiteSpace(trimmedKey))
             {
                 _secretStore.Save(provider, trimmedKey);
             }
 
             var settings = _settingsStore.Settings;
             settings.SelectedProvider = provider;
-            if (!isFreeAuto)
-            {
-                settings.SetModelId(provider, model);
-            }
+            settings.SetModelId(provider, model);
 
             if (!string.IsNullOrWhiteSpace(thinkingLevel))
             {
@@ -705,11 +676,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var selected = AiProviderCatalog.Normalize(settings.SelectedProvider);
         var explicitKey = string.IsNullOrWhiteSpace(explicitApiKey) ? null : explicitApiKey.Trim();
         runLog.RegisterSecret(explicitKey);
-        var isFreeAuto = string.Equals(
-            selected,
-            AiProviderCatalog.FreeAuto,
-            StringComparison.OrdinalIgnoreCase);
-        var allowCrossProvider = settings.AllowCrossProviderFallback || isFreeAuto;
+        var allowCrossProvider = settings.AllowCrossProviderFallback;
 
         var hasUsableKey = false;
         foreach (var provider in ModelCatalog.ProviderIds)
@@ -739,12 +706,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         // models first, then every other keyed provider's free models. The
         // router fails over on 429/5xx/timeout and no paid id can enter this
         // chain because it only reads ModelCatalog.
-        var providerOrder = new List<string>();
-        if (!isFreeAuto)
-        {
-            providerOrder.Add(selected);
-        }
-
+        var providerOrder = new List<string> { selected };
         foreach (var provider in ModelCatalog.ProviderIds)
         {
             if (!providerOrder.Contains(provider, StringComparer.OrdinalIgnoreCase))
@@ -835,18 +797,6 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             .ToList();
     }
 
-    private static IEnumerable<string> OrderedProviders(string selected)
-    {
-        yield return selected;
-        foreach (var provider in AiProviderCatalog.All)
-        {
-            if (!string.Equals(provider, selected, StringComparison.OrdinalIgnoreCase))
-            {
-                yield return provider;
-            }
-        }
-    }
-
     private static ProviderEndpoint BuildEndpoint(string providerId, string? modelId)
     {
         var endpoint = ProviderConfig.Default.Get(providerId);
@@ -871,8 +821,6 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 keyStore,
                 runLog,
                 thinkingLevel),
-            AiProviderCatalog.OpenRouter => new OpenRouterProviderAdapter(transport, endpoint, keyStore, runLog),
-            AiProviderCatalog.Nemotron => new NemotronProviderAdapter(transport, endpoint, keyStore, runLog),
             AiProviderCatalog.Groq => new GroqProviderAdapter(transport, endpoint, keyStore, runLog),
             _ => throw new ArgumentException($"Unknown provider '{providerId}'.", nameof(providerId))
         };

@@ -17,7 +17,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "The intents in one response are executed one at a time with a fresh screenshot captured before each step, so only batch steps that are low-risk and clearly sequential, and stop before any step whose outcome depends on an uncertain result. " +
         "For an actionable command you MUST return at least one concrete intent in the \"intents\" array that makes progress toward the goal; never return an empty intents array for an actionable command. " +
         "When the goal is visibly achieved (or cannot be acted on from this screen), return a short natural-language confirmation instead of more intents; a visual Judge independently verifies completion on the latest screenshot. " +
-        "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. Never return raw screen coordinates. " +
+        "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. click_coords with normalized x/y (0..1) is allowed as a fallback when an element Id failed or the same action repeated. " +
+        "For read/review/summarize goals (for example \"open the test and tell me my scores\"), once the target content is visible on screen return a concise natural-language summary directly instead of emitting more clicks. " +
         "The numbered [tag] badges on the screenshot mark those same elements for visual grounding, but target always uses the element Id. " +
         "Never return shell commands or shell text; use only structured action intents. " +
         "Example: goal \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
@@ -107,8 +108,6 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
     protected string DisplayName => ProviderId switch
     {
         "gemini" => "Gemini",
-        "openrouter" => "OpenRouter",
-        "nemotron" => "Nemotron",
         "groq" => "Groq",
         _ => ProviderId
     };

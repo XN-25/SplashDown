@@ -15,8 +15,6 @@ public class DefaultModelTests
     }
 
     [Theory]
-    [InlineData("openrouter", "nvidia/nemotron-3.5-lightning:free")]
-    [InlineData("nemotron", "nvidia/nemotron-3.5-lightning")]
     [InlineData("groq", "openai/gpt-oss-120b")]
     public void EveryProvider_HasCatalogDefaultModel(string providerId, string expected)
     {
@@ -43,10 +41,11 @@ public class DefaultModelTests
             var loaded = new SettingsStore(path).Load();
 
             Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
-            Assert.Equal("nvidia/nemotron-3.5-lightning:free", loaded.GetModelId("openrouter"));
-            Assert.Equal("nvidia/nemotron-3.5-lightning", loaded.GetModelId("nemotron"));
-            Assert.True(loaded.ModelIds.ContainsKey("openrouter"));
-            Assert.True(loaded.ModelIds.ContainsKey("nemotron"));
+            Assert.Equal("openai/gpt-oss-120b", loaded.GetModelId("groq"));
+            Assert.True(loaded.ModelIds.ContainsKey("gemini"));
+            Assert.True(loaded.ModelIds.ContainsKey("groq"));
+            Assert.False(loaded.ModelIds.ContainsKey("openrouter"));
+            Assert.False(loaded.ModelIds.ContainsKey("nemotron"));
         }
         finally
         {
@@ -80,15 +79,15 @@ public class DefaultModelTests
                 settings,
                 transport: new StubTransport("{}"));
 
-            var openRouter = bootstrapper.SaveAiSettings("openrouter", "   ", "sk-key");
-            var nemotron = bootstrapper.SaveAiSettings("nemotron", string.Empty, "sk-key");
+            var groq = bootstrapper.SaveAiSettings("groq", "   ", "sk-key");
+            var gemini = bootstrapper.SaveAiSettings("gemini", string.Empty, "sk-key");
 
-            Assert.False(openRouter.Success);
-            Assert.Equal("Enter a model id.", openRouter.Message);
-            Assert.False(nemotron.Success);
-            Assert.Equal("Enter a model id.", nemotron.Message);
-            Assert.False(secrets.TryRead("openrouter", out _));
-            Assert.False(secrets.TryRead("nemotron", out _));
+            Assert.False(groq.Success);
+            Assert.Equal("Enter a model id.", groq.Message);
+            Assert.False(gemini.Success);
+            Assert.Equal("Enter a model id.", gemini.Message);
+            Assert.False(secrets.TryRead("groq", out _));
+            Assert.False(secrets.TryRead("gemini", out _));
         }
         finally
         {

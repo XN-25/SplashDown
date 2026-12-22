@@ -9,23 +9,15 @@ public class ProviderAdapterTests
     public void Capabilities_MatchProviderMatrix()
     {
         var gemini = CreateGemini(new RecordingTransport(TestSupport.PlanJson));
-        var openRouter = CreateOpenRouter(new RecordingTransport(TestSupport.PlanJson));
-        var nemotron = CreateNemotron(new RecordingTransport(TestSupport.PlanJson));
         var groq = CreateGroq(new RecordingTransport(TestSupport.PlanJson));
 
         Assert.Equal(new ProviderCapabilities(true, true, false, true, true, true), gemini.Capabilities);
-        Assert.Equal(new ProviderCapabilities(true, false, false, true, true), openRouter.Capabilities);
-        Assert.Equal(new ProviderCapabilities(true, false, false, true, true), nemotron.Capabilities);
         Assert.Equal(new ProviderCapabilities(false, false, false, true, true), groq.Capabilities);
 
         Assert.True(gemini.Capabilities.SupportsThinking);
-        Assert.False(openRouter.Capabilities.SupportsThinking);
-        Assert.False(nemotron.Capabilities.SupportsThinking);
         Assert.False(groq.Capabilities.SupportsThinking);
 
         Assert.True(gemini.Capabilities.SupportsVideo);
-        Assert.False(openRouter.Capabilities.SupportsVideo);
-        Assert.False(nemotron.Capabilities.SupportsVideo);
         Assert.False(groq.Capabilities.SupportsVideo);
     }
 
@@ -119,99 +111,6 @@ public class ProviderAdapterTests
     }
 
     [Fact]
-    public async Task OpenRouter_NeverSendsVideo_AndUsesImageParts()
-    {
-        var transport = new RecordingTransport(
-            TestSupport.OpenAiToolCallResponse(TestSupport.PlanJson));
-        var adapter = CreateOpenRouter(transport, new FakeSecretStore("openrouter-key"));
-
-        var response = await adapter.PlanAsync(
-            TestSupport.Request(TestSupport.VideoBytes),
-            CancellationToken.None);
-
-        Assert.False(response.UsedVideo);
-        Assert.Equal("btn-submit", response.Intents[0].Target);
-
-        var body = transport.LastRequestBody!;
-        Assert.DoesNotContain(Convert.ToBase64String(TestSupport.VideoBytes), body);
-        Assert.DoesNotContain("video/mp4", body);
-
-        using var document = JsonDocument.Parse(body);
-        var root = document.RootElement;
-        Assert.Equal("function", root.GetProperty("tools")[0].GetProperty("type").GetString());
-        Assert.Equal(
-            "splashdown_plan",
-            root.GetProperty("tools")[0]
-                .GetProperty("function")
-                .GetProperty("name")
-                .GetString());
-        Assert.True(root.GetProperty("response_format").TryGetProperty("json_schema", out var jsonSchema));
-        var schema = jsonSchema.GetProperty("schema");
-        Assert.Equal(
-            5,
-            schema.GetProperty("properties").GetProperty("intents").GetProperty("maxItems").GetInt32());
-        Assert.Contains(
-            "1 to 5",
-            root.GetProperty("messages")[0].GetProperty("content").GetString()!,
-            StringComparison.Ordinal);
-
-        var images = root.GetProperty("messages")[1]
-            .GetProperty("content")
-            .EnumerateArray()
-            .Where(part => part.GetProperty("type").GetString() == "image_url")
-            .Select(part => part.GetProperty("image_url").GetProperty("url").GetString())
-            .ToList();
-        Assert.Single(images);
-        Assert.Equal(
-            $"data:image/png;base64,{Convert.ToBase64String(TestSupport.ScreenshotBytes)}",
-            images[0]);
-
-        Assert.Equal(
-            "https://openrouter.ai/api/v1/chat/completions",
-            transport.LastRequest!.Endpoint.AbsoluteUri);
-        Assert.Equal("Bearer openrouter-key", transport.LastRequest.Headers["Authorization"]);
-    }
-
-    [Fact]
-    public async Task Nemotron_NeverSendsVideo_AndParsesJsonContent()
-    {
-        var transport = new RecordingTransport(
-            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
-        var adapter = CreateNemotron(transport, new FakeSecretStore("nemotron-key"));
-
-        var response = await adapter.PlanAsync(
-            TestSupport.Request(TestSupport.VideoBytes),
-            CancellationToken.None);
-
-        Assert.False(response.UsedVideo);
-        Assert.Single(response.Intents);
-        Assert.Equal("click_element", response.Intents[0].ActionType);
-        Assert.Equal("btn-submit", response.Intents[0].Target);
-
-        var body = transport.LastRequestBody!;
-        Assert.DoesNotContain(Convert.ToBase64String(TestSupport.VideoBytes), body);
-        Assert.DoesNotContain("video/mp4", body);
-
-        using var document = JsonDocument.Parse(body);
-        var images = document.RootElement
-            .GetProperty("messages")[1]
-            .GetProperty("content")
-            .EnumerateArray()
-            .Where(part => part.GetProperty("type").GetString() == "image_url")
-            .Select(part => part.GetProperty("image_url").GetProperty("url").GetString())
-            .ToList();
-        Assert.Single(images);
-        Assert.Equal(
-            $"data:image/png;base64,{Convert.ToBase64String(TestSupport.ScreenshotBytes)}",
-            images[0]);
-
-        Assert.Equal(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            transport.LastRequest!.Endpoint.AbsoluteUri);
-        Assert.Equal("Bearer nemotron-key", transport.LastRequest.Headers["Authorization"]);
-    }
-
-    [Fact]
     public async Task MalformedResponse_ThrowsAndRouterFallsBackToNoop()
     {
         var transport = new RecordingTransport("this is not valid json");
@@ -234,7 +133,7 @@ public class ProviderAdapterTests
     public async Task MissingKey_ThrowsWithoutSendingRequest()
     {
         var transport = new RecordingTransport(TestSupport.PlanJson);
-        var adapter = CreateOpenRouter(transport, new FakeSecretStore("   "));
+        var adapter = CreateGroq(transport, new FakeSecretStore("   "));
 
         await Assert.ThrowsAsync<CloudPlannerException>(
             () => adapter.PlanAsync(TestSupport.Request(), CancellationToken.None));
@@ -248,7 +147,7 @@ public class ProviderAdapterTests
         var transport = new RecordingTransport(
             TestSupport.OpenAiToolCallResponse(TestSupport.PlanJson));
         var secretStore = new FakeSecretStore("first-key");
-        var adapter = CreateOpenRouter(transport, secretStore);
+        var adapter = CreateGroq(transport, secretStore);
 
         await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
         secretStore.SetKey("second-key");
@@ -262,7 +161,7 @@ public class ProviderAdapterTests
     }
 
     [Fact]
-    public async Task Gemini_And_OpenRouter_SerializeNonFiniteGroundingWithoutThrowing()
+    public async Task Gemini_SerializeNonFiniteGroundingWithoutThrowing()
     {
         var request = TestSupport.Request() with
         {
@@ -289,15 +188,9 @@ public class ProviderAdapterTests
         var gemini = CreateGemini(geminiTransport);
         await gemini.PlanAsync(request, CancellationToken.None);
 
-        var openRouterTransport = new RecordingTransport(
-            TestSupport.OpenAiToolCallResponse(TestSupport.PlanJson));
-        var openRouter = CreateOpenRouter(openRouterTransport);
-        await openRouter.PlanAsync(request, CancellationToken.None);
-
         foreach (var body in new[]
                  {
-                     geminiTransport.LastRequestBody!,
-                     openRouterTransport.LastRequestBody!
+                     geminiTransport.LastRequestBody!
                  })
         {
             Assert.DoesNotContain("NaN", body, StringComparison.Ordinal);
@@ -414,26 +307,6 @@ public class ProviderAdapterTests
             transport,
             TestSupport.GeminiEndpoint,
             secretStore ?? new FakeSecretStore("gemini-key"));
-    }
-
-    private static OpenRouterProviderAdapter CreateOpenRouter(
-        RecordingTransport transport,
-        FakeSecretStore? secretStore = null)
-    {
-        return new OpenRouterProviderAdapter(
-            transport,
-            TestSupport.OpenRouterEndpoint,
-            secretStore ?? new FakeSecretStore("openrouter-key"));
-    }
-
-    private static NemotronProviderAdapter CreateNemotron(
-        RecordingTransport transport,
-        FakeSecretStore? secretStore = null)
-    {
-        return new NemotronProviderAdapter(
-            transport,
-            TestSupport.NemotronEndpoint,
-            secretStore ?? new FakeSecretStore("nemotron-key"));
     }
 
     private static GroqProviderAdapter CreateGroq(

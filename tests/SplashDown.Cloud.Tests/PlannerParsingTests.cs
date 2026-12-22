@@ -19,12 +19,12 @@ public class PlannerParsingTests
             new FakeSecretStore("gemini-key"));
     }
 
-    private static OpenRouterProviderAdapter OpenRouter(RecordingTransport transport)
+    private static GroqProviderAdapter Groq(RecordingTransport transport)
     {
-        return new OpenRouterProviderAdapter(
+        return new GroqProviderAdapter(
             transport,
-            TestSupport.OpenRouterEndpoint,
-            new FakeSecretStore("openrouter-key"));
+            TestSupport.GroqEndpoint,
+            new FakeSecretStore("groq-key"));
     }
 
     private static string GeminiEnvelope(params object[] parts)
@@ -149,7 +149,7 @@ public class PlannerParsingTests
         var transport = new RecordingTransport(
             TestSupport.OpenAiToolCallResponse(PlanJson));
 
-        var response = await OpenRouter(transport).PlanAsync(
+        var response = await Groq(transport).PlanAsync(
             TestSupport.Request(),
             CancellationToken.None);
 
@@ -164,7 +164,7 @@ public class PlannerParsingTests
         var transport = new RecordingTransport(
             TestSupport.OpenAiContentResponse(BareArrayJson));
 
-        var response = await OpenRouter(transport).PlanAsync(
+        var response = await Groq(transport).PlanAsync(
             TestSupport.Request(),
             CancellationToken.None);
 

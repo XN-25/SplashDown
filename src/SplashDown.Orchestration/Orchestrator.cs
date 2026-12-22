@@ -1932,6 +1932,64 @@ public sealed class Orchestrator : IOrchestrator
                         .ConfigureAwait(false);
                     if (decision == RestCompletionDecision.ContinuePlanning)
                     {
+                        restFailures++;
+                        restHadFailure = true;
+                        var repeatReason =
+                            $"Repeated action '{signature}' did not finish the goal — try a DIFFERENT control, scroll down, or use click_coords.";
+                        failureReasons.Add(repeatReason);
+                        history.Add(repeatReason);
+
+                        if (_rescuePlanner is { IsAvailable: true })
+                        {
+                            if (restFailures >= 2 && !rescueAttempted)
+                            {
+                                rescueAttempted = true;
+                                var rescued = await TryRunRescueAsync(
+                                        goal,
+                                        history,
+                                        failureReasons,
+                                        batchFrame,
+                                        batchGroundings,
+                                        targetHwnd,
+                                        ct)
+                                    .ConfigureAwait(false);
+                                if (rescued)
+                                {
+                                    restAnyVerifiedSuccess = true;
+                                    judgeWantsReplan = true;
+                                    break;
+                                }
+                            }
+                            else if (rescueAttempted && restFailures >= 3)
+                            {
+                                var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+                                _runLog?.Log(
+                                    "result",
+                                    "status=repeat-failure kind=verify-failed");
+                                RaiseStatus(verifyFailed);
+                                _hudAdapter.SetIdle(verifyFailed);
+                                return;
+                            }
+                            else
+                            {
+                                _runLog?.Log(
+                                    "rescue",
+                                    $"repeat-failure={restFailures} continuing before rescue");
+                                judgeWantsReplan = true;
+                                break;
+                            }
+                        }
+                        else if (restFailures >= 3)
+                        {
+                            var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+                            _runLog?.Log(
+                                "result",
+                                "status=repeat-failure kind=verify-failed");
+                            RaiseStatus(verifyFailed);
+                            _hudAdapter.SetIdle(verifyFailed);
+                            return;
+                        }
+
                         judgeWantsReplan = true;
                         break;
                     }

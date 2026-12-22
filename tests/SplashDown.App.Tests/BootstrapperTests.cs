@@ -78,7 +78,7 @@ public class BootstrapperTests : IDisposable
         secrets.Save("gemini", "sk-gemini-test");
         var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
             secrets,
-            NewSettings("openrouter"),
+            NewSettings("groq"),
             transport: new FakeTransport("{}"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
@@ -103,18 +103,35 @@ public class BootstrapperTests : IDisposable
     }
 
     [Fact]
+    public void GeminiAndGroqKeys_WithCrossProviderFallback_KeepsGroqAfterGemini()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        secrets.Save("groq", "sk-groq-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.Equal(
+            ["gemini", "gemini", "gemini", "groq"],
+            planner.Router.ProviderIds);
+    }
+
+    [Fact]
     public void SelectedProvider_AppearsFirstInFallbackChain()
     {
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
-        secrets.Save("nemotron", "sk-nemotron-test");
+        secrets.Save("groq", "sk-groq-test");
         var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
             secrets,
-            NewSettings("nemotron"),
+            NewSettings("groq"),
             transport: new FakeTransport("{}"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal(["nemotron", "gemini", "gemini", "gemini"], planner.Router.ProviderIds);
+        Assert.Equal(["groq", "gemini", "gemini", "gemini"], planner.Router.ProviderIds);
     }
 
     [Fact]
@@ -141,8 +158,8 @@ public class BootstrapperTests : IDisposable
     {
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
-        secrets.Save("nemotron", "sk-nemotron-test");
-        var settings = NewSettings("nemotron");
+        secrets.Save("groq", "sk-groq-test");
+        var settings = NewSettings("groq");
         settings.Settings.AllowCrossProviderFallback = false;
         settings.Save();
         var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
@@ -153,7 +170,7 @@ public class BootstrapperTests : IDisposable
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
         Assert.All(
             planner.Router.ProviderIds,
-            providerId => Assert.Equal("nemotron", providerId));
+            providerId => Assert.Equal("groq", providerId));
     }
 
     [Fact]
@@ -194,25 +211,25 @@ public class BootstrapperTests : IDisposable
 
         Assert.IsType<NoApiKeyPlanner>(bootstrapper.CurrentPlanner);
 
-        var result = bootstrapper.SaveAiSettings("openrouter", "test/model-id", key);
+        var result = bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", key);
 
         Assert.True(result.Success);
         Assert.True(result.PlannerAvailable);
         Assert.Equal("Saved.", result.Message);
-        Assert.True(secrets.TryRead("openrouter", out var storedKey));
+        Assert.True(secrets.TryRead("groq", out var storedKey));
         Assert.Equal(key, storedKey);
 
         var persistedSettings = File.ReadAllText(_settingsPath);
-        Assert.Contains("openrouter", persistedSettings, StringComparison.Ordinal);
-        Assert.Contains("test/model-id", persistedSettings, StringComparison.Ordinal);
+        Assert.Contains("groq", persistedSettings, StringComparison.Ordinal);
+        Assert.Contains("openai/gpt-oss-120b", persistedSettings, StringComparison.Ordinal);
         Assert.DoesNotContain(key, persistedSettings, StringComparison.Ordinal);
 
         var reloaded = new SettingsStore(_settingsPath).Load();
-        Assert.Equal("openrouter", reloaded.SelectedProvider);
-        Assert.Equal("test/model-id", reloaded.GetModelId("openrouter"));
+        Assert.Equal("groq", reloaded.SelectedProvider);
+        Assert.Equal("openai/gpt-oss-120b", reloaded.GetModelId("groq"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal("openrouter", planner.Router.ProviderIds[0]);
+        Assert.Equal("groq", planner.Router.ProviderIds[0]);
         Assert.True(bootstrapper.IsPlannerAvailable);
     }
 
@@ -242,10 +259,10 @@ public class BootstrapperTests : IDisposable
             NewSettings("gemini"),
             transport: new FakeTransport("{}"));
 
-        var result = bootstrapper.SaveAiSettings("openrouter", "custom/model", "sk-new-key");
+        var result = bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", "sk-new-key");
 
         Assert.True(result.Success);
-        Assert.True(secrets.TryRead("openrouter", out var key));
+        Assert.True(secrets.TryRead("groq", out var key));
         Assert.Equal("sk-new-key", key);
         Assert.True(secrets.TryRead("gemini", out var oldKey));
         Assert.Equal("sk-existing", oldKey);
@@ -299,7 +316,7 @@ public class BootstrapperTests : IDisposable
             NewSettings(),
             transport: transport);
 
-        var result = await bootstrapper.TestConnectionAsync("openrouter", "openrouter/auto", "");
+        var result = await bootstrapper.TestConnectionAsync("groq", "openai/gpt-oss-120b", "");
 
         Assert.False(result.Success);
         Assert.Equal("Couldn't connect. Check the key/provider.", result.Message);

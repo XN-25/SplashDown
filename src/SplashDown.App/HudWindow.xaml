@@ -784,11 +784,8 @@
                                             Grid.Column="1"
                                             HorizontalAlignment="Stretch"
                                             SelectionChanged="AiProviderComboBox_SelectionChanged">
-                                            <ComboBoxItem Content="Free auto (recommended)" Tag="free-auto" />
-                                            <ComboBoxItem Content="Gemini" Tag="gemini" />
-                                            <ComboBoxItem Content="OpenRouter" Tag="openrouter" />
-                                            <ComboBoxItem Content="Nemotron" Tag="nemotron" />
-                                            <ComboBoxItem Content="Groq" Tag="groq" />
+                                            <ComboBoxItem Content="Gemini (Required)" Tag="gemini" />
+                                            <ComboBoxItem Content="Groq (Optional &#xB7; Recommended)" Tag="groq" />
                                         </ComboBox>
                                     </Grid>
                                     <Grid ColumnSpacing="8">

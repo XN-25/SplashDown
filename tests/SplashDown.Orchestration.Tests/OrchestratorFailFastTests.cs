@@ -90,8 +90,8 @@ public class OrchestratorFailFastTests
         "provider",
         "mechanism",
         "gemini",
-        "openrouter",
-        "nemotron",
+        "groq",
+        
         "settlewatcher",
         "executor",
         "grounding",

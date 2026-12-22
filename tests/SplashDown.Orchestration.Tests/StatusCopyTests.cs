@@ -14,8 +14,8 @@ public class StatusCopyTests
         "provider",
         "mechanism",
         "gemini",
-        "openrouter",
-        "nemotron",
+        "groq",
+        
         "cloudplanner",
         "settlewatcher",
         "executor",

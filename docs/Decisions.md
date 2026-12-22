@@ -87,3 +87,8 @@ Runtime flow:
 - Playback policy: `SpeakReplies` is `Always`, `When spoken to` (default; typed prompts stay silent) or `Off`. The setting persists in settings.json and is normalized on load.
 - Capture/UI: Ctrl+Alt+V (registered when Voice is enabled) or the HUD mic button starts/stops `waveIn` capture at 16 kHz; a second press sends the PCM, and Esc cancels. Missing microphones show a friendly message and never crash.
 - Privacy: API keys, audio bytes and base64 audio never reach the run log.
+## S-019: Provider Consolidation (Gemini + Groq) & Repeat Rescue Policy
+- Supersedes the S-008 provider list: the only cloud providers are **Gemini** (`gemini-3.8-flash` -> `gemini-3.5-flash-lite` -> `gemma-4-31b-it`, plus rescue-only `gemini-4-hydrogen`) and **Groq** (`openai/gpt-oss-120b`, text-only). OpenRouter, Nemotron and the `free-auto` virtual provider are removed from the catalog, config, pairing, adapters, HUD and settings.
+- `AllowCrossProviderFallback` still works: with grounding available the router may fail over from Gemini to Groq; a text-only Groq request is skipped when there is no grounding and always has screenshots/video stripped.
+- Legacy persisted selections (`openrouter`, `nemotron`, `free-auto`) migrate to `gemini`; unknown per-provider model keys are dropped on load.
+- REST repeat policy: a repeated action rejected by the Judge counts as a failure. Two repeats invoke the Hydrogen rescue once; a third terminates with `StatusPhase.VerifyFailed` rather than re-clicking the same element forever.

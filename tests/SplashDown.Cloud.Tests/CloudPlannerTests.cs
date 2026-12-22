@@ -82,7 +82,8 @@ public class CloudPlannerTests
             .GetProperty("responseSchema");
 
         Assert.Contains("element Id", instruction);
-        Assert.Contains("Never return raw screen coordinates", instruction);
+        Assert.Contains("click_coords", instruction);
+        Assert.Contains("fallback", instruction);
         Assert.Contains("Never return shell commands or shell text", instruction);
 
         Assert.Contains("Click the submit button", userText);

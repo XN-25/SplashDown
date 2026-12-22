@@ -9,12 +9,6 @@ internal static class TestSupport
     public static readonly ProviderEndpoint GeminiEndpoint =
         new("gemini", "test-gemini", "https://generativelanguage.googleapis.com/v1beta/models");
 
-    public static readonly ProviderEndpoint OpenRouterEndpoint =
-        new("openrouter", "test/openrouter-model", "https://openrouter.ai/api/v1");
-
-    public static readonly ProviderEndpoint NemotronEndpoint =
-        new("nemotron", "test/nemotron-model", "https://integrate.api.nvidia.com/v1");
-
     public static readonly ProviderEndpoint GroqEndpoint =
         new("groq", EndpointPairing.GroqModel, "https://api.groq.com/openai/v1");
 

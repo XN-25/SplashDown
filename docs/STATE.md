@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-018 - UI Cleanup & Real Controls (mic visibility, placeholder removal, shortcut editor, open-at-login, provider labels) Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 629/629 passed across 8 test projects)
+- Phase: S-019 - REST Repeat-to-Hydrogen Rescue Loop Fix + Gemini/Groq-Only Providers Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 627/627 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -69,6 +69,8 @@
 
 - S-018: UI cleanup + real controls - the mic button shows only in the expanded, idle, Voice-enabled state and Voice toggling live-updates both visibility and the Ctrl+Alt+V hotkey. Removed the placeholder Ask before / Access / Show SplashDown in rows, their handlers/chips and AppSettings fields (unknown legacy JSON fields are ignored), padded the settings list so the scrollbar cannot clip chevrons. `HotkeySettings.TryParse` parses canonical modifier+key combos and a new Shortcut sub-panel supports presets, direct key capture, conflict-checked Save with rollback and Reset defaults; startup registration parses persisted summon/voice shortcuts. `IStartupRegistration`/`WindowsStartupRegistration` implement Open-at-login through HKCU Run with a quoted path and rollback on failure (fakes in tests; never the real registry). Provider labels mark Gemini (Required), Groq (Optional · Recommended) and Free auto (Recommended), with key-status copy and a Gemini reminder after saving another provider. Build 0 warnings/0 errors; 629/629 tests passed; no new NuGet packages.
 
+- S-019: REST repeat rescue-loop fix + Gemini/Groq-only providers - repeated actions rejected by the Judge now count as REST failures (with an explicit repeat reason), trigger the Hydrogen rescue after two repeats exactly once, and terminate with `VerifyFailed` on the third instead of looping. Gemini REST instructions allow `click_coords` as a fallback after a failed/repeated element id and ask read/summarize goals to answer once content is visible. OpenRouter and Nemotron are fully removed: the cloud catalog/config/pairing expose only `gemini` (3.8-flash, 3.5-flash-lite, gemma-4-31b-it, rescue-only hydrogen) and `groq` (`openai/gpt-oss-120b`), the HUD dropdown lists only Gemini (Required) and Groq (Optional · Recommended), and legacy `openrouter`/`nemotron`/`free-auto` settings migrate to Gemini while unknown model keys are dropped. Cross-provider fallback still moves Gemini -> Groq when grounding exists. Build 0 warnings/0 errors; 627/627 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -80,4 +82,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-018 complete.
+- S-019 complete.

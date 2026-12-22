@@ -21,7 +21,7 @@ public class ProviderRouterCooldownTests
         var primary = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerHttpException(503, "503"));
-        var fallback = FakeProviderAdapter.Success("openrouter");
+        var fallback = FakeProviderAdapter.Success("groq");
         var runLog = new RecordingRunLog();
         var router = new ProviderRouter(
             new IProviderAdapter[] { primary, fallback },
@@ -47,7 +47,7 @@ public class ProviderRouterCooldownTests
             runLog.Lines,
             line => line.Contains("cooldown set 300s", StringComparison.Ordinal) &&
                     line.Contains("gemini/gemini-model", StringComparison.Ordinal) &&
-                    line.Contains("fallback=openrouter/openrouter-model", StringComparison.Ordinal));
+                    line.Contains("fallback=groq/openai/gpt-oss-120b", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class ProviderRouterCooldownTests
         var primary = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerHttpException(503, "503"));
-        var fallback = FakeProviderAdapter.Success("openrouter");
+        var fallback = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(
             new IProviderAdapter[] { primary, fallback },
             utcNow: () => now,
@@ -108,7 +108,7 @@ public class ProviderRouterCooldownTests
         var primary = FakeProviderAdapter.Failure(
             "gemini",
             new CloudPlannerHttpException(503, "503"));
-        var fallback = FakeProviderAdapter.Success("openrouter");
+        var fallback = FakeProviderAdapter.Success("groq");
         var router = new ProviderRouter(
             new IProviderAdapter[] { primary, fallback },
             utcNow: () => now,

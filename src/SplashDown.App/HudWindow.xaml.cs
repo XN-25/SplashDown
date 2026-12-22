@@ -1099,7 +1099,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 {
                     AiProviderCatalog.Gemini => "Gemini (Required)",
                     AiProviderCatalog.Groq => "Groq (Optional \u00B7 Recommended)",
-                    AiProviderCatalog.FreeAuto => "Free auto (Recommended)",
                     _ => name
                 };
                 comboItem.Content = HasStoredKey(id)
@@ -1117,14 +1116,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         var hasKey = HasStoredKey(provider);
-        var isFreeAuto = string.Equals(provider, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase);
-        if (isFreeAuto)
-        {
-            AiKeyStatusText.Text = hasKey
-                ? "Uses your saved provider keys."
-                : "No provider key saved.";
-        }
-        else if (string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase))
         {
             AiKeyStatusText.Text = hasKey
                 ? "Key saved."
@@ -1142,11 +1134,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
         if (AiApiKeyPasswordBox is not null)
         {
-            AiApiKeyPasswordBox.PlaceholderText = isFreeAuto
-                ? "Not used for Free auto"
-                : hasKey
-                    ? "Key saved \u2014 leave blank to keep"
-                    : "API key";
+            AiApiKeyPasswordBox.PlaceholderText = hasKey
+                ? "Key saved \u2014 leave blank to keep"
+                : "API key";
         }
     }
 

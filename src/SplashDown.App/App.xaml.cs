@@ -28,10 +28,7 @@ public partial class App : Application
         _window.InitializeRunLog(runLog);
         _window.InitializeSettings(settingsStore);
         _window.InitializeKeyPresence(provider =>
-            string.Equals(provider, AiProviderCatalog.FreeAuto, StringComparison.OrdinalIgnoreCase)
-                ? AiProviderCatalog.All.Any(id =>
-                    secrets.TryRead(id, out var anyKey) && !string.IsNullOrWhiteSpace(anyKey))
-                : secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key));
+            secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key));
         _window.AiSaveRequested += OnAiSaveRequested;
         _window.TestConnectionRequested += OnTestConnectionRequested;
         _window.Closed += OnWindowClosed;
