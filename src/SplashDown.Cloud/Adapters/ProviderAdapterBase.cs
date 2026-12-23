@@ -19,6 +19,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "When the goal is visibly achieved (or cannot be acted on from this screen), return a short natural-language confirmation instead of more intents; a visual Judge independently verifies completion on the latest screenshot. " +
         "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. click_coords with normalized x/y (0..1) is allowed as a fallback when an element Id failed or the same action repeated. " +
         "For read/review/summarize goals (for example \"open the test and tell me my scores\"), once the target content is visible on screen return a concise natural-language summary directly instead of emitting more clicks. " +
+        "If the user only says a greeting or asks a conversational question (for example \"hi\", \"hello\", \"hey\", \"thanks\", \"how are you\") without asking to type or send it somewhere, reply conversationally with a short natural-language answer instead of intents — NEVER click or type greetings into an open chat/Copilot/message box on screen. " +
         "The numbered [tag] badges on the screenshot mark those same elements for visual grounding, but target always uses the element Id. " +
         "Never return shell commands or shell text; use only structured action intents. " +
         "Example: goal \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
@@ -315,6 +316,18 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
                 $"provider:{ProviderId}",
                 $"provider={ProviderId} model={Endpoint.Model} answer chars={answer.Length}");
             return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, answer);
+        }
+
+        // With a forced {"intents":[...]} schema, a finished plan's only valid
+        // reply may be a clean empty array. That is a healthy completion
+        // signal for the Judge, not a failure: return it so the router does
+        // not hop to the next provider on an otherwise successful call.
+        if (IntentGuard.IsCleanEmptyIntents(payload))
+        {
+            RunLog?.Log(
+                $"provider:{ProviderId}",
+                $"provider={ProviderId} model={Endpoint.Model} empty-intents");
+            return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, payload);
         }
 
         // A diagnostic ping only needs a parseable HTTP 200 reply: an empty

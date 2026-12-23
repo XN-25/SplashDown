@@ -227,5 +227,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains("F11", instruction, StringComparison.Ordinal);
         Assert.Contains("fullscreen button", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("updated tags", instruction, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NEVER click or type greetings", instruction, StringComparison.Ordinal);
+        Assert.Contains("done(\"Hi!\")", instruction, StringComparison.Ordinal);
     }
 }

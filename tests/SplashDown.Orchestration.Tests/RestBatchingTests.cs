@@ -314,4 +314,49 @@ public class RestBatchingTests
         Assert.Equal("All done.", harness.Hud.LastAnswer);
         Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
     }
+
+    [Fact]
+    public async Task RestEmptyIntents_AfterCompletedStep_JudgeAchieved_Succeeds()
+    {
+        var planner = new ScriptedPlanner(call => call == 1
+            ? Plan(Intent("click_element", "btn-save"))
+            : new PlannerResponse(Array.Empty<ActionIntent>(), false, """{"intents":[]}"""));
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(planner, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, planner.Calls);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("click_element btn-save", judge.Calls[0].History);
+        Assert.Equal("Done.", harness.Hud.LastAnswer);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("status=completed reason=empty-intents", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestEmptyIntents_WithNoHistory_ReturnsEmptyPlanWithoutJudgeCheck()
+    {
+        var planner = new ScriptedPlanner(_ =>
+            new PlannerResponse(Array.Empty<ActionIntent>(), false, """{"intents":[]}"""));
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(planner, judge: judge);
+        var empty = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.EmptyPlan));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save");
+        await empty;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, planner.Calls);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.EmptyPlan));
+        Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+    }
 }

@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-022 - Fresh Live Session Per Prompt (No Warm Reuse) + Pill Border/Stop Clipping + Stale Outcome Clear Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 671/671 passed across 8 test projects)
+- Phase: S-022b - Empty REST Intents Judge Check + Greeting Guard Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 674/674 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -77,6 +77,8 @@
 
 - S-022: Fresh Live session per prompt + pill border/stop clipping + stale outcome clear - Warm Live WebSocket reuse is removed (it caused leftover audio/context from a previous prompt to bleed into the next): every prompt now creates, connects, uses, closes and disposes exactly one fresh `ILiveSession` inside `TryRunLiveHybridGoalAsync`, with a `finally` block guaranteeing disposal on every return path; `ResetLiveSession()` stays as a safe no-op for the bootstrapper and the reconnect-once path is deleted. `ProcessPromptAsync` immediately calls `_audioPlayer?.Stop()` for both text and voice prompts so trailing playback cannot overlap a new prompt. The border trace is inset by `StrokeThickness / 2 + 2px` so the rounded accent line is never sliced by the HWND client bounds, the right action stack gets a 4px right margin (with `RunningPillWidth` 380) so the `×` Stop button has breathing room inside the corner arc, and `ExpandToInput`, the CloseButton recording-cancel branch and the Esc-while-running branch clear `_expandedOutcome` and hide the outcome text so reopening shows only the clean Ask SplashDown… input. The S-020 warm-session tests now assert a fresh session per prompt with the previous session closed. Build 0 warnings/0 errors; 671/671 tests passed; no new NuGet packages.
 
+- S-022b: Empty REST intents Judge check + greeting guard - a cleanly parsed `{"intents": []}` reply now returns an empty `PlannerResponse` (raw text preserved) from the shared planner parser instead of throwing `CloudPlannerException`, so `ProviderRouter` returns it immediately with no hop to gemma (malformed JSON and non-intent payloads still throw as before). In `ProcessRestGoalAsync` an `EmptyPlan` result (`FailurePhase` or zero intents) with `history.Count > 0` now runs `DecideRestCompletionAsync`: Judge achieved completes cleanly with `Success`, `ContinuePlanning` records a note, increments `restFailures`, runs the one-shot Hydrogen rescue at 2, and terminates with `VerifyFailed` at 3; with no history the existing `EmptyPlan` terminal behavior is unchanged. Pure greetings (`hi`/`hello`/`hey`/`thanks`/`thank you`) skip `ClassifyDifficultyAsync` (treated `Simple`, never labeled `Hard`/complex multi-step), and both the Live hybrid instruction and the REST system instructions now forbid clicking/typing greetings into on-screen chat boxes (Live must reply conversationally and call `done`). Offline tests cover clean-empty parsing, empty-after-steps Judge success, empty-with-no-history `EmptyPlan`, and greeting classification skip. Build 0 warnings/0 errors; 674/674 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -88,4 +90,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-022 complete.
+- S-022b complete.

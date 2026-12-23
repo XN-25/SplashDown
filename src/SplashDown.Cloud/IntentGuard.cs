@@ -121,6 +121,66 @@ internal static class IntentGuard
     }
 
     /// <summary>
+    /// True only for a cleanly parsed payload whose object form carries an
+    /// empty <c>intents</c> array (<c>{"intents":[]}</c>). Malformed JSON, an
+    /// empty reply, a missing <c>intents</c> property and a null/non-array
+    /// value are not clean empties and must keep failing as unusable replies.
+    /// </summary>
+    public static bool IsCleanEmptyIntents(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            return false;
+        }
+
+        JsonDocument? document = null;
+        try
+        {
+            var text = PlannerText.StripCodeFence(payload);
+            for (var depth = 0; depth < 3; depth++)
+            {
+                document?.Dispose();
+                try
+                {
+                    document = JsonDocument.Parse(text);
+                }
+                catch (JsonException)
+                {
+                    return false;
+                }
+
+                if (document.RootElement.ValueKind != JsonValueKind.String)
+                {
+                    break;
+                }
+
+                var inner = document.RootElement.GetString();
+                if (string.IsNullOrWhiteSpace(inner))
+                {
+                    return false;
+                }
+
+                text = PlannerText.StripCodeFence(inner);
+            }
+
+            if (document is null)
+            {
+                return false;
+            }
+
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                   TryGetPropertyIgnoreCase(root, "intents", out var intents) &&
+                   intents.ValueKind == JsonValueKind.Array &&
+                   intents.GetArrayLength() == 0;
+        }
+        finally
+        {
+            document?.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Throwing wrapper over <see cref="TryParseIntents"/> for callers that
     /// require at least one safe intent.
     /// </summary>

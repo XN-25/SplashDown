@@ -1470,6 +1470,33 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task GreetingHi_SkipsDifficultyClassification_AndHardStrategy()
+    {
+        var judge = new FakeGoalJudge { Difficulty = TaskDifficulty.Hard };
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Hi!"}""")])],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("hi");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(judge.ClassifiedGoals);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            "[Planner Strategy: complex multi-step goal",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RestGoal_TwoFailures_EscalatesOnceToHydrogenRescue_AndExecutesThroughSafetyPolicy()
     {
         var calls = 0;

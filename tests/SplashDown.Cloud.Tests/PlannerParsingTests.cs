@@ -200,15 +200,18 @@ public class PlannerParsingTests
     }
 
     [Fact]
-    public async Task ValidJsonWithoutIntents_ThrowsReadableFailure()
+    public async Task CleanEmptyIntents_ReturnsEmptyWithoutThrowing()
     {
         var transport = new RecordingTransport(GeminiTextEnvelope("""{"intents":[]}"""));
         var adapter = Gemini(transport);
 
-        var ex = await Assert.ThrowsAsync<CloudPlannerException>(
-            () => adapter.PlanAsync(TestSupport.Request(), CancellationToken.None));
+        var response = await adapter.PlanAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
 
-        Assert.Contains("usable action", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(response.Intents);
+        Assert.False(response.IsAnswer);
+        Assert.Equal("""{"intents":[]}""", response.RawText);
     }
 
     [Fact]

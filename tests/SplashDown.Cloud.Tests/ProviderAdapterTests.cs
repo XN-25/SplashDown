@@ -92,6 +92,7 @@ public class ProviderAdapterTests
             .GetString()!;
         Assert.Contains("1 to 5", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("fresh screenshot", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains("NEVER click or type greetings", systemInstruction, StringComparison.Ordinal);
     }
 
     [Fact]

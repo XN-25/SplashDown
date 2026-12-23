@@ -569,6 +569,13 @@ public sealed class Orchestrator : IOrchestrator
         CapturedFrame frame,
         CancellationToken ct)
     {
+        // Pure greetings are never multi-step work: skip the Decision 2
+        // classifier entirely so "hi" can never be labeled Hard.
+        if (IsPureGreeting(goal))
+        {
+            return TaskDifficulty.Simple;
+        }
+
         try
         {
             return await _judge!
@@ -584,6 +591,12 @@ public sealed class Orchestrator : IOrchestrator
             _runLog?.LogException("judge", ex, "phase=classify-difficulty");
             return TaskDifficulty.Simple;
         }
+    }
+
+    private static bool IsPureGreeting(string? goal)
+    {
+        var trimmed = goal?.Trim().ToLowerInvariant();
+        return trimmed is "hi" or "hello" or "hey" or "thanks" or "thank you";
     }
 
     private async Task DiscardPendingLiveStartupAsync(
@@ -1990,6 +2003,94 @@ public sealed class Orchestrator : IOrchestrator
             return RestCompletionDecision.Terminate;
         }
 
+        // A clean empty plan after completed steps is a completion signal,
+        // not a crash: let the Judge look at the screen. Returns true when
+        // the goal is finished (caller returns), false to keep planning.
+        // Callers only use this when history.Count > 0; with no completed
+        // steps the existing EmptyPlan terminal behavior stands.
+        async Task<bool> HandleEmptyIntentsAsync(
+            CapturedFrame currentFrame,
+            IReadOnlyList<UIElement>? currentGroundings,
+            int currentStep,
+            CancellationToken token)
+        {
+            var decision = await DecideRestCompletionAsync(currentFrame, currentStep, token)
+                .ConfigureAwait(false);
+            if (decision == RestCompletionDecision.Terminate)
+            {
+                return true;
+            }
+
+            if (decision == RestCompletionDecision.Allow)
+            {
+                _hudAdapter.ShowResult("Done.");
+                _runLog?.Log("result", "status=completed reason=empty-intents");
+                var done = StatusNarrator.For(StatusPhase.Success);
+                RaiseStatus(done);
+                _hudAdapter.SetIdle(done);
+                return true;
+            }
+
+            restFailures++;
+            restHadFailure = true;
+            var emptyReason =
+                "Planner returned no intents but the goal is not visibly achieved — try a concrete next action or a different control.";
+            failureReasons.Add(emptyReason);
+            history.Add(emptyReason);
+
+            if (_rescuePlanner is { IsAvailable: true })
+            {
+                if (restFailures >= 2 && !rescueAttempted)
+                {
+                    rescueAttempted = true;
+                    var rescued = await TryRunRescueAsync(
+                            goal,
+                            history,
+                            failureReasons,
+                            currentFrame,
+                            currentGroundings,
+                            targetHwnd,
+                            token)
+                        .ConfigureAwait(false);
+                    if (rescued)
+                    {
+                        restAnyVerifiedSuccess = true;
+                    }
+
+                    return false;
+                }
+
+                if (rescueAttempted && restFailures >= 3)
+                {
+                    var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+                    _runLog?.Log(
+                        "result",
+                        "status=empty-intents kind=verify-failed");
+                    RaiseStatus(verifyFailed);
+                    _hudAdapter.SetIdle(verifyFailed);
+                    return true;
+                }
+
+                _runLog?.Log(
+                    "rescue",
+                    $"empty-intents-failure={restFailures} continuing before rescue");
+                return false;
+            }
+
+            if (restFailures >= 3)
+            {
+                var verifyFailed = StatusNarrator.For(StatusPhase.VerifyFailed);
+                _runLog?.Log(
+                    "result",
+                    "status=empty-intents kind=verify-failed");
+                RaiseStatus(verifyFailed);
+                _hudAdapter.SetIdle(verifyFailed);
+                return true;
+            }
+
+            return false;
+        }
+
         for (var step = 1; step <= MaxSteps; step++)
         {
             ct.ThrowIfCancellationRequested();
@@ -2046,6 +2147,17 @@ public sealed class Orchestrator : IOrchestrator
 
             if (planned.FailurePhase is { } failurePhase)
             {
+                if (failurePhase == StatusPhase.EmptyPlan && history.Count > 0)
+                {
+                    if (await HandleEmptyIntentsAsync(captured, groundings, step, ct)
+                            .ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    continue;
+                }
+
                 var reason = failurePhase == StatusPhase.EmptyPlan
                     ? "empty-intents"
                     : "providers-busy";
@@ -2077,6 +2189,17 @@ public sealed class Orchestrator : IOrchestrator
                 RaiseStatus(done);
                 _hudAdapter.SetIdle(done);
                 return;
+            }
+
+            if (planned.Intents.Count == 0 && history.Count > 0)
+            {
+                if (await HandleEmptyIntentsAsync(captured, groundings, step, ct)
+                        .ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                continue;
             }
 
             if (planned.Intents.Count == 0)
