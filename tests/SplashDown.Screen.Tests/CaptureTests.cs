@@ -205,4 +205,26 @@ public class CaptureTests
         Assert.Null(frame);
         Assert.Equal(new[] { hwndGhost }, provider.CapturedHwnds);
     }
+
+    [Fact]
+    public void GetCurrentThreadId_PInvoke_ResolvesAndReturnsNonZeroThreadId()
+    {
+        var method = typeof(Win32WindowProvider).GetMethod(
+            "GetCurrentThreadId",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(method);
+
+        // A wrong DllImport (user32.dll) throws EntryPointNotFoundException here.
+        var threadId = Assert.IsType<uint>(method.Invoke(null, null));
+
+        Assert.NotEqual(0u, threadId);
+    }
+
+    [Fact]
+    public void EnsureForeground_ZeroHandle_ReturnsFalseWithoutThrowing()
+    {
+        var provider = new Win32WindowProvider();
+
+        Assert.False(provider.EnsureForeground(IntPtr.Zero));
+    }
 }
