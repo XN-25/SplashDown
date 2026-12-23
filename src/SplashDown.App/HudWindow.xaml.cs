@@ -255,6 +255,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ArgumentNullException.ThrowIfNull(settingsStore);
         _settingsStore = settingsStore;
         _settings = settingsStore.Settings;
+        ApplyTheme(_settings.Theme);
         ApplySettingsToUi();
         ApplyStateVisuals(State);
         RegisterGlobalHotkey();
@@ -1448,6 +1449,38 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ApplySettingsToUi();
     }
 
+    private void ThemeSetting_Click(object sender, RoutedEventArgs e)
+    {
+        var next = SettingsStore.NormalizeTheme(_settings.Theme) switch
+        {
+            SettingsStore.ThemeSystem => SettingsStore.ThemeLight,
+            SettingsStore.ThemeLight => SettingsStore.ThemeDark,
+            _ => SettingsStore.ThemeSystem
+        };
+        _settings.Theme = next;
+        PersistSettings();
+        ApplySettingsToUi();
+        ApplyTheme(next);
+    }
+
+    /// <summary>
+    /// Applies a theme to the HUD immediately. The Start Guide calls this while
+    /// it is open so a theme picked there updates the pill without a restart.
+    /// </summary>
+    public void ApplyTheme(string? theme)
+    {
+        var normalized = SettingsStore.NormalizeTheme(theme);
+        if (RootGrid is not null)
+        {
+            RootGrid.RequestedTheme = SettingsStore.ToElementTheme(normalized);
+        }
+
+        if (ThemeValueText is not null)
+        {
+            ThemeValueText.Text = normalized;
+        }
+    }
+
     private void VoiceButton_Click(object sender, RoutedEventArgs e)
     {
         ToggleVoiceCapture();
@@ -1809,6 +1842,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             SpeakRepliesValueText.Text = SpeakRepliesMode.Normalize(_settings.SpeakReplies);
             ShortcutValueText.Text = _settings.Shortcut;
             OpenAtLoginToggle.IsOn = _settings.OpenAtLogin;
+            ApplyTheme(_settings.Theme);
             UpdateProviderKeyIndicators();
         }
         finally

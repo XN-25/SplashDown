@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 using SplashDown.Cloud;
 using SplashDown.Orchestration;
 
@@ -143,6 +144,9 @@ public sealed class SettingsStore
 {
     public const string AppFolderName = "SplashDown";
     public const string FileName = "settings.json";
+    public const string ThemeSystem = "System";
+    public const string ThemeLight = "Light";
+    public const string ThemeDark = "Dark";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -167,6 +171,44 @@ public sealed class SettingsStore
     public string FilePath => _path;
 
     public AppSettings Settings { get; private set; } = new();
+
+    /// <summary>
+    /// Normalizes a theme name to <c>System</c>, <c>Light</c> or <c>Dark</c>.
+    /// Matching is case-insensitive and unknown values fall back to System.
+    /// </summary>
+    public static string NormalizeTheme(string? theme)
+    {
+        if (string.IsNullOrWhiteSpace(theme))
+        {
+            return ThemeSystem;
+        }
+
+        var trimmed = theme.Trim();
+        if (trimmed.Equals(ThemeLight, StringComparison.OrdinalIgnoreCase))
+        {
+            return ThemeLight;
+        }
+
+        if (trimmed.Equals(ThemeDark, StringComparison.OrdinalIgnoreCase))
+        {
+            return ThemeDark;
+        }
+
+        return ThemeSystem;
+    }
+
+    /// <summary>
+    /// Maps a theme name onto the WinUI element theme used by the windows.
+    /// </summary>
+    public static ElementTheme ToElementTheme(string? theme)
+    {
+        return NormalizeTheme(theme) switch
+        {
+            ThemeLight => ElementTheme.Light,
+            ThemeDark => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+    }
 
     public AppSettings Load()
     {
@@ -263,7 +305,7 @@ public sealed class SettingsStore
 
         normalized.ModelIds = models;
         normalized.ThinkingLevel = ModelCatalog.NormalizeThinkingLevel(normalized.ThinkingLevel);
-        normalized.Theme = string.IsNullOrWhiteSpace(normalized.Theme) ? "System" : normalized.Theme.Trim();
+        normalized.Theme = NormalizeTheme(normalized.Theme);
         normalized.Shortcut = string.IsNullOrWhiteSpace(normalized.Shortcut)
             ? "Ctrl+Alt+Space"
             : normalized.Shortcut.Trim();

@@ -105,7 +105,8 @@ public partial class App : Application
                 secrets,
                 startupRegistration,
                 OnTestConnectionRequested,
-                () => _window?.ShowAndActivate());
+                () => _window?.ShowAndActivate(),
+                theme => _window?.ApplyTheme(theme));
             _guideWindow = guide;
             guide.Closed += OnGuideWindowClosed;
             guide.Activate();

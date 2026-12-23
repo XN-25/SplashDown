@@ -27,6 +27,11 @@
                     <SolidColorBrush x:Key="HudButtonHover" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="HudButtonPressed" Color="#26FFFFFF" />
                     <SolidColorBrush x:Key="HudFocus" Color="#3B82F6" />
+                    <SolidColorBrush x:Key="HudGreen" Color="#4ADE80" />
+                    <SolidColorBrush x:Key="GuideRailSurface" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="GuideNavSelected" Color="#243B82F6" />
+                    <SolidColorBrush x:Key="GuideCardSurface" Color="#0DFFFFFF" />
+                    <SolidColorBrush x:Key="GuideSuccessSurface" Color="#1F4ADE80" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="HudSurface" Color="#EBEEF2F8" />
@@ -44,6 +49,11 @@
                     <SolidColorBrush x:Key="HudButtonHover" Color="#0F000000" />
                     <SolidColorBrush x:Key="HudButtonPressed" Color="#1A000000" />
                     <SolidColorBrush x:Key="HudFocus" Color="#2563EB" />
+                    <SolidColorBrush x:Key="HudGreen" Color="#15803D" />
+                    <SolidColorBrush x:Key="GuideRailSurface" Color="#08000000" />
+                    <SolidColorBrush x:Key="GuideNavSelected" Color="#1A2563EB" />
+                    <SolidColorBrush x:Key="GuideCardSurface" Color="#CCFFFFFF" />
+                    <SolidColorBrush x:Key="GuideSuccessSurface" Color="#1F15803D" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>

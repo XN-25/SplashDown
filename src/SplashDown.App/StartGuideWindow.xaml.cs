@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Media;
 using SplashDown.Cloud;
 using SplashDown.Orchestration;
 using Windows.Graphics;
+using Windows.UI;
 
 namespace SplashDown.App;
 
@@ -16,8 +17,10 @@ namespace SplashDown.App;
 /// </summary>
 public sealed partial class StartGuideWindow : Window
 {
-    private const double SetupWidth = 700;
-    private const double SetupHeight = 580;
+    private const double SetupWidth = 880;
+    private const double SetupHeight = 620;
+    private const double MinSetupWidth = 760;
+    private const double MinSetupHeight = 540;
     private const double BaseDpi = 96.0;
 
     private static readonly string SavedKeyMask = new string('\u2022', 8);
@@ -27,17 +30,29 @@ public sealed partial class StartGuideWindow : Window
     private readonly IStartupRegistration _startupRegistration;
     private readonly Func<string, string, string?, Task<AiTestResult>>? _testConnection;
     private readonly Action? _onFinished;
+    private readonly Action<string>? _onThemeChanged;
 
     private bool _loading = true;
     private bool _testing;
     private bool _finishing;
+    private bool _enforcingMinSize;
+    private bool _closed;
+    private double _scale = 1.0;
+    private string _activeSection = "welcome";
+    private string _geminiStatus = string.Empty;
+    private bool? _geminiStatusSuccess;
+    private string _groqStatus = string.Empty;
+    private bool? _groqStatusSuccess;
+    private string _footerStatus = string.Empty;
+    private bool _footerStatusError;
 
     public StartGuideWindow(
         SettingsStore settingsStore,
         IProviderSecretStore secretStore,
         IStartupRegistration startupRegistration,
         Func<string, string, string?, Task<AiTestResult>>? testConnection = null,
-        Action? onFinished = null)
+        Action? onFinished = null,
+        Action<string>? onThemeChanged = null)
     {
         _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
@@ -45,11 +60,14 @@ public sealed partial class StartGuideWindow : Window
                                throw new ArgumentNullException(nameof(startupRegistration));
         _testConnection = testConnection;
         _onFinished = onFinished;
+        _onThemeChanged = onThemeChanged;
 
         InitializeComponent();
+        RootGrid.ActualThemeChanged += OnRootGridActualThemeChanged;
         ConfigureWindow();
         InitializeUi();
         GeminiKeyBox.PasswordChanged += GeminiKeyBox_PasswordChanged;
+        Closed += OnWindowClosed;
     }
 
     private void ConfigureWindow()
@@ -61,6 +79,17 @@ public sealed partial class StartGuideWindow : Window
         catch (Exception ex)
         {
             Debug.WriteLine($"SplashDown guide backdrop failed: {ex.GetType().Name}");
+            BackdropFallback.Visibility = Visibility.Visible;
+        }
+
+        try
+        {
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(AppTitleBar);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown guide titlebar failed: {ex.GetType().Name}");
         }
 
         try
@@ -72,6 +101,7 @@ public sealed partial class StartGuideWindow : Window
                 scale = 1.0;
             }
 
+            _scale = scale;
             var displayArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
             var work = displayArea.WorkArea;
             var width = Math.Min((int)Math.Round(SetupWidth * scale), Math.Max(1, work.Width));
@@ -88,6 +118,20 @@ public sealed partial class StartGuideWindow : Window
 
         try
         {
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.IsResizable = true;
+            }
+
+            AppWindow.Changed += OnAppWindowChanged;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown guide resizing failed: {ex.GetType().Name}");
+        }
+
+        try
+        {
             var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "rocket.ico");
             if (System.IO.File.Exists(iconPath))
             {
@@ -98,6 +142,44 @@ public sealed partial class StartGuideWindow : Window
         {
             Debug.WriteLine($"SplashDown guide icon load failed: {ex.GetType().Name}");
         }
+
+        UpdateTitleBarColors();
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!args.DidSizeChange || _enforcingMinSize)
+        {
+            return;
+        }
+
+        try
+        {
+            var scale = _scale > 0 ? _scale : 1.0;
+            var minWidth = (int)Math.Round(MinSetupWidth * scale);
+            var minHeight = (int)Math.Round(MinSetupHeight * scale);
+            var size = sender.Size;
+            if (size.Width >= minWidth && size.Height >= minHeight)
+            {
+                return;
+            }
+
+            _enforcingMinSize = true;
+            try
+            {
+                sender.Resize(new SizeInt32(
+                    Math.Max(size.Width, minWidth),
+                    Math.Max(size.Height, minHeight)));
+            }
+            finally
+            {
+                _enforcingMinSize = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown guide min size failed: {ex.GetType().Name}");
+        }
     }
 
     private void InitializeUi()
@@ -106,32 +188,36 @@ public sealed partial class StartGuideWindow : Window
         try
         {
             var settings = _settingsStore.Settings;
+            ApplyThemeToWindow(settings.Theme, persist: false, notifyHud: false);
             VoiceModeToggle.IsOn = settings.VoiceEnabled;
             SelectSpeakReplies(settings.SpeakReplies);
-            SummonShortcutValueText.Text = string.IsNullOrWhiteSpace(settings.Shortcut)
-                ? "Ctrl+Alt+Space"
-                : settings.Shortcut;
-            VoiceShortcutValueText.Text = string.IsNullOrWhiteSpace(settings.VoiceShortcut)
-                ? "Ctrl+Alt+V"
-                : settings.VoiceShortcut;
             OpenAtLoginToggle.IsOn = _startupRegistration.IsEnabled() || settings.OpenAtLogin;
 
-            if (HasSavedKey(AiProviderCatalog.Gemini))
+            var geminiSaved = HasSavedKey(AiProviderCatalog.Gemini);
+            if (geminiSaved)
             {
                 GeminiKeyBox.Password = SavedKeyMask;
             }
 
-            if (HasSavedKey(AiProviderCatalog.Groq))
+            GeminiSavedPill.Visibility = geminiSaved ? Visibility.Visible : Visibility.Collapsed;
+
+            var groqSaved = HasSavedKey(AiProviderCatalog.Groq);
+            if (groqSaved)
             {
                 GroqKeyBox.Password = SavedKeyMask;
             }
+
+            GroqSavedPill.Visibility = groqSaved ? Visibility.Visible : Visibility.Collapsed;
+
+            RenderShortcutKeycaps();
+            NavWelcome.IsChecked = true;
         }
         finally
         {
             _loading = false;
         }
 
-        UpdateFinishButtonLabel();
+        UpdateReadiness();
     }
 
     private void SelectSpeakReplies(string? mode)
@@ -193,18 +279,42 @@ public sealed partial class StartGuideWindow : Window
             return;
         }
 
-        UpdateFinishButtonLabel();
+        UpdateReadiness();
     }
 
-    private void UpdateFinishButtonLabel()
+    /// <summary>
+    /// Keeps the footer readiness pill and the sidebar AI indicator in sync
+    /// with the credential vault and whatever key is currently typed.
+    /// </summary>
+    private void UpdateReadiness()
     {
-        if (FinishSetupButton is null || GeminiKeyBox is null)
+        if (FooterReadyText is null || GeminiKeyBox is null)
         {
             return;
         }
 
-        var ready = HasSavedKey(AiProviderCatalog.Gemini) || ReadEnteredKey(GeminiKeyBox) is not null;
-        FinishSetupButton.Content = ready ? "Finish Setup" : "Get Started";
+        var saved = HasSavedKey(AiProviderCatalog.Gemini);
+        var entered = ReadEnteredKey(GeminiKeyBox) is not null;
+        var ready = saved || entered;
+        FooterReadyText.Text = saved
+            ? "\u25CF Ready \u2014 Gemini key saved"
+            : entered
+                ? "\u25CF Ready \u2014 Gemini key entered"
+                : "\u25CB Add your Gemini key in AI & Keys to continue";
+
+        if (ready && SuccessBrushProbe.Background is Brush success)
+        {
+            FooterReadyText.Foreground = success;
+        }
+        else if (SecondaryBrushProbe.Background is Brush secondary)
+        {
+            FooterReadyText.Foreground = secondary;
+        }
+
+        if (NavAiStatusGlyph is not null)
+        {
+            NavAiStatusGlyph.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void GeminiGetKey_Click(object sender, RoutedEventArgs e)
@@ -312,6 +422,27 @@ public sealed partial class StartGuideWindow : Window
 
     private void SetStatus(TextBlock textBlock, string message, bool? success)
     {
+        if (ReferenceEquals(textBlock, GeminiTestStatusText))
+        {
+            _geminiStatus = message;
+            _geminiStatusSuccess = success;
+        }
+        else if (ReferenceEquals(textBlock, GroqTestStatusText))
+        {
+            _groqStatus = message;
+            _groqStatusSuccess = success;
+        }
+
+        ApplyStatus(textBlock, message, success);
+    }
+
+    private void ApplyStatus(TextBlock? textBlock, string message, bool? success)
+    {
+        if (textBlock is null)
+        {
+            return;
+        }
+
         textBlock.Text = message;
         var probe = success switch
         {
@@ -337,6 +468,7 @@ public sealed partial class StartGuideWindow : Window
         if (newGemini is null && !HasSavedKey(AiProviderCatalog.Gemini))
         {
             SetFooterStatus("Add a Gemini API key to finish setup.", error: true);
+            NavAiKeys.IsChecked = true;
             GeminiKeyBox.Focus(FocusState.Programmatic);
             return;
         }
@@ -400,12 +532,315 @@ public sealed partial class StartGuideWindow : Window
 
     private void SetFooterStatus(string message, bool error)
     {
-        FooterStatusText.Text = message;
-        var probe = error ? ErrorBrushProbe : SecondaryBrushProbe;
+        _footerStatus = message ?? string.Empty;
+        _footerStatusError = error;
+        ApplyFooterStatus();
+    }
+
+    private void ApplyFooterStatus()
+    {
+        if (FooterStatusText is null)
+        {
+            return;
+        }
+
+        FooterStatusText.Text = _footerStatus;
+        var probe = _footerStatusError ? ErrorBrushProbe : SecondaryBrushProbe;
         if (probe.Background is Brush brush)
         {
             FooterStatusText.Foreground = brush;
         }
+    }
+
+    // ----- Navigation -----
+
+    private void NavButton_Checked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton { Tag: string section })
+        {
+            ShowSection(section);
+        }
+    }
+
+    private void ShowSection(string section)
+    {
+        _activeSection = section;
+        if (WelcomeSection is null)
+        {
+            return;
+        }
+
+        WelcomeSection.Visibility = section == "welcome" ? Visibility.Visible : Visibility.Collapsed;
+        AiKeysSection.Visibility = section == "ai" ? Visibility.Visible : Visibility.Collapsed;
+        VoiceSection.Visibility = section == "voice" ? Visibility.Visible : Visibility.Collapsed;
+        ShortcutsSection.Visibility = section == "shortcuts" ? Visibility.Visible : Visibility.Collapsed;
+
+        switch (section)
+        {
+            case "ai":
+                SectionTitleText.Text = "AI & Keys";
+                SectionSubtitleText.Text =
+                    "Keys are stored in Windows Credential Manager - never in a settings file.";
+                break;
+            case "voice":
+                SectionTitleText.Text = "Voice & Appearance";
+                SectionSubtitleText.Text = "Choose how SplashDown looks, listens and speaks.";
+                break;
+            case "shortcuts":
+                SectionTitleText.Text = "Shortcuts & Startup";
+                SectionSubtitleText.Text = "Your current hotkeys and what launches with Windows.";
+                break;
+            default:
+                SectionTitleText.Text = "Welcome";
+                SectionSubtitleText.Text = "A quick tour before you dive in.";
+                break;
+        }
+    }
+
+    private void NextButton_Click(object sender, RoutedEventArgs e)
+    {
+        switch (_activeSection)
+        {
+            case "welcome":
+                NavAiKeys.IsChecked = true;
+                break;
+            case "ai":
+                NavVoice.IsChecked = true;
+                break;
+            case "voice":
+                NavShortcuts.IsChecked = true;
+                break;
+            default:
+                NavWelcome.IsChecked = true;
+                break;
+        }
+    }
+
+    // ----- Theme -----
+
+    private void ThemeSegment_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton { Tag: string theme })
+        {
+            return;
+        }
+
+        ApplyThemeToWindow(theme, persist: true, notifyHud: true);
+    }
+
+    private void ApplyThemeToWindow(string? theme, bool persist, bool notifyHud)
+    {
+        var normalized = SettingsStore.NormalizeTheme(theme);
+        RootGrid.RequestedTheme = SettingsStore.ToElementTheme(normalized);
+        SelectThemeOption(normalized);
+        UpdateTitleBarColors();
+
+        var settings = _settingsStore.Settings;
+        if (!string.Equals(settings.Theme, normalized, StringComparison.Ordinal))
+        {
+            settings.Theme = normalized;
+            if (persist)
+            {
+                try
+                {
+                    _settingsStore.Save(settings);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"SplashDown guide theme save failed: {ex.GetType().Name}");
+                    SetFooterStatus("Couldn't save your theme choice.", error: true);
+                }
+            }
+        }
+
+        if (notifyHud)
+        {
+            _onThemeChanged?.Invoke(normalized);
+        }
+    }
+
+    private void SelectThemeOption(string normalized)
+    {
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            ThemeSystemOption.IsChecked = normalized == SettingsStore.ThemeSystem;
+            ThemeLightOption.IsChecked = normalized == SettingsStore.ThemeLight;
+            ThemeDarkOption.IsChecked = normalized == SettingsStore.ThemeDark;
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
+    }
+
+    private bool IsDarkTheme()
+    {
+        var requested = RootGrid.RequestedTheme;
+        if (requested == ElementTheme.Dark)
+        {
+            return true;
+        }
+
+        if (requested == ElementTheme.Light)
+        {
+            return false;
+        }
+
+        return Application.Current.RequestedTheme == ApplicationTheme.Dark;
+    }
+
+    private void UpdateTitleBarColors()
+    {
+        try
+        {
+            var titleBar = AppWindow.TitleBar;
+            var dark = IsDarkTheme();
+            titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+            titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+            titleBar.ButtonForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+            titleBar.ButtonInactiveForegroundColor = dark
+                ? Color.FromArgb(255, 160, 160, 160)
+                : Color.FromArgb(255, 96, 96, 96);
+            titleBar.ButtonHoverBackgroundColor = dark
+                ? Color.FromArgb(36, 255, 255, 255)
+                : Color.FromArgb(20, 0, 0, 0);
+            titleBar.ButtonHoverForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+            titleBar.ButtonPressedBackgroundColor = dark
+                ? Color.FromArgb(64, 255, 255, 255)
+                : Color.FromArgb(36, 0, 0, 0);
+            titleBar.ButtonPressedForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown guide titlebar colors failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void OnRootGridActualThemeChanged(FrameworkElement sender, object args)
+    {
+        RefreshThemeDependentVisuals();
+        DispatcherQueue.TryEnqueue(RefreshThemeDependentVisuals);
+    }
+
+    private void RefreshThemeDependentVisuals()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        UpdateTitleBarColors();
+        RenderShortcutKeycaps();
+        ApplyStatus(GeminiTestStatusText, _geminiStatus, _geminiStatusSuccess);
+        ApplyStatus(GroqTestStatusText, _groqStatus, _groqStatusSuccess);
+        ApplyFooterStatus();
+        UpdateReadiness();
+    }
+
+    // ----- Shortcut keycaps -----
+
+    private void RenderShortcutKeycaps()
+    {
+        if (SummonShortcutKeycaps is null)
+        {
+            return;
+        }
+
+        var settings = _settingsStore.Settings;
+        RenderKeycaps(SummonShortcutKeycaps, settings.Shortcut, "Ctrl+Alt+Space");
+        RenderKeycaps(VoiceShortcutKeycaps, settings.VoiceShortcut, "Ctrl+Alt+V");
+        RenderCancelKeycaps();
+    }
+
+    private void RenderKeycaps(StackPanel host, string? shortcut, string fallback)
+    {
+        host.Children.Clear();
+        var text = string.IsNullOrWhiteSpace(shortcut) ? fallback : shortcut!;
+        var keys = text.Split(
+            '+',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var i = 0; i < keys.Length; i++)
+        {
+            if (i > 0)
+            {
+                host.Children.Add(CreateKeycapSeparator("+"));
+            }
+
+            host.Children.Add(CreateKeycap(keys[i]));
+        }
+    }
+
+    private void RenderCancelKeycaps()
+    {
+        if (CancelShortcutKeycaps is null)
+        {
+            return;
+        }
+
+        CancelShortcutKeycaps.Children.Clear();
+        CancelShortcutKeycaps.Children.Add(CreateKeycap("Esc"));
+        CancelShortcutKeycaps.Children.Add(CreateKeycapSeparator("/"));
+        CancelShortcutKeycaps.Children.Add(CreateKeycap("\u00D7"));
+    }
+
+    private Border CreateKeycap(string label)
+    {
+        var text = new TextBlock
+        {
+            Text = label,
+            FontFamily = new FontFamily("Segoe UI Variable"),
+            FontSize = 11,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (PrimaryBrushProbe.Background is Brush primary)
+        {
+            text.Foreground = primary;
+        }
+
+        var cap = new Border
+        {
+            MinWidth = 26,
+            Padding = new Thickness(8, 3, 8, 3),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = text
+        };
+        if (HairlineBrushProbe.Background is Brush hairline)
+        {
+            cap.BorderBrush = hairline;
+        }
+
+        return cap;
+    }
+
+    private TextBlock CreateKeycapSeparator(string separator)
+    {
+        var text = new TextBlock
+        {
+            Text = separator,
+            FontFamily = new FontFamily("Segoe UI Variable"),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 2, 0)
+        };
+        if (SecondaryBrushProbe.Background is Brush secondary)
+        {
+            text.Foreground = secondary;
+        }
+
+        return text;
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        _closed = true;
+        AppWindow.Changed -= OnAppWindowChanged;
+        RootGrid.ActualThemeChanged -= OnRootGridActualThemeChanged;
+        Closed -= OnWindowClosed;
     }
 
     [DllImport("user32.dll")]

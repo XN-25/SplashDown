@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.UI.Xaml;
 using SplashDown.App;
 using SplashDown.Orchestration;
 
@@ -32,6 +33,42 @@ public class SettingsStoreTests : IDisposable
         {
             // Best-effort temp cleanup.
         }
+    }
+
+    [Theory]
+    [InlineData(null, "System")]
+    [InlineData("", "System")]
+    [InlineData("   ", "System")]
+    [InlineData("System", "System")]
+    [InlineData("system", "System")]
+    [InlineData("Light", "Light")]
+    [InlineData("light", "Light")]
+    [InlineData("Dark", "Dark")]
+    [InlineData("DARK", "Dark")]
+    [InlineData("Sepia", "System")]
+    [InlineData("midnight", "System")]
+    public void NormalizeTheme_RoundTripsKnownValues_AndFallsBackToSystem(string? input, string expected)
+    {
+        Assert.Equal(expected, SettingsStore.NormalizeTheme(input));
+    }
+
+    [Fact]
+    public void ToElementTheme_MapsSystemLightDark()
+    {
+        Assert.Equal(ElementTheme.Default, SettingsStore.ToElementTheme("System"));
+        Assert.Equal(ElementTheme.Light, SettingsStore.ToElementTheme("Light"));
+        Assert.Equal(ElementTheme.Dark, SettingsStore.ToElementTheme("Dark"));
+
+        // Unknown/blank values follow the system theme.
+        Assert.Equal(ElementTheme.Default, SettingsStore.ToElementTheme("sepia"));
+        Assert.Equal(ElementTheme.Default, SettingsStore.ToElementTheme(null));
+    }
+
+    [Fact]
+    public void Load_UnknownTheme_NormalizesToSystem()
+    {
+        File.WriteAllText(_path, """{"Theme":"midnight"}""");
+        Assert.Equal("System", new SettingsStore(_path).Load().Theme);
     }
 
     [Fact]

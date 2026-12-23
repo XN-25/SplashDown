@@ -705,6 +705,23 @@
                                 </Button>
                                 <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
                                 <Button
+                                    Tag="theme"
+                                    Click="ThemeSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Theme" />
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                                            <TextBlock x:Name="ThemeValueText" Style="{StaticResource SettingsRowValueStyle}" Text="System" />
+                                            <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
                                     Tag="shortcut"
                                     Click="ShortcutSetting_Click"
                                     Style="{StaticResource SettingsRowButtonStyle}">
