@@ -29,6 +29,18 @@ public interface IClipboard
     string? GetText();
 
     void SetText(string text);
+
+    /// <summary>
+    /// Writes <paramref name="text"/> and reports whether it actually landed on
+    /// the clipboard. The default keeps existing fakes/tests working; real
+    /// implementations override it so paste can abort instead of pasting the
+    /// user's previous clipboard contents.
+    /// </summary>
+    bool TrySetText(string text)
+    {
+        SetText(text);
+        return true;
+    }
 }
 
 public sealed class InMemoryClipboard : IClipboard
@@ -201,15 +213,23 @@ public abstract class InputSimulatorBase : IInputSimulator
         ArgumentNullException.ThrowIfNull(text);
 
         var previous = Clipboard.GetText();
-        Clipboard.SetText(text);
+        if (!Clipboard.TrySetText(text))
+        {
+            // NEVER press Ctrl+V here: the clipboard still holds the user's
+            // old contents (possibly a secret) and Ctrl+V would paste those.
+            // Fail the action cleanly instead so the executor reports it.
+            throw new InvalidOperationException(
+                "Could not write text to clipboard for paste.");
+        }
+
         try
         {
             KeyCombo(new[] { "Ctrl", "V" });
 
             // SendInput only posts the keystroke; the target processes it
-            // asynchronously. Restoring the clipboard immediately would make
-            // the app paste the previous contents instead.
-            Thread.Sleep(200);
+            // asynchronously. Heavy apps like Word can take a moment to read
+            // the clipboard, so wait before restoring the previous contents.
+            Thread.Sleep(300);
         }
         finally
         {

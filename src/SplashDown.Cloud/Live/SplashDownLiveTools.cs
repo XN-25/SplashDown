@@ -51,6 +51,7 @@ public static class SplashDownLiveTools
             "For browser or video fullscreen, click the fullscreen button's [tag] or press the f shortcut; F11 only toggles browser chrome and does not fullscreen embedded video players. " +
             "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. " +
             "The context and every tool reply include openWindows (ProcessName: Title). Check it first: if the app you need is already open, call focus_window(app) to switch to it (for example from Word back to a Stopwatch tab in the browser) instead of calling launch_app again. " +
+            "NEVER call launch_app(\"cmd.exe\"), \"powershell.exe\", or \"explorer.exe\" to switch windows/tabs or open URLs — use focus_window(app) for open windows (check openWindows) or open_url(url) for websites. " +
             "Never re-type or re-search a query if search results for it are already visible on screen; read the page and move to the next app (launch_app or focus_window). " +
             "When typing into a browser address bar or search box, set replace_text: true on type_into_tag/type_at_coords so the old query is replaced; leave replace_text false inside Word or other documents so existing content is not wiped. " +
             "If a keyboard shortcut did not change the screen, look at the screenshot and click the actual on-screen UI control instead. " +

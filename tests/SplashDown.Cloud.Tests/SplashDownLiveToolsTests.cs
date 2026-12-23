@@ -264,5 +264,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains("focus_window", instruction, StringComparison.Ordinal);
         Assert.Contains("Never re-type or re-search a query", instruction, StringComparison.Ordinal);
         Assert.Contains("replace_text", instruction, StringComparison.Ordinal);
+        Assert.Contains("NEVER call launch_app(\"cmd.exe\")", instruction, StringComparison.Ordinal);
+        Assert.Contains("use focus_window(app) for open windows", instruction, StringComparison.Ordinal);
     }
 }

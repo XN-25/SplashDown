@@ -316,10 +316,38 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
     {
         private const uint CfUnicodeText = 13;
         private const uint GlobalMemMoveable = 0x0002;
+        private const int OpenAttempts = 10;
+        private const int OpenRetryDelayMs = 15;
+
+        /// <summary>
+        /// Another process often holds the clipboard briefly; a single
+        /// OpenClipboard attempt silently failing would leave Paste sending
+        /// Ctrl+V against the user's old clipboard contents.
+        /// </summary>
+        private static bool TryOpenClipboardWithRetry(
+            int maxAttempts = OpenAttempts,
+            int delayMs = OpenRetryDelayMs)
+        {
+            var attempts = Math.Max(1, maxAttempts);
+            for (var attempt = 0; attempt < attempts; attempt++)
+            {
+                if (OpenClipboard(IntPtr.Zero))
+                {
+                    return true;
+                }
+
+                if (attempt + 1 < attempts)
+                {
+                    Thread.Sleep(delayMs);
+                }
+            }
+
+            return false;
+        }
 
         public string? GetText()
         {
-            if (!OpenClipboard(IntPtr.Zero))
+            if (!TryOpenClipboardWithRetry())
             {
                 return null;
             }
@@ -360,29 +388,38 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
         public void SetText(string text)
         {
+            // Restoring the previous clipboard is best-effort.
+            _ = TrySetText(text);
+        }
+
+        public bool TrySetText(string text)
+        {
             ArgumentNullException.ThrowIfNull(text);
 
-            if (!OpenClipboard(IntPtr.Zero))
+            if (!TryOpenClipboardWithRetry())
             {
-                return;
+                return false;
             }
 
             try
             {
-                EmptyClipboard();
+                if (!EmptyClipboard())
+                {
+                    return false;
+                }
 
                 var byteCount = (uint)((text.Length + 1) * sizeof(char));
                 var global = GlobalAlloc(GlobalMemMoveable, (UIntPtr)byteCount);
                 if (global == IntPtr.Zero)
                 {
-                    return;
+                    return false;
                 }
 
                 var pointer = GlobalLock(global);
                 if (pointer == IntPtr.Zero)
                 {
                     GlobalFree(global);
-                    return;
+                    return false;
                 }
 
                 try
@@ -402,7 +439,10 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
                 if (SetClipboardData(CfUnicodeText, global) == IntPtr.Zero)
                 {
                     GlobalFree(global);
+                    return false;
                 }
+
+                return true;
             }
             finally
             {

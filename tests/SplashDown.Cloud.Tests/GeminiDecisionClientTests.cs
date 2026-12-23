@@ -103,7 +103,7 @@ public class GeminiDecisionClientTests
         Assert.Equal("noul", question.GetProperty("type").GetString());
         Assert.False(string.IsNullOrWhiteSpace(question.GetProperty("instructions").GetString()));
         Assert.Contains(
-            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.",
+            "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space",
             input[0].GetProperty("text").GetString()!,
             StringComparison.Ordinal);
 
@@ -207,7 +207,13 @@ public class GeminiDecisionClientTests
         using var document = JsonDocument.Parse(transport.LastRequestBody!);
         var prompt = document.RootElement.GetProperty("input")[0].GetProperty("text").GetString();
         Assert.Contains(
-            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.",
+            "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space",
+            prompt!,
+            StringComparison.Ordinal);
+        // Zoomed or scrolled Word documents must not be rejected just because
+        // lines are clipped at the window margin.
+        Assert.Contains(
+            "do NOT reject simply because a zoomed or scrolled window clips lines near the window margin",
             prompt!,
             StringComparison.Ordinal);
     }

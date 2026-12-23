@@ -88,7 +88,7 @@ public sealed class GeminiDecisionClient : IGoalJudge
             "Compare the BEFORE screenshot with the AFTER screenshot. " +
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
             "Only score high when the final result is clearly visible, not merely attempted. " +
-            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.";
+            "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin.";
         var questions = new Dictionary<string, object>
         {
             ["goal_achieved"] = new

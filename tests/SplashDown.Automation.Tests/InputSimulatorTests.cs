@@ -93,6 +93,22 @@ public class InputSimulatorTests
     }
 
     [Fact]
+    public void Paste_WhenClipboardCannotBeWritten_ThrowsAndNeverSendsCtrlV()
+    {
+        var clipboard = new UnwritableClipboard("user secret");
+        var simulator = new FakeInputSimulator(clipboard);
+
+        var error = Assert.Throws<InvalidOperationException>(
+            () => simulator.Paste("new text"));
+
+        Assert.Contains("clipboard", error.Message, StringComparison.OrdinalIgnoreCase);
+        // Ctrl+V must never fire: it would paste the user's old clipboard.
+        Assert.Empty(simulator.KeyCombos);
+        Assert.Empty(simulator.TypedKeys);
+        Assert.Equal("user secret", clipboard.GetText());
+    }
+
+    [Fact]
     public void CanvasRect_NormalizedCenter_MapsToRectCenterAfterDpiScale()
     {
         var rect = new CanvasRect(Left: 100, Top: 50, Width: 400, Height: 300);
@@ -184,6 +200,22 @@ public class InputSimulatorTests
 
         Assert.True(result.Success);
         Assert.Equal(new Point(800, 600), Assert.Single(simulator.Clicks));
+    }
+
+    private sealed class UnwritableClipboard : IClipboard
+    {
+        private string? _text;
+
+        public UnwritableClipboard(string? initial)
+        {
+            _text = initial;
+        }
+
+        public string? GetText() => _text;
+
+        public void SetText(string text) => _text = text;
+
+        public bool TrySetText(string text) => false;
     }
 
     private sealed class ThrowingKeyComboSimulator : InputSimulatorBase
