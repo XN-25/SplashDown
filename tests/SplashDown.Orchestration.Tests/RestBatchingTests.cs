@@ -332,7 +332,10 @@ public class RestBatchingTests
 
         Assert.Equal(2, planner.Calls);
         Assert.Equal(1, judge.CallsCount);
-        Assert.Contains("click_element btn-save", judge.Calls[0].History);
+        Assert.Contains(
+            judge.Calls[0].History,
+            entry => entry.Contains("click_element btn-save", StringComparison.Ordinal) &&
+                     entry.Contains("notepad.exe", StringComparison.Ordinal));
         Assert.Equal("Done.", harness.Hud.LastAnswer);
         Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
         Assert.Contains(

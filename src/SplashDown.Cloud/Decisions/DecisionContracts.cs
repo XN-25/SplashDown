@@ -23,6 +23,13 @@ public enum TaskDifficulty
 }
 
 /// <summary>
+/// A screenshot from an earlier app/window kept as Judge evidence for
+/// multi-app goals: the work may have happened in a window that is now hidden
+/// behind the final one.
+/// </summary>
+public sealed record JudgeEvidenceFrame(string Label, byte[] PngBytes);
+
+/// <summary>
 /// Decision Judge boundary. Implementations must never throw for missing keys
 /// or transport failures; they return <c>WasEvaluated = false</c> instead.
 /// Both byte[] and CapturedFrame overloads are provided so callers and fakes
@@ -45,6 +52,27 @@ public interface IGoalJudge
             ct);
     }
 
+    /// <summary>
+    /// Evidence overload: earlier-window screenshots for multi-app goals.
+    /// Defaults to the plain overload so existing judges/fakes stay compatible.
+    /// </summary>
+    Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        CapturedFrame before,
+        CapturedFrame after,
+        IReadOnlyList<string>? history,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
+        CancellationToken ct = default)
+    {
+        return VerifyGoalAsync(
+            goal,
+            before?.PngBytes ?? Array.Empty<byte>(),
+            after?.PngBytes ?? Array.Empty<byte>(),
+            history,
+            milestoneFrames,
+            ct);
+    }
+
     Task<GoalJudgment> VerifyGoalAsync(
         string goal,
         byte[] beforeImage,
@@ -58,6 +86,21 @@ public interface IGoalJudge
             new CapturedFrame(afterImage ?? Array.Empty<byte>(), 0, 0, 0, 0, string.Empty),
             history,
             ct);
+    }
+
+    /// <summary>
+    /// Evidence overload for byte frames. Defaults to the plain overload so
+    /// existing judges/fakes stay compatible.
+    /// </summary>
+    Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        byte[] beforeImage,
+        byte[] afterImage,
+        IReadOnlyList<string>? history,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
+        CancellationToken ct = default)
+    {
+        return VerifyGoalAsync(goal, beforeImage, afterImage, history, ct);
     }
 
     Task<TaskDifficulty> ClassifyDifficultyAsync(

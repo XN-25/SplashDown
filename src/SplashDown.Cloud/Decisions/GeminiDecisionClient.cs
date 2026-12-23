@@ -71,11 +71,45 @@ public sealed class GeminiDecisionClient : IGoalJudge
             ct);
     }
 
+    public Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        CapturedFrame before,
+        CapturedFrame after,
+        IReadOnlyList<string>? history,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
+        CancellationToken ct = default)
+    {
+        return VerifyGoalAsync(
+            goal,
+            before?.PngBytes ?? Array.Empty<byte>(),
+            after?.PngBytes ?? Array.Empty<byte>(),
+            history,
+            milestoneFrames,
+            ct);
+    }
+
+    public Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        byte[] beforeImage,
+        byte[] afterImage,
+        IReadOnlyList<string>? history,
+        CancellationToken ct = default)
+    {
+        return VerifyGoalAsync(
+            goal,
+            beforeImage,
+            afterImage,
+            history,
+            milestoneFrames: null,
+            ct);
+    }
+
     public async Task<GoalJudgment> VerifyGoalAsync(
         string goal,
         byte[] beforeImage,
         byte[] afterImage,
         IReadOnlyList<string>? history,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
         CancellationToken ct = default)
     {
         var historyText = history is { Count: > 0 }
@@ -88,7 +122,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
             "Compare the BEFORE screenshot with the AFTER screenshot. " +
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
             "Only score high when the final result is clearly visible, not merely attempted. " +
-            "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin.";
+            "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin. " +
+            "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window (see EARLIER WINDOW screenshots and Completed steps). Do NOT reject just because an earlier app like Word is now behind the final window. Note: a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused.";
         var questions = new Dictionary<string, object>
         {
             ["goal_achieved"] = new
@@ -107,7 +142,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
                 includeAfterLabel: true,
                 questions,
                 "verify-goal",
-                ct)
+                ct,
+                milestoneFrames)
             .ConfigureAwait(false);
         if (response is null)
         {
@@ -222,7 +258,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
         bool includeAfterLabel,
         IReadOnlyDictionary<string, object> questions,
         string phase,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames = null)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -246,14 +283,39 @@ public sealed class GeminiDecisionClient : IGoalJudge
         _runLog?.RegisterSecret(apiKey);
 
         var input = new List<object> { new { type = "text", text = promptText } };
-        for (var index = 0; index < images.Count; index++)
+        if (images.Count > 0)
+        {
+            input.Add(await BuildImagePartAsync(images[0].Bytes, ct).ConfigureAwait(false));
+        }
+
+        // Up to two earlier-window screenshots between BEFORE and AFTER: the
+        // work for multi-app goals may have happened in windows that are now
+        // hidden behind the final one.
+        var milestones = (milestoneFrames ?? Array.Empty<JudgeEvidenceFrame>())
+            .Where(frame => frame is not null &&
+                            !string.IsNullOrWhiteSpace(frame.Label) &&
+                            frame.PngBytes is { Length: > 0 })
+            .Take(2)
+            .ToList();
+        foreach (var milestone in milestones)
+        {
+            input.Add(new
+            {
+                type = "text",
+                text = $"EARLIER WINDOW ({milestone.Label}):"
+            });
+            input.Add(await BuildImagePartAsync(milestone.PngBytes, ct).ConfigureAwait(false));
+        }
+
+        for (var index = 1; index < images.Count; index++)
         {
             var (bytes, _) = images[index];
-            input.Add(await BuildImagePartAsync(bytes, ct).ConfigureAwait(false));
-            if (includeAfterLabel && index == 0)
+            if (includeAfterLabel && index == images.Count - 1)
             {
                 input.Add(new { type = "text", text = "AFTER screenshot:" });
             }
+
+            input.Add(await BuildImagePartAsync(bytes, ct).ConfigureAwait(false));
         }
 
         var models = new List<string> { _primaryModel };

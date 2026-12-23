@@ -219,6 +219,57 @@ public class GeminiDecisionClientTests
     }
 
     [Fact]
+    public async Task VerifyGoalAsync_WithMilestoneFrames_IncludesEarlierWindowEvidenceAndMultiAppGuidance()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.8}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "Write the paragraph in Word and stop the timer",
+            [1, 2],
+            [3, 4],
+            ["type_text in WINWORD.EXE: \"hello\" (verified)"],
+            [
+                new JudgeEvidenceFrame("WINWORD.EXE", [9, 9]),
+                new JudgeEvidenceFrame("msedge.exe", [8, 8]),
+                new JudgeEvidenceFrame("Clock", [7, 7])
+            ],
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var input = document.RootElement.GetProperty("input");
+
+        // BEFORE + at most two EARLIER WINDOW frames + AFTER.
+        Assert.Equal(
+            4,
+            input.EnumerateArray().Count(part =>
+                part.GetProperty("type").GetString() == "image"));
+
+        var texts = input.EnumerateArray()
+            .Where(part => part.GetProperty("type").GetString() == "text")
+            .Select(part => part.GetProperty("text").GetString()!)
+            .ToList();
+        Assert.Contains("EARLIER WINDOW (WINWORD.EXE):", texts);
+        Assert.Contains("EARLIER WINDOW (msedge.exe):", texts);
+        Assert.DoesNotContain("EARLIER WINDOW (Clock):", texts);
+
+        var prompt = texts[0];
+        Assert.Contains(
+            "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Do NOT reject just because an earlier app like Word is now behind the final window",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused",
+            prompt,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task VerifyGoalAsync_Primary404_FallsBackToDecision1()
     {
         var transport = new SequenceTransport(

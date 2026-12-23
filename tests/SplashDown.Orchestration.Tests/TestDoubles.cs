@@ -410,7 +410,22 @@ internal sealed class FakeGoalJudge : IGoalJudge
 
     public List<(string Goal, byte[] Before, byte[] After, IReadOnlyList<string> History)> Calls { get; } = [];
 
+    public List<IReadOnlyList<JudgeEvidenceFrame>> MilestoneCalls { get; } = [];
+
     public int CallsCount => Calls.Count;
+
+    public Task<GoalJudgment> VerifyGoalAsync(
+        string goal,
+        byte[] beforeImage,
+        byte[] afterImage,
+        IReadOnlyList<string>? history,
+        IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
+        CancellationToken ct = default)
+    {
+        MilestoneCalls.Add(
+            milestoneFrames?.ToList() ?? new List<JudgeEvidenceFrame>());
+        return VerifyGoalAsync(goal, beforeImage, afterImage, history, ct);
+    }
 
     public Task<GoalJudgment> VerifyGoalAsync(
         string goal,

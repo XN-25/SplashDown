@@ -1688,6 +1688,86 @@ public class HybridLiveOrchestratorTests
         Assert.Equal(1, judge.CallsCount);
     }
 
+    private sealed class MilestoneWindowProvider : IWindowProvider, IForegroundWindowSource
+    {
+        public const int EdgeHwndValue = 0x100;
+        public const int WordHwndValue = 0x300;
+        public const int ClockHwndValue = 0x400;
+
+        public static readonly IntPtr EdgeHwnd = new(EdgeHwndValue);
+        public static readonly IntPtr WordHwnd = new(WordHwndValue);
+        public static readonly IntPtr ClockHwnd = new(ClockHwndValue);
+
+        public List<CapturedWindow> Windows { get; } =
+        [
+            new(EdgeHwnd, "msedge.exe", "Search - Edge", 0, 0, 640, 480),
+            new(WordHwnd, "WINWORD.EXE", "Document1 - Word", 0, 0, 640, 480),
+            new(ClockHwnd, "Clock", "Clock", 0, 0, 640, 480)
+        ];
+
+        public IntPtr Foreground { get; set; } = EdgeHwnd;
+
+        public IReadOnlyList<CapturedWindow> Enumerate() => Windows;
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public static byte MarkerFor(IntPtr hwnd) => (byte)((hwnd.ToInt64() % 200) + 1);
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var window = Windows.FirstOrDefault(item => filter(item) && item.Hwnd == Foreground) ??
+                         Windows.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            return TestData.Frame(
+                Enumerable.Repeat(MarkerFor(window.Hwnd), 16).ToArray(),
+                window.ProcessName);
+        }
+    }
+
+    [Fact]
+    public async Task LiveGoal_MultiAppRun_PassesEarlierWordWindowToJudgeOnClock()
+    {
+        var provider = new MilestoneWindowProvider();
+        var executed = 0;
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ =>
+            {
+                executed++;
+                provider.Foreground = executed == 1
+                    ? MilestoneWindowProvider.WordHwnd
+                    : MilestoneWindowProvider.ClockHwnd;
+            });
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished everywhere."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("finish the task across apps");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // Completion is judged on Clock, but the Word window the model worked
+        // in earlier is still provided as evidence.
+        var milestones = Assert.Single(judge.MilestoneCalls);
+        Assert.Contains(milestones, frame => frame.Label == "WINWORD.EXE");
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("sync-foreground", StringComparison.Ordinal) &&
+                    line.Contains("to=0x400", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task LiveGoal_NarrationWithContinuationCue_SkipsJudge()
     {

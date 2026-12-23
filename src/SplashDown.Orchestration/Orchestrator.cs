@@ -806,6 +806,46 @@ public sealed class Orchestrator : IOrchestrator
             var latestTags = initialAnnotated.Tags;
             var latestAnnotatedBytes = initialAnnotated.PngBytes;
             var latestAnnotatedMime = initialAnnotated.MimeType;
+            var milestoneFrames = new List<JudgeEvidenceFrame>();
+
+            // Snapshot the window we are leaving so the Judge can still see the
+            // work done there after switching to the final app.
+            void RememberMilestone(IntPtr oldHwnd, IntPtr newHwnd)
+            {
+                if (oldHwnd == IntPtr.Zero ||
+                    oldHwnd == newHwnd ||
+                    latestFrame?.PngBytes is not { Length: >= MinUsableTargetCaptureBytes } bytes)
+                {
+                    return;
+                }
+
+                var label = string.IsNullOrWhiteSpace(latestFrame.ProcessName)
+                    ? $"0x{oldHwnd.ToInt64():X}"
+                    : latestFrame.ProcessName;
+                milestoneFrames.RemoveAll(frame =>
+                    string.Equals(frame.Label, label, StringComparison.OrdinalIgnoreCase));
+                milestoneFrames.Add(new JudgeEvidenceFrame(label, bytes));
+                while (milestoneFrames.Count > 2)
+                {
+                    milestoneFrames.RemoveAt(0);
+                }
+            }
+
+            void RetargetTo(IntPtr newHwnd, CapturedFrame? newFrame = null)
+            {
+                if (newHwnd == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                RememberMilestone(targetHwnd, newHwnd);
+                targetHwnd = newHwnd;
+                if (newFrame is not null)
+                {
+                    latestFrame = newFrame;
+                }
+            }
+
             session = sessionTask is not null
                 ? await sessionTask.ConfigureAwait(false)
                 : await ConnectLiveSessionAsync(CreateLiveOptions(), ct)
@@ -965,7 +1005,7 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     appFocuser.EnsureForeground(alreadyOpen.Hwnd);
                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
-                    targetHwnd = alreadyOpen.Hwnd;
+                    RetargetTo(alreadyOpen.Hwnd);
 
                     groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
                     var (focusedFrame, _) = CaptureTargetWindow(targetHwnd);
@@ -990,7 +1030,9 @@ public sealed class Orchestrator : IOrchestrator
                         Verified: true);
                     RecordReceipt(focusReceipt);
                     consecutiveFailures = 0;
-                    history.Add($"{intent.ActionType} {intent.Target}");
+                    history.Add(
+                        $"{intent.ActionType} {intent.Target} " +
+                        $"(focused existing {alreadyOpen.ProcessName})");
                     actionsTaken++;
                     lastActionFailed = false;
                     anyActionVerified = true;
@@ -1054,7 +1096,7 @@ public sealed class Orchestrator : IOrchestrator
                 if (receipt.Status == ActionStatus.Success)
                 {
                     consecutiveFailures = 0;
-                    history.Add($"{intent.ActionType} {intent.Target}");
+                    history.Add(DescribeHistoryEntry(intent, receipt, latestFrame, groundings));
                     actionsTaken++;
                     lastActionFailed = false;
                     if (receipt.Verified)
@@ -1088,17 +1130,13 @@ public sealed class Orchestrator : IOrchestrator
                             "window",
                             $"retarget action={intent.ActionType} " +
                             $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
-                        targetHwnd = newHwnd;
-                        latestFrame = retargetedFrame ?? latestFrame;
+                        RetargetTo(newHwnd, retargetedFrame);
                     }
                 }
 
                 var frameUpdated = false;
                 var (after, afterHwnd) = CaptureTargetWindow(targetHwnd);
-                if (afterHwnd != IntPtr.Zero)
-                {
-                    targetHwnd = afterHwnd;
-                }
+                RetargetTo(afterHwnd);
 
                 groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
                 _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
@@ -1197,11 +1235,7 @@ public sealed class Orchestrator : IOrchestrator
             {
                 groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
                 var (freshFrame, freshHwnd) = CaptureTargetWindow(targetHwnd);
-                if (freshHwnd != IntPtr.Zero)
-                {
-                    targetHwnd = freshHwnd;
-                }
-
+                RetargetTo(freshHwnd);
                 if (freshFrame is not null)
                 {
                     latestFrame = freshFrame;
@@ -1314,6 +1348,7 @@ public sealed class Orchestrator : IOrchestrator
                                             captured,
                                             latestFrame,
                                             history,
+                                            milestoneFrames,
                                             ct)
                                         .ConfigureAwait(false);
                                 }
@@ -1485,11 +1520,7 @@ public sealed class Orchestrator : IOrchestrator
                                     if (_judge is not null)
                                     {
                                         var (judgeFrame, judgeHwnd) = CaptureTargetWindow(targetHwnd);
-                                        if (judgeHwnd != IntPtr.Zero)
-                                        {
-                                            targetHwnd = judgeHwnd;
-                                        }
-
+                                        RetargetTo(judgeHwnd);
                                         var judgeAfter = judgeFrame ?? latestFrame;
                                         GoalJudgment judgment;
                                         try
@@ -1500,6 +1531,7 @@ public sealed class Orchestrator : IOrchestrator
                                                     captured,
                                                     judgeAfter,
                                                     history,
+                                                    milestoneFrames,
                                                     ct)
                                                 .ConfigureAwait(false);
                                         }
@@ -1624,11 +1656,7 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.ConsultPlanner:
                                 {
                                     var (consultFrame, consultHwnd) = CaptureTargetWindow(targetHwnd);
-                                    if (consultHwnd != IntPtr.Zero)
-                                    {
-                                        targetHwnd = consultHwnd;
-                                    }
-
+                                    RetargetTo(consultHwnd);
                                     var consultGrounding =
                                         await _grounding.GroundAsync(ct).ConfigureAwait(false);
                                     var planned = await PlanWithBoundedRetryAsync(
@@ -1697,7 +1725,10 @@ public sealed class Orchestrator : IOrchestrator
                                     }
 
                                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
-                                    targetHwnd = matched.Hwnd;
+                                    RetargetTo(matched.Hwnd);
+                                    history.Add(
+                                        $"focus_window {matched.ProcessName}: " +
+                                        $"{Truncate(matched.Title, 40)}");
                                     await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
 
                                     await session.SendToolResponsesAsync(
@@ -2301,6 +2332,31 @@ public sealed class Orchestrator : IOrchestrator
         var failureReasons = new List<string>();
         var restHadFailure = false;
         var restAnyVerifiedSuccess = false;
+        var milestoneFrames = new List<JudgeEvidenceFrame>();
+        // Repeat detection still matches the exact "{action} {target}"
+        // signature in `history`; the Judge gets the richer entries.
+        var judgeHistory = new List<string>(history);
+
+        void RememberRestMilestone(IntPtr oldHwnd, IntPtr newHwnd, CapturedFrame? frame)
+        {
+            if (oldHwnd == IntPtr.Zero ||
+                oldHwnd == newHwnd ||
+                frame?.PngBytes is not { Length: >= MinUsableTargetCaptureBytes } bytes)
+            {
+                return;
+            }
+
+            var label = string.IsNullOrWhiteSpace(frame.ProcessName)
+                ? $"0x{oldHwnd.ToInt64():X}"
+                : frame.ProcessName;
+            milestoneFrames.RemoveAll(milestone =>
+                string.Equals(milestone.Label, label, StringComparison.OrdinalIgnoreCase));
+            milestoneFrames.Add(new JudgeEvidenceFrame(label, bytes));
+            while (milestoneFrames.Count > 2)
+            {
+                milestoneFrames.RemoveAt(0);
+            }
+        }
 
         async Task<RestCompletionDecision> DecideRestCompletionAsync(
             CapturedFrame afterFrame,
@@ -2320,7 +2376,8 @@ public sealed class Orchestrator : IOrchestrator
                         goal,
                         initialFrame ?? afterFrame,
                         afterFrame,
-                        history,
+                        judgeHistory,
+                        milestoneFrames,
                         token)
                     .ConfigureAwait(false);
             }
@@ -2635,6 +2692,7 @@ public sealed class Orchestrator : IOrchestrator
                         return;
                     }
 
+                    RememberRestMilestone(targetHwnd, nextHwnd, batchFrame);
                     targetHwnd = nextHwnd;
                     batchFrame = nextFrame;
                     batchGroundings = await _grounding
@@ -2815,6 +2873,7 @@ public sealed class Orchestrator : IOrchestrator
                             "window",
                             $"retarget action={intent.ActionType} " +
                             $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
+                        RememberRestMilestone(targetHwnd, newHwnd, batchFrame);
                         targetHwnd = newHwnd;
                     }
                 }
@@ -2825,6 +2884,8 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 history.Add(signature);
+                judgeHistory.Add(
+                    DescribeHistoryEntry(intent, receipt, batchFrame, batchGroundings));
                 executed++;
                 _runLog?.Log(
                     "step",
@@ -4154,5 +4215,42 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return value.Length <= maxLength ? value : value[..maxLength] + "…";
+    }
+
+    /// <summary>
+    /// Rich history entry for the Judge: names the app, the typed text or the
+    /// clicked control so later verification does not redo completed steps.
+    /// </summary>
+    private static string DescribeHistoryEntry(
+        ActionIntent intent,
+        ExecutionReceipt receipt,
+        CapturedFrame? frame,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        var processName = string.IsNullOrWhiteSpace(frame?.ProcessName)
+            ? "unknown"
+            : frame.ProcessName;
+        var actionType = intent.ActionType ?? "action";
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+
+        if (actionType.Contains("type", StringComparison.OrdinalIgnoreCase) ||
+            actionType.Contains("input", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = GetParameter(parameters, "text") ?? intent.Target ?? string.Empty;
+            var verified = receipt.Verified ? " (verified)" : string.Empty;
+            return $"{actionType} in {processName}: \"{Truncate(text, 80)}\"{verified}";
+        }
+
+        if (actionType.Contains("click", StringComparison.OrdinalIgnoreCase))
+        {
+            var targetName = grounding?.FirstOrDefault(element =>
+                element is not null &&
+                string.Equals(element.Id, intent.Target, StringComparison.OrdinalIgnoreCase))?.Name;
+            return string.IsNullOrWhiteSpace(targetName)
+                ? $"{actionType} {intent.Target} in {processName}"
+                : $"{actionType} {intent.Target} ({targetName}) in {processName}";
+        }
+
+        return $"{actionType} {intent.Target} in {processName}";
     }
 }
