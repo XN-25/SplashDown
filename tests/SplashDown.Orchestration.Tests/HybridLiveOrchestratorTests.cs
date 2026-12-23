@@ -1524,13 +1524,12 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_WarmSessionReusedAcrossPrompts_AndClosedOnlyOnStop()
+    public async Task LiveGoal_SecondPrompt_GetsFreshSession_AndPreviousSessionIsClosed()
     {
+        var audio = new FakeAudioPlayer();
         var harness = new Harness(
-            [
-                new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")]),
-                new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")])
-            ]);
+            [new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")])],
+            audioPlayer: audio);
         var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -1539,26 +1538,29 @@ public class HybridLiveOrchestratorTests
 
         Assert.Equal(1, harness.Factory.Created);
         Assert.Equal(1, harness.Live.ConnectCount);
-        Assert.False(harness.Live.Closed);
+        Assert.True(harness.Live.Closed);
+        Assert.True(audio.Stops >= 1);
+
+        var replacement = new FakeLiveSession();
+        replacement.Enqueue(new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")]));
+        harness.Factory.EnqueueNext(replacement);
 
         var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
         harness.Hud.RaisePrompt("second goal");
         await second;
 
-        Assert.Equal(1, harness.Factory.Created);
-        Assert.Equal(1, harness.Live.ConnectCount);
-        Assert.False(harness.Live.Closed);
-        Assert.Contains(
+        Assert.Equal(2, harness.Factory.Created);
+        Assert.Equal(1, replacement.ConnectCount);
+        Assert.True(replacement.Closed);
+        Assert.DoesNotContain(
             harness.RunLog.Lines,
-            line => line.Contains("[live] session=reused", StringComparison.Ordinal));
-        Assert.Equal(2, harness.Live.SentTexts.Count);
+            line => line.Contains("session=reused", StringComparison.Ordinal));
 
         await harness.Orchestrator.StopAsync();
-        Assert.True(harness.Live.Closed);
     }
 
     [Fact]
-    public async Task LiveGoal_GoAway_DiscardsWarmSession_SetsCooldown_AndNextPromptUsesRest()
+    public async Task LiveGoal_GoAway_SetsCooldown_AndNextPromptUsesRest()
     {
         var harness = new Harness(
             [new LiveGoAwayEvent("60s")]);
@@ -1593,7 +1595,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task ResetLiveSession_DiscardsWarmSession_SoNextPromptReconnects()
+    public async Task ResetLiveSession_IsSafeNoOp_AndNextPromptUsesFreshSession()
     {
         var harness = new Harness(
             [new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")])]);
@@ -1602,14 +1604,14 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("first goal");
         await first;
-        Assert.False(harness.Live.Closed);
+        Assert.True(harness.Live.Closed);
 
         var replacement = new FakeLiveSession();
         replacement.Enqueue(new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")]));
         harness.Factory.EnqueueNext(replacement);
 
+        // Kept for API compatibility with the bootstrapper; no warm session exists.
         harness.Orchestrator.ResetLiveSession();
-        Assert.True(harness.Live.Closed);
 
         var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
         harness.Hud.RaisePrompt("second goal");
@@ -1620,13 +1622,13 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             replacement.SentTexts,
             text => text.Contains("second goal", StringComparison.Ordinal));
+        Assert.True(replacement.Closed);
 
         await harness.Orchestrator.StopAsync();
-        Assert.True(replacement.Closed);
     }
 
     [Fact]
-    public async Task LiveGoal_ReusedSessionTransportFailure_ReconnectsOnce_AndCompletes()
+    public async Task LiveGoal_TransportFailure_DoesNotReconnect_AndFallsBackToRest()
     {
         var harness = new Harness(
             [new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")])]);
@@ -1635,39 +1637,29 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StartAsync(CancellationToken.None);
         harness.Hud.RaisePrompt("first goal");
         await first;
-        Assert.False(harness.Live.Closed);
+        Assert.True(harness.Live.Closed);
 
-        var replacement = new FakeLiveSession();
-        replacement.Enqueue(new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")]));
+        var replacement = new FakeLiveSession
+        {
+            ReceiveException = new CloudPlannerException("live transport down")
+        };
         harness.Factory.EnqueueNext(replacement);
-        harness.Live.ReceiveException = new CloudPlannerException("live transport down");
 
         var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
         harness.Hud.RaisePrompt("second goal");
         await second;
 
         Assert.Equal(2, harness.Factory.Created);
-        Assert.True(harness.Live.Closed);
         Assert.Equal(1, replacement.ConnectCount);
-        Assert.Single(replacement.SentTexts);
+        Assert.True(replacement.Closed);
         Assert.Contains(
-            "second goal",
-            replacement.SentTexts[0],
-            StringComparison.Ordinal);
-        Assert.Contains(
-            harness.RunLog.Lines,
-            line => line.Contains("[live] session=reused", StringComparison.Ordinal));
-        Assert.Contains(
-            harness.RunLog.Lines,
-            line => line.Contains(
-                "[live] reconnect reason=transport-before-action",
-                StringComparison.Ordinal));
-        Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] reconnect reason=", StringComparison.Ordinal));
 
         await harness.Orchestrator.StopAsync();
-        Assert.True(replacement.Closed);
     }
 
     [Fact]

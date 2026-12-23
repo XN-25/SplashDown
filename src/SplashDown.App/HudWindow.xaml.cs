@@ -39,6 +39,9 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double MorphDurationMs = 200;
     private const double BorderTraceSeconds = 5;
     private const double BorderTraceThickness = 1.5;
+    // Extra breathing room between the trace stroke and the pill/window edge so
+    // the rounded accent line is never sliced flat by the HWND client bounds.
+    private const double BorderTraceInset = 2;
     private const double PillRadius = 28;
     private const double SettingsPanelMaxHeight = 320;
     // Wide enough for medallion + step text (MaxWidth 220) + the 32px
@@ -652,6 +655,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             _expandedOutcome = null;
         }
+
+        // Reopening the pill must never show a stale terminal outcome (for
+        // example "Stopped." left over from a cancelled run).
+        _expandedOutcome = null;
+        ExpandedOutcomeTextBlock.Visibility = Visibility.Collapsed;
 
         TransitionTo(HudState.ExpandedInput);
         FocusWindow();
@@ -1745,7 +1753,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             _voiceRecorder.Cancel();
             ClearRunning();
-            _expandedOutcome = StatusNarrator.For(StatusPhase.Ready);
+            _expandedOutcome = null;
+            ExpandedOutcomeTextBlock.Visibility = Visibility.Collapsed;
             SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
             return;
         }
@@ -2150,7 +2159,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var radius = Math.Min(height / 2, PillRadius);
         PillBorder.CornerRadius = new CornerRadius(radius);
 
-        var inset = BorderTraceThickness / 2;
+        var inset = (BorderTraceThickness / 2) + BorderTraceInset;
         var rectWidth = Math.Max(0, width - (2 * inset));
         var rectHeight = Math.Max(0, height - (2 * inset));
         var traceRadius = Math.Max(0, radius - inset);
@@ -2466,7 +2475,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 finally
                 {
                     ClearRunning();
-                    _expandedOutcome = StatusNarrator.For(StatusPhase.Ready);
+                    _expandedOutcome = null;
+                    ExpandedOutcomeTextBlock.Visibility = Visibility.Collapsed;
                     SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
                     if (State != HudState.Collapsed)
                     {

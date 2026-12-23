@@ -64,14 +64,12 @@ public sealed class Orchestrator : IOrchestrator
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
-    private static readonly TimeSpan LiveSessionIdleTimeout = TimeSpan.FromMinutes(4);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
-    private readonly object _liveSessionSync = new();
     private readonly Queue<QueuedPrompt> _pendingPrompts = new();
     private readonly SemaphoreSlim _promptSignal = new(0);
     private readonly List<ExecutionReceipt> _receipts = new();
@@ -82,9 +80,6 @@ public sealed class Orchestrator : IOrchestrator
     private Task? _loopTask;
     private bool _started;
     private DateTimeOffset _liveCooldownUntil = DateTimeOffset.MinValue;
-    private ILiveSession? _warmLiveSession;
-    private bool _warmLiveConnected;
-    private DateTimeOffset _warmLiveLastUsed = DateTimeOffset.MinValue;
 
     public Orchestrator(
         IHud hud,
@@ -149,55 +144,17 @@ public sealed class Orchestrator : IOrchestrator
     }
 
     /// <summary>
-    /// Discards the warm Live WebSocket so the next goal reconnects with the
-    /// current key/settings. Safe to call from the UI thread.
+    /// Retained for API compatibility. Live sessions are created fresh for
+    /// every prompt, so there is no warm session left to reset.
     /// </summary>
     public void ResetLiveSession()
     {
-        _ = DiscardLiveSessionAsync(null);
     }
 
-    private async Task<(ILiveSession Session, bool Reused)> AcquireLiveSessionAsync(
+    private async Task<ILiveSession> ConnectLiveSessionAsync(
         GeminiLiveOptions options,
-        CancellationToken ct,
-        bool forceNew = false)
+        CancellationToken ct)
     {
-        ILiveSession? stale = null;
-        ILiveSession? existing;
-        lock (_liveSessionSync)
-        {
-            existing = _warmLiveSession;
-            var expired = existing is not null &&
-                          (!_warmLiveConnected ||
-                           _utcNow() - _warmLiveLastUsed > LiveSessionIdleTimeout);
-            if (forceNew || existing is null || expired)
-            {
-                if (existing is not null)
-                {
-                    stale = existing;
-                    _warmLiveSession = null;
-                    _warmLiveConnected = false;
-                }
-
-                existing = null;
-            }
-            else
-            {
-                _warmLiveLastUsed = _utcNow();
-            }
-        }
-
-        if (stale is not null)
-        {
-            await CloseAndDisposeLiveSessionAsync(stale).ConfigureAwait(false);
-        }
-
-        if (existing is not null)
-        {
-            _runLog?.Log("live", "session=reused");
-            return (existing, true);
-        }
-
         var session = _liveSessionFactory!.Create(options);
         try
         {
@@ -209,56 +166,7 @@ public sealed class Orchestrator : IOrchestrator
             throw;
         }
 
-        lock (_liveSessionSync)
-        {
-            _warmLiveSession = session;
-            _warmLiveConnected = true;
-            _warmLiveLastUsed = _utcNow();
-        }
-
-        return (session, false);
-    }
-
-    private void TouchWarmLiveSession(ILiveSession? session)
-    {
-        if (session is null)
-        {
-            return;
-        }
-
-        lock (_liveSessionSync)
-        {
-            if (ReferenceEquals(_warmLiveSession, session))
-            {
-                _warmLiveConnected = true;
-                _warmLiveLastUsed = _utcNow();
-            }
-        }
-    }
-
-    private async Task DiscardLiveSessionAsync(ILiveSession? session)
-    {
-        ILiveSession? cached = null;
-        lock (_liveSessionSync)
-        {
-            if (_warmLiveSession is not null &&
-                (session is null || ReferenceEquals(_warmLiveSession, session)))
-            {
-                cached = _warmLiveSession;
-                _warmLiveSession = null;
-                _warmLiveConnected = false;
-            }
-        }
-
-        if (session is not null && !ReferenceEquals(session, cached))
-        {
-            await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
-        }
-
-        if (cached is not null)
-        {
-            await CloseAndDisposeLiveSessionAsync(cached).ConfigureAwait(false);
-        }
+        return session;
     }
 
     private static async Task CloseAndDisposeLiveSessionAsync(ILiveSession session)
@@ -352,7 +260,6 @@ public sealed class Orchestrator : IOrchestrator
         _audioPlayer?.Stop();
         if (!_started)
         {
-            await DiscardLiveSessionAsync(null).ConfigureAwait(false);
             return;
         }
 
@@ -397,7 +304,6 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         _loopTask = null;
-        await DiscardLiveSessionAsync(null).ConfigureAwait(false);
         runCts?.Dispose();
         _runLog?.Log("stop", "orchestrator stopped");
         RaiseStatus(StatusNarrator.For(StatusPhase.Stopped));
@@ -437,6 +343,11 @@ public sealed class Orchestrator : IOrchestrator
     {
         var command = queued.Text;
         var isVoicePrompt = queued.VoicePcm is { Length: > 0 };
+
+        // A new prompt must never overlap audio still playing from the
+        // previous prompt (fresh Live session, but shared audio device).
+        _audioPlayer?.Stop();
+
         using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(loopCt);
         lock (_sync)
         {
@@ -676,7 +587,7 @@ public sealed class Orchestrator : IOrchestrator
     }
 
     private async Task DiscardPendingLiveStartupAsync(
-        Task<(ILiveSession Session, bool Reused)>? sessionTask)
+        Task<ILiveSession>? sessionTask)
     {
         if (sessionTask is null)
         {
@@ -685,8 +596,8 @@ public sealed class Orchestrator : IOrchestrator
 
         try
         {
-            var (session, _) = await sessionTask.ConfigureAwait(false);
-            await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+            var session = await sessionTask.ConfigureAwait(false);
+            await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
         }
         catch
         {
@@ -696,7 +607,7 @@ public sealed class Orchestrator : IOrchestrator
 
     private async Task CleanupPendingLiveStartupAsync(
         Task<IReadOnlyList<UIElement>>? groundingTask,
-        Task<(ILiveSession Session, bool Reused)>? sessionTask)
+        Task<ILiveSession>? sessionTask)
     {
         if (groundingTask is not null)
         {
@@ -738,7 +649,7 @@ public sealed class Orchestrator : IOrchestrator
         CapturedFrame? initialFrame = null;
         var initialHwnd = IntPtr.Zero;
         Task<IReadOnlyList<UIElement>>? groundingTask = null;
-        Task<(ILiveSession Session, bool Reused)>? sessionTask = null;
+        Task<ILiveSession>? sessionTask = null;
         Task<TaskDifficulty>? classifyTask = null;
 
         if (liveEligible)
@@ -755,11 +666,12 @@ public sealed class Orchestrator : IOrchestrator
 
             if (liveActive && initialFrame is not null)
             {
-                // Speed Pass: warm Live connect, grounding and Difficulty 2
+                // Speed Pass: Live connect, grounding and Difficulty 2
                 // classification all overlap, so startup waits for the slowest
-                // leg instead of the sum.
+                // leg instead of the sum. The session is per-prompt (never
+                // reused), so audio/context cannot leak into the next prompt.
                 groundingTask = _grounding.GroundAsync(ct);
-                sessionTask = AcquireLiveSessionAsync(CreateLiveOptions(), ct);
+                sessionTask = ConnectLiveSessionAsync(CreateLiveOptions(), ct);
             }
 
             // Decision 2: classify difficulty before the Live actor starts so
@@ -839,7 +751,7 @@ public sealed class Orchestrator : IOrchestrator
         string goal,
         TaskDifficulty difficulty,
         Task<IReadOnlyList<UIElement>>? groundingTask,
-        Task<(ILiveSession Session, bool Reused)>? sessionTask,
+        Task<ILiveSession>? sessionTask,
         CancellationToken ct,
         byte[]? initialVoicePcm = null,
         bool isVoicePrompt = false)
@@ -863,8 +775,6 @@ public sealed class Orchestrator : IOrchestrator
 
         var initialFrame = captured;
         ILiveSession? session = null;
-        var isReusedSession = false;
-        var reconnected = false;
         try
         {
             var groundings = groundingTask is not null
@@ -877,19 +787,11 @@ public sealed class Orchestrator : IOrchestrator
             var latestTags = initialAnnotated.Tags;
             var latestAnnotatedBytes = initialAnnotated.PngBytes;
             var latestAnnotatedMime = initialAnnotated.MimeType;
-            var options = CreateLiveOptions();
-            bool sessionReused;
-            if (sessionTask is not null)
-            {
-                (session, sessionReused) = await sessionTask.ConfigureAwait(false);
-            }
-            else
-            {
-                (session, sessionReused) = await AcquireLiveSessionAsync(options, ct)
+            session = sessionTask is not null
+                ? await sessionTask.ConfigureAwait(false)
+                : await ConnectLiveSessionAsync(CreateLiveOptions(), ct)
                     .ConfigureAwait(false);
-            }
 
-            isReusedSession = sessionReused;
             _runLog?.Log(
                 "live",
                 $"connected target=0x{targetHwnd.ToInt64():X} grounding={groundings.Count}");
@@ -936,9 +838,9 @@ public sealed class Orchestrator : IOrchestrator
                 string reason,
                 string? goalOverride = null)
             {
-                if (IsCooldownReason(reason) && session is not null)
+                if (session is not null)
                 {
-                    await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                    await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
                     session = null;
                 }
 
@@ -953,7 +855,7 @@ public sealed class Orchestrator : IOrchestrator
             {
                 if (session is not null)
                 {
-                    await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                    await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
                     session = null;
                 }
 
@@ -962,50 +864,6 @@ public sealed class Orchestrator : IOrchestrator
                     history,
                     targetHwnd,
                     EffectiveVoiceGoal());
-            }
-
-            async Task<bool> ReconnectReusedSessionAsync()
-            {
-                var previous = session;
-                session = null;
-                if (previous is not null)
-                {
-                    await DiscardLiveSessionAsync(previous).ConfigureAwait(false);
-                }
-
-                _runLog?.Log("live", "reconnect reason=transport-before-action");
-                try
-                {
-                    (session, _) = await AcquireLiveSessionAsync(
-                            CreateLiveOptions(),
-                            ct,
-                            forceNew: true)
-                        .ConfigureAwait(false);
-                    await SendStartupAsync().ConfigureAwait(false);
-                    TouchWarmLiveSession(session);
-                    return true;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    if (session is not null)
-                    {
-                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
-                        session = null;
-                    }
-
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _runLog?.LogException("live", ex, "phase=reconnect");
-                    if (session is not null)
-                    {
-                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
-                        session = null;
-                    }
-
-                    return false;
-                }
             }
 
             try
@@ -1019,32 +877,8 @@ public sealed class Orchestrator : IOrchestrator
             catch (Exception ex)
             {
                 var startupReason = $"{ex.GetType().Name}: {ex.Message}";
-                if (isReusedSession && !reconnected)
-                {
-                    reconnected = true;
-                    isReusedSession = false;
-                    if (await ReconnectReusedSessionAsync().ConfigureAwait(false))
-                    {
-                        // Startup succeeded on the replacement session.
-                    }
-                    else
-                    {
-                        return await FinishFallbackAsync(startupReason).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    if (session is not null)
-                    {
-                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
-                        session = null;
-                    }
-
-                    return await FinishFallbackAsync(startupReason).ConfigureAwait(false);
-                }
+                return await FinishFallbackAsync(startupReason).ConfigureAwait(false);
             }
-
-            TouchWarmLiveSession(session);
 
             var consecutiveFailures = 0;
             var nudgeSent = false;
@@ -1064,18 +898,6 @@ public sealed class Orchestrator : IOrchestrator
             var voiceTranscript = new StringBuilder();
             var turns = 0;
             var events = 0;
-
-            async Task<bool> TryReconnectIfEligibleAsync()
-            {
-                if (reconnected || !isReusedSession || anyActionAttempted)
-                {
-                    return false;
-                }
-
-                reconnected = true;
-                isReusedSession = false;
-                return await ReconnectReusedSessionAsync().ConfigureAwait(false);
-            }
 
             async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
             {
@@ -1250,7 +1072,6 @@ public sealed class Orchestrator : IOrchestrator
             LiveGoalOutcome EscalateToDoer(string reason)
             {
                 _runLog?.Log("live", $"escalate=doer reason={reason}");
-                TouchWarmLiveSession(session);
                 return new LiveGoalOutcome(
                     LiveGoalResult.FallbackToRest,
                     history,
@@ -1283,35 +1104,19 @@ public sealed class Orchestrator : IOrchestrator
                     }
                     catch (OperationCanceledException)
                     {
-                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
-                        {
-                            continue;
-                        }
-
                         return await FailTransportAsync("timeout").ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
-                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
-                        {
-                            continue;
-                        }
-
                         return await FailTransportAsync($"{ex.GetType().Name}: {ex.Message}")
                             .ConfigureAwait(false);
                     }
 
                     if (evt is null)
                     {
-                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
-                        {
-                            continue;
-                        }
-
                         return await FailTransportAsync("socket closed").ConfigureAwait(false);
                     }
 
-                    TouchWarmLiveSession(session);
                     switch (evt)
                 {
                     case LiveServerContentEvent content:
@@ -1848,11 +1653,6 @@ public sealed class Orchestrator : IOrchestrator
                 }
                 catch (Exception ex)
                 {
-                    if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
-                    {
-                        continue;
-                    }
-
                     return await FailTransportAsync($"{ex.GetType().Name}: {ex.Message}")
                         .ConfigureAwait(false);
                 }
@@ -1864,12 +1664,7 @@ public sealed class Orchestrator : IOrchestrator
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            if (session is not null)
-            {
-                await DiscardLiveSessionAsync(session).ConfigureAwait(false);
-                session = null;
-            }
-            else
+            if (session is null)
             {
                 await DiscardPendingLiveStartupAsync(sessionTask).ConfigureAwait(false);
             }
@@ -1878,12 +1673,7 @@ public sealed class Orchestrator : IOrchestrator
         }
         catch (Exception ex)
         {
-            if (session is not null)
-            {
-                await DiscardLiveSessionAsync(session).ConfigureAwait(false);
-                session = null;
-            }
-            else
+            if (session is null)
             {
                 await DiscardPendingLiveStartupAsync(sessionTask).ConfigureAwait(false);
             }
@@ -1893,6 +1683,15 @@ public sealed class Orchestrator : IOrchestrator
                 history,
                 targetHwnd,
                 EffectiveVoiceGoal());
+        }
+        finally
+        {
+            // Exactly one per-prompt session: never leave it connected.
+            if (session is not null)
+            {
+                await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
+                session = null;
+            }
         }
     }
 
