@@ -82,11 +82,13 @@ public class GeminiDecisionClientTests
         Assert.Equal(
             "image/png",
             input[1].GetProperty("mime_type").GetString());
+        Assert.Equal("medium", input[1].GetProperty("resolution").GetString());
         Assert.Equal("text", input[2].GetProperty("type").GetString());
         Assert.Equal("AFTER screenshot:", input[2].GetProperty("text").GetString());
         Assert.Equal(
             Convert.ToBase64String(after),
             input[3].GetProperty("data").GetString());
+        Assert.Equal("medium", input[3].GetProperty("resolution").GetString());
 
         // Exact Decisions API v1beta wire vocabulary: never the
         // generateContent inlineData/mimeType shape or a choices array.
@@ -105,6 +107,37 @@ public class GeminiDecisionClientTests
         Assert.DoesNotContain("decision-secret-key", allLogs, StringComparison.Ordinal);
         Assert.DoesNotContain(Convert.ToBase64String(before), allLogs, StringComparison.Ordinal);
         Assert.DoesNotContain(Convert.ToBase64String(after), allLogs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_ValidPng_EncodesMediumJpegEvidence()
+    {
+        const string validPng =
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAcSURBVDhPY/hPIWBAFyAVjBowagAIjBowGAwAAF14/C6S1TgxAAAAAElFTkSuQmCC";
+        var png = Convert.FromBase64String(validPng);
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var judgment = await client.VerifyGoalAsync(
+            "Save the note",
+            png,
+            [1, 2, 3],
+            null,
+            CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var input = document.RootElement.GetProperty("input");
+        var before = input[1];
+        Assert.Equal("image/jpeg", before.GetProperty("mime_type").GetString());
+        Assert.Equal("medium", before.GetProperty("resolution").GetString());
+        var encoded = Convert.FromBase64String(before.GetProperty("data").GetString()!);
+        Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF }, encoded[..3]);
+        // Undecodable synthetic bytes keep the PNG fallback.
+        var after = input[3];
+        Assert.Equal("image/png", after.GetProperty("mime_type").GetString());
+        Assert.Equal(Convert.ToBase64String(new byte[] { 1, 2, 3 }), after.GetProperty("data").GetString());
     }
 
     [Fact]

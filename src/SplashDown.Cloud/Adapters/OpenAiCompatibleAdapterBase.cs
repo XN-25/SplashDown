@@ -90,10 +90,11 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
         {
             foreach (var screenshot in request.Screenshots)
             {
+                var mimeType = ScreenshotCompressor.DetectMimeType(screenshot, "image/png");
                 content.Add(new
                 {
                     type = "image_url",
-                    image_url = new { url = $"data:image/png;base64,{Convert.ToBase64String(screenshot)}" }
+                    image_url = new { url = $"data:{mimeType};base64,{Convert.ToBase64String(screenshot)}" }
                 });
             }
         }

@@ -561,6 +561,8 @@
                                 x:Name="CloseButton"
                                 AutomationProperties.Name="Close"
                                 Click="CloseButton_Click"
+                                ToolTipService.ToolTip="Close"
+                                ToolTipService.Placement="Top"
                                 VerticalAlignment="Center"
                                 Style="{StaticResource HudIconButtonStyle}"
                                 Visibility="Collapsed">

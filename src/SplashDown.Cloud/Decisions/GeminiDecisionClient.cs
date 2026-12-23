@@ -325,10 +325,7 @@ public sealed class GeminiDecisionClient : IGoalJudge
     {
         ct.ThrowIfCancellationRequested();
         var (bytes, mimeType) = await ScreenshotCompressor
-            .CompressIfNeededAsync(
-                imageBytes,
-                "image/png",
-                ScreenshotCompressor.DefaultThresholdBytes)
+            .EncodeForDecisionAsync(imageBytes, ct)
             .ConfigureAwait(false);
         return new
         {
@@ -336,7 +333,10 @@ public sealed class GeminiDecisionClient : IGoalJudge
             // inline base64 data, never Gemini generateContent inlineData.
             type = "image",
             data = Convert.ToBase64String(bytes ?? Array.Empty<byte>()),
-            mime_type = mimeType
+            mime_type = mimeType,
+            // Decision 2 accepts a per-image cost/quality hint; medium pairs
+            // with the max-1280px quality-72 JPEG evidence encoding.
+            resolution = "medium"
         };
     }
 

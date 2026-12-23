@@ -1,5 +1,8 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using SplashDown.Core.Models;
 using SplashDown.Screen;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 
 namespace SplashDown.Screen.Tests;
 
@@ -257,6 +260,113 @@ public class SetOfMarksAnnotatorTests
 
         Assert.Same(synthetic, annotated.PngBytes);
         Assert.Equal("save", Assert.Single(annotated.Tags).Element.Id);
+    }
+
+    [Fact]
+    public async Task AnnotateToJpegAsync_WithRealPng_ReturnsJpegAndTags()
+    {
+        const int width = 320;
+        const int height = 200;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var png = PngEncoder.EncodeRgba(rgba, width, height);
+        var frame = Frame(0, 0, width, height, png);
+        var elements = new List<UIElement>
+        {
+            Element("save", "Save", "ControlType.Button", 20, 20, 100, 40)
+        };
+
+        var annotated = await SetOfMarksAnnotator.AnnotateToJpegAsync(frame, elements);
+
+        var tag = Assert.Single(annotated.Tags);
+        Assert.Equal(1, tag.Tag);
+        Assert.Equal("save", tag.Element.Id);
+        Assert.Equal("image/jpeg", annotated.MimeType);
+        Assert.True(annotated.PngBytes.Length > 3);
+        Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF }, annotated.PngBytes[..3]);
+        Assert.False(png.AsSpan().SequenceEqual(annotated.PngBytes));
+    }
+
+    [Fact]
+    public async Task AnnotateToJpegAsync_WidePng_DownscalesToMax1280Width()
+    {
+        const int width = 1600;
+        const int height = 100;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var png = PngEncoder.EncodeRgba(rgba, width, height);
+        var frame = Frame(0, 0, width, height, png);
+        var elements = new List<UIElement>
+        {
+            Element("save", "Save", "ControlType.Button", 20, 20, 100, 40)
+        };
+
+        var annotated = await SetOfMarksAnnotator.AnnotateToJpegAsync(frame, elements);
+
+        Assert.Equal("image/jpeg", annotated.MimeType);
+        var dimensions = await DecodeDimensionsAsync(annotated.PngBytes);
+        Assert.Equal((uint)1280, dimensions.Width);
+        Assert.Equal((uint)80, dimensions.Height);
+    }
+
+    [Fact]
+    public async Task AnnotateToJpegAsync_InvalidPng_FallsBackToOriginalPngBytes()
+    {
+        var synthetic = new byte[] { 1, 2, 3 };
+        var frame = Frame(png: synthetic);
+        var elements = new List<UIElement>
+        {
+            Element("save", "Save", "ControlType.Button", 10, 10, 100, 30)
+        };
+
+        var annotated = await SetOfMarksAnnotator.AnnotateToJpegAsync(frame, elements);
+
+        Assert.Same(synthetic, annotated.PngBytes);
+        Assert.Equal("image/png", annotated.MimeType);
+        Assert.Equal("save", Assert.Single(annotated.Tags).Element.Id);
+    }
+
+    [Fact]
+    public void DownscaleRgba_BoxAveragesPixelsAndKeepsAspectRatio()
+    {
+        // 4x2 image: left half red, right half blue.
+        var source = new byte[4 * 2 * 4];
+        for (var y = 0; y < 2; y++)
+        {
+            for (var x = 0; x < 4; x++)
+            {
+                var offset = ((y * 4) + x) * 4;
+                source[offset] = x < 2 ? (byte)255 : (byte)0;
+                source[offset + 1] = 0;
+                source[offset + 2] = x < 2 ? (byte)0 : (byte)255;
+                source[offset + 3] = 255;
+            }
+        }
+
+        var (scaled, width, height) = SetOfMarksAnnotator.DownscaleRgba(source, 4, 2, 2);
+
+        Assert.Equal(2, width);
+        Assert.Equal(1, height);
+        Assert.Equal(255, scaled[0]);
+        Assert.Equal(0, scaled[2]);
+        Assert.Equal(0, scaled[4]);
+        Assert.Equal(255, scaled[6]);
+    }
+
+    private static async Task<(uint Width, uint Height)> DecodeDimensionsAsync(byte[] bytes)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(bytes);
+            await writer.StoreAsync();
+            await writer.FlushAsync();
+            writer.DetachStream();
+        }
+
+        stream.Seek(0);
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+        return (decoder.PixelWidth, decoder.PixelHeight);
     }
 
     private static void AssertPixel(

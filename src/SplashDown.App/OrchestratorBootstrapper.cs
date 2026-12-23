@@ -489,6 +489,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         if (_inner is Orchestrator orchestrator)
         {
             orchestrator.ResetLiveCooldown();
+            orchestrator.ResetLiveSession();
         }
 
         _runLog.Log(

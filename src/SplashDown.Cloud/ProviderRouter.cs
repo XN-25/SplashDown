@@ -13,7 +13,9 @@ public interface IProviderModel
 /// Ordered, provider-agnostic planner. The first adapter that returns at least
 /// one safe intent wins. Rate limits, transport failures and malformed output
 /// advance the fallback chain; if every adapter fails the caller receives a
-/// safe noop instead of an exception.
+/// safe noop instead of an exception. When every active provider fails
+/// retryably, cooled-down providers are retried once as a last resort so a
+/// recent throttle never locks the user out of a working provider.
 /// </summary>
 public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 {
@@ -112,15 +114,13 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 
         var now = _utcNow();
         var useCooldown = !request.IsDiagnosticPing;
-        var candidates = BuildCandidates(useCooldown, now);
+        var candidates = BuildCandidates(useCooldown, now, out var cooledDown);
         var failedRetryably = new List<IProviderAdapter>();
 
-        for (var index = 0; index < candidates.Count; index++)
+        async Task<PlannerResponse?> TryCandidateAsync(
+            IProviderAdapter adapter,
+            IProviderAdapter? nextAdapter)
         {
-            var adapter = candidates[index];
-            var nextAdapter = index + 1 < candidates.Count ? candidates[index + 1] : null;
-            ct.ThrowIfCancellationRequested();
-
             var adapterRequest = effectiveRequest;
             if (!adapter.Capabilities.SupportsImages)
             {
@@ -131,7 +131,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                     _runLog?.Log(
                         "router",
                         $"skip {Describe(adapter)} reason=no-grounding-for-text-only-model");
-                    continue;
+                    return null;
                 }
 
                 adapterRequest = effectiveRequest with
@@ -211,6 +211,45 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                     "router",
                     ex,
                     $"provider={adapter.ProviderId} fallback={(nextAdapter is null ? "none" : "next")}");
+                return null;
+            }
+        }
+
+        for (var index = 0; index < candidates.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var adapter = candidates[index];
+            var nextAdapter = index + 1 < candidates.Count ? candidates[index + 1] : null;
+            var response = await TryCandidateAsync(adapter, nextAdapter).ConfigureAwait(false);
+            if (response is not null)
+            {
+                return response;
+            }
+        }
+
+        // Every active provider failed retryably. Before giving up, give the
+        // cooled-down providers one last chance (users should never be locked
+        // out of a working provider just because it was recently throttled).
+        if (useCooldown && failedRetryably.Count > 0 && cooledDown.Count > 0)
+        {
+            _runLog?.Log(
+                "router",
+                $"all active failed; last-resort retry of cooled-down " +
+                $"{string.Join(',', cooledDown.Select(Describe))}");
+
+            for (var index = 0; index < cooledDown.Count; index++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var adapter = cooledDown[index];
+                var nextAdapter = index + 1 < cooledDown.Count
+                    ? cooledDown[index + 1]
+                    : null;
+                var response = await TryCandidateAsync(adapter, nextAdapter).ConfigureAwait(false);
+                if (response is not null)
+                {
+                    ClearCooldown(adapter);
+                    return response;
+                }
             }
         }
 
@@ -220,8 +259,10 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 
     private IReadOnlyList<IProviderAdapter> BuildCandidates(
         bool useCooldown,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        out List<IProviderAdapter> cooledDown)
     {
+        cooledDown = new List<IProviderAdapter>();
         if (!useCooldown)
         {
             return _adapters.ToArray();
@@ -242,10 +283,10 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             candidates = _adapters
                 .Where(adapter => !_cooldowns.ContainsKey(Describe(adapter)))
                 .ToList();
-            skipped = _adapters
+            cooledDown = _adapters
                 .Where(adapter => _cooldowns.ContainsKey(Describe(adapter)))
-                .Select(Describe)
                 .ToList();
+            skipped = cooledDown.Select(Describe).ToList();
 
             if (candidates.Count == 0)
             {
@@ -254,6 +295,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                 _runLog?.Log("router", "all providers in cooldown; clearing cooldowns");
                 _cooldowns.Clear();
                 candidates = _adapters.ToList();
+                cooledDown.Clear();
                 skipped.Clear();
             }
         }
@@ -267,6 +309,19 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         }
 
         return candidates;
+    }
+
+    private void ClearCooldown(IProviderAdapter adapter)
+    {
+        lock (_cooldownSync)
+        {
+            if (!_cooldowns.Remove(Describe(adapter)))
+            {
+                return;
+            }
+        }
+
+        _runLog?.Log("router", $"cooldown cleared for {Describe(adapter)}");
     }
 
     private void PinFallbackCooldown(

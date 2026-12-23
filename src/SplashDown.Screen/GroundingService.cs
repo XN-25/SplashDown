@@ -76,15 +76,17 @@ public sealed class GroundingService
 
         ct.ThrowIfCancellationRequested();
 
-        var uia = _uiaGrounder.Ground(target.Hwnd);
+        // UIA (COM tree walk) and OCR (WinRT decoder) are independent over the
+        // same captured frame; run them together so startup latency is the
+        // slower of the two instead of the sum. UIA is synchronous so it runs
+        // on a worker thread while OCR maps asynchronously.
+        var uiaTask = Task.Run(() => _uiaGrounder.Ground(target.Hwnd));
+        var ocrTask = _screenMapper.MapAsync(frame.PngBytes);
+        await Task.WhenAll(uiaTask, ocrTask).ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
 
-        var ocr = await _screenMapper.MapAsync(frame.PngBytes).ConfigureAwait(false);
-
-        ct.ThrowIfCancellationRequested();
-
-        var merged = _merger.Merge(uia, ocr);
+        var merged = _merger.Merge(uiaTask.Result, ocrTask.Result);
         return (frame, merged);
     }
 

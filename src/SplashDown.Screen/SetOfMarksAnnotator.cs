@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Runtime.InteropServices.WindowsRuntime;
 using SplashDown.Core.Models;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
@@ -7,7 +9,10 @@ namespace SplashDown.Screen;
 
 public sealed record TaggedElement(int Tag, UIElement Element);
 
-public sealed record AnnotatedFrame(byte[] PngBytes, IReadOnlyList<TaggedElement> Tags);
+public sealed record AnnotatedFrame(
+    byte[] PngBytes,
+    IReadOnlyList<TaggedElement> Tags,
+    string MimeType = "image/png");
 
 /// <summary>
 /// Numbered Set-of-Marks overlay: selects up to 50 useful grounded elements,
@@ -19,6 +24,8 @@ public sealed record AnnotatedFrame(byte[] PngBytes, IReadOnlyList<TaggedElement
 public static class SetOfMarksAnnotator
 {
     public const int MaxTags = 80;
+    public const int MaxJpegWidth = 1280;
+    public const int JpegQuality = 72;
 
     private const int BorderThickness = 2;
     private const double GiantWrapperRatio = 0.70;
@@ -230,10 +237,59 @@ public static class SetOfMarksAnnotator
         return new AnnotatedFrame(annotated ?? frame.PngBytes, tags);
     }
 
-    private static async Task<byte[]?> TryAnnotatePngAsync(
-        byte[] pngBytes,
+    /// <summary>
+    /// Annotates the captured frame and encodes it as compact JPEG (max 1280px
+    /// wide, quality 72) for the Live session and REST planners. Decode/encode
+    /// failures fall back to the annotated PNG, then to the original bytes.
+    /// </summary>
+    public static async Task<AnnotatedFrame> AnnotateToJpegAsync(
         CapturedFrame frame,
-        IReadOnlyList<TaggedElement> tags)
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        ct.ThrowIfCancellationRequested();
+
+        var tags = SelectTags(frame, grounding);
+        if (frame.PngBytes is null or { Length: 0 } || tags.Count == 0)
+        {
+            return new AnnotatedFrame(frame.PngBytes ?? Array.Empty<byte>(), tags);
+        }
+
+        byte[]? jpeg = null;
+        try
+        {
+            jpeg = await TryAnnotateJpegAsync(frame.PngBytes, frame, tags).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Headless hosts and synthetic test bytes may not have a usable
+            // WIC codec; fall through to the PNG path.
+            jpeg = null;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (jpeg is { Length: > 0 })
+        {
+            return new AnnotatedFrame(jpeg, tags, "image/jpeg");
+        }
+
+        byte[]? png = null;
+        try
+        {
+            png = await TryAnnotatePngAsync(frame.PngBytes, frame, tags).ConfigureAwait(false);
+        }
+        catch
+        {
+            png = null;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new AnnotatedFrame(png ?? frame.PngBytes, tags, "image/png");
+    }
+
+    private static async Task<(byte[] Rgba, int Width, int Height)?> TryDecodePngAsync(
+        byte[] pngBytes)
     {
         if (!HasPngSignature(pngBytes))
         {
@@ -269,8 +325,147 @@ public static class SetOfMarksAnnotator
             return null;
         }
 
+        return (rgba, pixelWidth, pixelHeight);
+    }
+
+    private static async Task<byte[]?> TryAnnotatePngAsync(
+        byte[] pngBytes,
+        CapturedFrame frame,
+        IReadOnlyList<TaggedElement> tags)
+    {
+        var decoded = await TryDecodePngAsync(pngBytes).ConfigureAwait(false);
+        if (decoded is null)
+        {
+            return null;
+        }
+
+        var (rgba, pixelWidth, pixelHeight) = decoded.Value;
         DrawTags(rgba, pixelWidth, pixelHeight, frame, tags);
         return PngEncoder.EncodeRgba(rgba, pixelWidth, pixelHeight);
+    }
+
+    private static async Task<byte[]?> TryAnnotateJpegAsync(
+        byte[] pngBytes,
+        CapturedFrame frame,
+        IReadOnlyList<TaggedElement> tags)
+    {
+        var decoded = await TryDecodePngAsync(pngBytes).ConfigureAwait(false);
+        if (decoded is null)
+        {
+            return null;
+        }
+
+        var (rgba, pixelWidth, pixelHeight) = decoded.Value;
+        DrawTags(rgba, pixelWidth, pixelHeight, frame, tags);
+
+        var scaled = DownscaleRgba(rgba, pixelWidth, pixelHeight, MaxJpegWidth);
+        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(
+            scaled.Rgba.AsBuffer(),
+            BitmapPixelFormat.Rgba8,
+            scaled.Width,
+            scaled.Height,
+            BitmapAlphaMode.Straight);
+
+        using var output = new InMemoryRandomAccessStream();
+        var properties = new List<KeyValuePair<string, BitmapTypedValue>>
+        {
+            new(
+                "ImageQuality",
+                new BitmapTypedValue(JpegQuality / 100f, PropertyType.Single))
+        };
+        var encoder = await BitmapEncoder.CreateAsync(
+            BitmapEncoder.JpegEncoderId,
+            output,
+            properties);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync();
+
+        var size = output.Size;
+        if (size == 0 || size > int.MaxValue)
+        {
+            return null;
+        }
+
+        output.Seek(0);
+        var bytes = new byte[(int)size];
+        using var reader = new DataReader(output.GetInputStreamAt(0));
+        await reader.LoadAsync((uint)size);
+        reader.ReadBytes(bytes);
+        return bytes;
+    }
+
+    /// <summary>
+    /// Box-filter downscale so the annotated frame sent to models never exceeds
+    /// <paramref name="maxWidth"/> pixels wide. Pure and testable offline.
+    /// </summary>
+    internal static (byte[] Rgba, int Width, int Height) DownscaleRgba(
+        byte[] rgba,
+        int sourceWidth,
+        int sourceHeight,
+        int maxWidth)
+    {
+        ArgumentNullException.ThrowIfNull(rgba);
+        if (sourceWidth <= 0 || sourceHeight <= 0 || maxWidth <= 0)
+        {
+            return (rgba, sourceWidth, sourceHeight);
+        }
+
+        if (sourceWidth <= maxWidth)
+        {
+            return (rgba, sourceWidth, sourceHeight);
+        }
+
+        var targetWidth = maxWidth;
+        var targetHeight = Math.Max(
+            1,
+            (int)Math.Round(
+                sourceHeight * (double)maxWidth / sourceWidth,
+                MidpointRounding.AwayFromZero));
+        var target = new byte[checked(targetWidth * targetHeight * 4)];
+
+        for (var dy = 0; dy < targetHeight; dy++)
+        {
+            var y0 = (int)((long)dy * sourceHeight / targetHeight);
+            var y1 = (int)(((long)(dy + 1) * sourceHeight + targetHeight - 1) / targetHeight);
+            y0 = Math.Clamp(y0, 0, sourceHeight - 1);
+            y1 = Math.Clamp(Math.Max(y1, y0 + 1), 0, sourceHeight);
+
+            for (var dx = 0; dx < targetWidth; dx++)
+            {
+                var x0 = (int)((long)dx * sourceWidth / targetWidth);
+                var x1 = (int)(((long)(dx + 1) * sourceWidth + targetWidth - 1) / targetWidth);
+                x0 = Math.Clamp(x0, 0, sourceWidth - 1);
+                x1 = Math.Clamp(Math.Max(x1, x0 + 1), 0, sourceWidth);
+
+                int red = 0, green = 0, blue = 0, alpha = 0;
+                var count = 0;
+                for (var sy = y0; sy < y1; sy++)
+                {
+                    for (var sx = x0; sx < x1; sx++)
+                    {
+                        var sourceOffset = ((sy * sourceWidth) + sx) * 4;
+                        red += rgba[sourceOffset];
+                        green += rgba[sourceOffset + 1];
+                        blue += rgba[sourceOffset + 2];
+                        alpha += rgba[sourceOffset + 3];
+                        count++;
+                    }
+                }
+
+                if (count == 0)
+                {
+                    continue;
+                }
+
+                var targetOffset = ((dy * targetWidth) + dx) * 4;
+                target[targetOffset] = (byte)(red / count);
+                target[targetOffset + 1] = (byte)(green / count);
+                target[targetOffset + 2] = (byte)(blue / count);
+                target[targetOffset + 3] = (byte)(alpha / count);
+            }
+        }
+
+        return (target, targetWidth, targetHeight);
     }
 
     /// <summary>

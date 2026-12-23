@@ -102,6 +102,153 @@ public class ProviderRouterCooldownTests
     }
 
     [Fact]
+    public async Task LastResortRetry_WhenActiveFallbackFails_TriesCooledDownProviderOnce()
+    {
+        var now = Start;
+        var attempt = 0;
+        var primary = FakeProviderAdapter.Capture(
+            "gemini",
+            _ =>
+            {
+                attempt++;
+                if (attempt == 1)
+                {
+                    throw new CloudPlannerHttpException(503, "503");
+                }
+
+                return new PlannerResponse(
+                    new[]
+                    {
+                        new ActionIntent
+                        {
+                            ActionType = "click_element",
+                            Target = "btn-primary",
+                            Parameters = new Dictionary<string, string>()
+                        }
+                    },
+                    false,
+                    null);
+            });
+        var fallbackAttempt = 0;
+        var fallback = FakeProviderAdapter.Capture(
+            "groq",
+            _ =>
+            {
+                fallbackAttempt++;
+                if (fallbackAttempt >= 2)
+                {
+                    throw new CloudPlannerHttpException(503, "503");
+                }
+
+                return new PlannerResponse(
+                    new[]
+                    {
+                        new ActionIntent
+                        {
+                            ActionType = "click_element",
+                            Target = "btn-fallback",
+                            Parameters = new Dictionary<string, string>()
+                        }
+                    },
+                    false,
+                    null);
+            });
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { primary, fallback },
+            runLog: runLog,
+            utcNow: () => now,
+            fallbackCooldown: TimeSpan.FromMinutes(5));
+
+        var first = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal("btn-fallback", first.Intents[0].Target);
+        Assert.Equal(1, primary.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+
+        // Gemini is cooled down; active Groq fails, so the cooled Gemini is
+        // retried last-resort and recovers (clearing its cooldown).
+        var second = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal("btn-primary", second.Intents[0].Target);
+        Assert.Equal(2, primary.CallCount);
+        Assert.Equal(2, fallback.CallCount);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains(
+                "all active failed; last-resort retry of cooled-down gemini/gemini-model",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("cooldown cleared for gemini/gemini-model", StringComparison.Ordinal));
+
+        // Primary is active again on the next call.
+        var third = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal("btn-primary", third.Intents[0].Target);
+        Assert.Equal(3, primary.CallCount);
+        Assert.Equal(2, fallback.CallCount);
+    }
+
+    [Fact]
+    public async Task LastResortRetry_WhenCooledDownAlsoFails_ReturnsNoop()
+    {
+        var now = Start;
+        var primary = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerHttpException(503, "503"));
+        var fallbackCall = 0;
+        var fallback = FakeProviderAdapter.Capture(
+            "groq",
+            _ =>
+            {
+                fallbackCall++;
+                if (fallbackCall == 1)
+                {
+                    return new PlannerResponse(
+                        new[]
+                        {
+                            new ActionIntent
+                            {
+                                ActionType = "click_element",
+                                Target = "btn-fallback",
+                                Parameters = new Dictionary<string, string>()
+                            }
+                        },
+                        false,
+                        null);
+                }
+
+                throw new CloudPlannerHttpException(503, "503");
+            });
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { primary, fallback },
+            runLog: runLog,
+            utcNow: () => now,
+            fallbackCooldown: TimeSpan.FromMinutes(5));
+
+        // First call fails primary retryably and succeeds through fallback,
+        // pinning primary's cooldown.
+        var first = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal("btn-fallback", first.Intents[0].Target);
+        Assert.Equal(1, primary.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+
+        // Active fallback fails and the cooled-down last-resort retry fails
+        // too, so the router returns a noop instead of throwing.
+        var second = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Empty(second.Intents.Where(intent => intent.ActionType != "noop"));
+        Assert.Equal(2, primary.CallCount);
+        Assert.Equal(2, fallback.CallCount);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains(
+                "all active failed; last-resort retry of cooled-down gemini/gemini-model",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("all providers failed; returning noop", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task DiagnosticPing_BypassesCooldown()
     {
         var now = Start;

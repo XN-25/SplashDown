@@ -68,4 +68,67 @@ public class HudOutcomeTests
             expected,
             HudOutcome.ShouldShowMicButton(expandedInput, isRunning, voiceEnabled));
     }
+
+    [Theory]
+    [InlineData(false, false, null, "Close")]
+    [InlineData(true, false, true, "Stop")]
+    [InlineData(false, true, true, "Stop")]
+    [InlineData(true, true, true, "Stop")]
+    [InlineData(false, false, false, "Close")]
+    public void CloseButtonLabel_IsStopWhileRunningOrRecording_ElseClose(
+        bool isRunning,
+        bool isRecording,
+        bool? showsStop,
+        string expected)
+    {
+        if (showsStop is { } stop)
+        {
+            Assert.Equal(stop, HudOutcome.IsStopState(isRunning, isRecording));
+        }
+
+        Assert.Equal(expected, HudOutcome.CloseButtonLabel(isRunning, isRecording));
+        if (expected == HudOutcome.StopAutomationName)
+        {
+            Assert.Equal("Stop", HudOutcome.StopAutomationName);
+        }
+        else
+        {
+            Assert.Equal("Close", HudOutcome.CloseAutomationName);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, true)]
+    public void ShouldShowCloseButton_StaysVisibleWhileRunningOrRecordingWhenCollapsed(
+        bool collapsed,
+        bool isRunning,
+        bool isRecording,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            HudOutcome.ShouldShowCloseButton(collapsed, isRunning, isRecording));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, true, false)]
+    public void CloseButtonAction_CancelsRecordingFirst_ElseStopsRun(
+        bool isRecording,
+        bool isRunning,
+        bool expectedCancelRecording,
+        bool expectedStopRun)
+    {
+        Assert.Equal(
+            expectedCancelRecording,
+            HudOutcome.ShouldCancelRecordingOnClose(isRecording));
+        Assert.Equal(
+            expectedStopRun,
+            HudOutcome.ShouldStopRunOnClose(isRunning, isRecording));
+    }
 }

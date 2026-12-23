@@ -4,39 +4,98 @@ namespace SplashDown.Automation;
 
 public class DefaultProcessLauncher : IProcessLauncher
 {
+    private readonly AppPathResolver _resolver;
+    private readonly Func<ProcessStartInfo, Process?> _start;
+
+    public DefaultProcessLauncher(
+        AppPathResolver? resolver = null,
+        Func<ProcessStartInfo, Process?>? start = null)
+    {
+        _resolver = resolver ?? new AppPathResolver();
+        _start = start ?? (startInfo => Process.Start(startInfo));
+    }
+
     public Task<bool> LaunchAsync(string appName)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(appName);
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = appName,
-            UseShellExecute = true
-        };
-
-        var process = Process.Start(startInfo);
-        return Task.FromResult(process is not null);
+        return LaunchCoreAsync(appName, Array.Empty<string>());
     }
 
     public Task<bool> LaunchAsync(string appName, IReadOnlyList<string> args)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(appName);
         ArgumentNullException.ThrowIfNull(args);
+        return LaunchCoreAsync(appName, args);
+    }
 
-        // No shell: the executable is started directly and arguments are passed
-        // as discrete entries, never concatenated into a command line by us.
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = appName,
-            UseShellExecute = false
-        };
+    private Task<bool> LaunchCoreAsync(string appName, IReadOnlyList<string> args)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(appName);
+        var trimmed = appName.Trim();
 
-        foreach (var arg in args)
+        ProcessStartInfo startInfo;
+        if (args.Count == 0 && IsVettedProtocolUri(trimmed))
         {
-            startInfo.ArgumentList.Add(arg);
+            // Shell activation is restricted to vetted protocol URIs with no
+            // arguments (for example ms-settings: or https://). No raw shell
+            // command string is ever constructed.
+            startInfo = new ProcessStartInfo
+            {
+                FileName = trimmed,
+                UseShellExecute = true
+            };
+        }
+        else
+        {
+            // Resolve executable names through App Paths (Office and other
+            // apps not on PATH) and start the executable directly with
+            // discrete arguments, never through a shell.
+            var fileName = _resolver.TryResolve(trimmed, out var resolved)
+                ? resolved
+                : trimmed;
+            startInfo = new ProcessStartInfo
+            {
+                FileName = fileName,
+                UseShellExecute = false
+            };
+
+            foreach (var arg in args)
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
         }
 
-        var process = Process.Start(startInfo);
+        var process = _start(startInfo);
         return Task.FromResult(process is not null);
+    }
+
+    /// <summary>
+    /// Only ms-settings: and absolute http(s):// URIs may use shell activation.
+    /// </summary>
+    public static bool IsVettedProtocolUri(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > 2048 ||
+            trimmed.Any(char.IsWhiteSpace) ||
+            trimmed.Any(char.IsControl))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return !string.IsNullOrEmpty(uri.Host);
+        }
+
+        return string.Equals(uri.Scheme, "ms-settings", StringComparison.OrdinalIgnoreCase);
     }
 }

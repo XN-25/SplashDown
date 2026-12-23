@@ -14,6 +14,46 @@ public readonly record struct HudExpandedInputState(string? ExpandedOutcome, str
 public static class HudOutcome
 {
     public const string DefaultAutomationName = "Outcome";
+    public const string StopAutomationName = "Stop";
+    public const string CloseAutomationName = "Close";
+
+    /// <summary>Running tasks and active voice recordings expose a Stop action.</summary>
+    public static bool IsStopState(bool isRunning, bool isRecording)
+    {
+        return isRunning || isRecording;
+    }
+
+    /// <summary>Automation name and tooltip for the pill's close/stop button.</summary>
+    public static string CloseButtonLabel(bool isRunning, bool isRecording)
+    {
+        return IsStopState(isRunning, isRecording)
+            ? StopAutomationName
+            : CloseAutomationName;
+    }
+
+    /// <summary>
+    /// The close/stop button stays visible while a task or recording is active
+    /// even when the pill is collapsed, so work can always be cancelled.
+    /// </summary>
+    public static bool ShouldShowCloseButton(
+        bool collapsed,
+        bool isRunning,
+        bool isRecording)
+    {
+        return !collapsed || IsStopState(isRunning, isRecording);
+    }
+
+    /// <summary>An active recording is cancelled before any run stop.</summary>
+    public static bool ShouldCancelRecordingOnClose(bool isRecording)
+    {
+        return isRecording;
+    }
+
+    /// <summary>An active run without a recording raises a stop request.</summary>
+    public static bool ShouldStopRunOnClose(bool isRunning, bool isRecording)
+    {
+        return isRunning && !isRecording;
+    }
 
     /// <summary>A non-empty prompt should flip the pill to running immediately.</summary>
     public static bool ShouldStartRunningOnSubmit(string? prompt)

@@ -151,13 +151,19 @@ internal sealed class FakeGrounding : IGroundingService
 
     public List<UIElement> Elements { get; }
     public int Calls { get; private set; }
+    public Func<CancellationToken, Task>? BeforeGroundAsync { get; set; }
 
-    public Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         _log?.Add("ground");
         Calls++;
-        return Task.FromResult<IReadOnlyList<UIElement>>(Elements);
+        if (BeforeGroundAsync is not null)
+        {
+            await BeforeGroundAsync(ct).ConfigureAwait(false);
+        }
+
+        return Elements;
     }
 }
 
@@ -427,8 +433,15 @@ internal sealed class FakeGoalJudge : IGoalJudge
     {
         ct.ThrowIfCancellationRequested();
         ClassifiedGoals.Add(goal);
+        if (ClassifyHandler is not null)
+        {
+            return ClassifyHandler(goal, frameImage, ct);
+        }
+
         return Task.FromResult(Difficulty);
     }
+
+    public Func<string, byte[], CancellationToken, Task<TaskDifficulty>>? ClassifyHandler { get; set; }
 
     public TaskDifficulty Difficulty { get; set; } = TaskDifficulty.Simple;
 

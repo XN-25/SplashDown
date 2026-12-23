@@ -1,0 +1,205 @@
+using System.Diagnostics;
+
+namespace SplashDown.Automation.Tests;
+
+public class AppPathResolverTests
+{
+    private static AppPathResolver Resolver(
+        Dictionary<string, string?> registry,
+        params string[] existingFiles)
+    {
+        var files = new HashSet<string>(existingFiles, StringComparer.OrdinalIgnoreCase);
+        return new AppPathResolver(
+            exeName => registry.TryGetValue(exeName, out var value) ? value : null,
+            path => files.Contains(path));
+    }
+
+    [Fact]
+    public void TryResolve_OfficeAlias_MapsThroughAppPathsRegistry()
+    {
+        const string winword = @"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
+        var registry = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WINWORD.EXE"] = winword
+        };
+        var resolver = Resolver(registry, winword);
+
+        Assert.True(resolver.TryResolve("word", out var path));
+        Assert.Equal(winword, path);
+
+        Assert.True(resolver.TryResolve("WINWORD.EXE", out var direct));
+        Assert.Equal(winword, direct);
+    }
+
+    [Fact]
+    public void TryResolve_BareName_AppendsExeAndStripsQuotes()
+    {
+        const string excel = @"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE";
+        var registry = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["EXCEL.EXE"] = "\"" + excel + "\""
+        };
+        var resolver = Resolver(registry, excel);
+
+        Assert.True(resolver.TryResolve("EXCEL", out var path));
+        Assert.Equal(excel, path);
+    }
+
+    [Fact]
+    public void TryResolve_MissingRegistryEntryOrMissingFile_ReturnsFalse()
+    {
+        const string missing = @"C:\Program Files\App\missing.exe";
+        var registry = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["missing.exe"] = missing
+        };
+        var resolver = Resolver(registry);
+
+        Assert.False(resolver.TryResolve("missing.exe", out var path));
+        Assert.Equal(string.Empty, path);
+        Assert.False(resolver.TryResolve("unknown", out _));
+        Assert.False(resolver.TryResolve("   ", out _));
+        Assert.False(resolver.TryResolve(null, out _));
+    }
+
+    [Fact]
+    public void TryResolve_RejectsNonExeRelativeAndArgumentBearingRegistryValues()
+    {
+        var registry = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["script.exe"] = @"C:\Apps\script.cmd",
+            ["relative.exe"] = @"Apps\relative.exe",
+            ["withargs.exe"] = @"""C:\Apps\withargs.exe"" /q"
+        };
+        var resolver = Resolver(
+            registry,
+            @"C:\Apps\script.cmd",
+            @"Apps\relative.exe",
+            @"C:\Apps\withargs.exe");
+
+        Assert.False(resolver.TryResolve("script.exe", out _));
+        Assert.False(resolver.TryResolve("relative.exe", out _));
+        Assert.False(resolver.TryResolve("withargs.exe", out _));
+    }
+
+    [Fact]
+    public void TryResolve_RootedExistingExe_PassesThroughWithoutRegistry()
+    {
+        const string exe = @"C:\Apps\notepad.exe";
+        var registryReads = 0;
+        var resolver = new AppPathResolver(
+            _ =>
+            {
+                registryReads++;
+                return null;
+            },
+            path => string.Equals(path, exe, StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(resolver.TryResolve(exe, out var path));
+        Assert.Equal(exe, path);
+        Assert.Equal(0, registryReads);
+        Assert.False(resolver.TryResolve(@"C:\Apps\missing.exe", out _));
+    }
+
+    [Fact]
+    public async Task LaunchAsync_ResolvedAlias_UsesDirectStartAndDiscreteArguments()
+    {
+        const string winword = @"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
+        var resolver = Resolver(
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["WINWORD.EXE"] = winword
+            },
+            winword);
+        var starts = new List<ProcessStartInfo>();
+        var launcher = new DefaultProcessLauncher(
+            resolver,
+            info =>
+            {
+                starts.Add(info);
+                return new Process();
+            });
+
+        var launched = await launcher.LaunchAsync("word", ["/q", "report.docx"]);
+
+        Assert.True(launched);
+        var info = Assert.Single(starts);
+        Assert.Equal(winword, info.FileName);
+        Assert.False(info.UseShellExecute);
+        Assert.Equal(new[] { "/q", "report.docx" }, info.ArgumentList);
+        Assert.Equal(string.Empty, info.Arguments);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_UnknownBareName_FallsBackToDirectStartWithoutShell()
+    {
+        var resolver = Resolver(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
+        var starts = new List<ProcessStartInfo>();
+        var launcher = new DefaultProcessLauncher(
+            resolver,
+            info =>
+            {
+                starts.Add(info);
+                return new Process();
+            });
+
+        await launcher.LaunchAsync("notepad.exe");
+
+        var info = Assert.Single(starts);
+        Assert.Equal("notepad.exe", info.FileName);
+        Assert.False(info.UseShellExecute);
+        Assert.Empty(info.ArgumentList);
+    }
+
+    [Theory]
+    [InlineData("ms-settings:display")]
+    [InlineData("https://example.com")]
+    [InlineData("http://localhost:8080/path")]
+    public async Task LaunchAsync_VettedProtocolUriWithoutArgs_UsesShellExecute(string uri)
+    {
+        var launcher = new DefaultProcessLauncher(
+            Resolver(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)),
+            info =>
+            {
+                Assert.Equal(uri, info.FileName);
+                Assert.True(info.UseShellExecute);
+                Assert.Empty(info.ArgumentList);
+                return new Process();
+            });
+
+        Assert.True(await launcher.LaunchAsync(uri));
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("file:///C:/Windows/System32/calc.exe")]
+    [InlineData("https://example.com evil")]
+    public async Task LaunchAsync_UnsafeOrInvalidUri_NeverUsesShellExecute(string uri)
+    {
+        var launcher = new DefaultProcessLauncher(
+            Resolver(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)),
+            info =>
+            {
+                Assert.Equal(uri, info.FileName);
+                Assert.False(info.UseShellExecute);
+                return new Process();
+            });
+
+        Assert.True(await launcher.LaunchAsync(uri));
+    }
+
+    [Fact]
+    public async Task LaunchAsync_VettedUriWithArguments_DoesNotUseShellExecute()
+    {
+        var launcher = new DefaultProcessLauncher(
+            Resolver(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)),
+            info =>
+            {
+                Assert.False(info.UseShellExecute);
+                Assert.Equal(new[] { "arg" }, info.ArgumentList);
+                return new Process();
+            });
+
+        Assert.True(await launcher.LaunchAsync("https://example.com", ["arg"]));
+    }
+}

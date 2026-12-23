@@ -64,12 +64,14 @@ public sealed class Orchestrator : IOrchestrator
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan LiveSessionIdleTimeout = TimeSpan.FromMinutes(4);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
 
     private readonly object _sync = new();
     private readonly object _receiptsSync = new();
+    private readonly object _liveSessionSync = new();
     private readonly Queue<QueuedPrompt> _pendingPrompts = new();
     private readonly SemaphoreSlim _promptSignal = new(0);
     private readonly List<ExecutionReceipt> _receipts = new();
@@ -80,6 +82,9 @@ public sealed class Orchestrator : IOrchestrator
     private Task? _loopTask;
     private bool _started;
     private DateTimeOffset _liveCooldownUntil = DateTimeOffset.MinValue;
+    private ILiveSession? _warmLiveSession;
+    private bool _warmLiveConnected;
+    private DateTimeOffset _warmLiveLastUsed = DateTimeOffset.MinValue;
 
     public Orchestrator(
         IHud hud,
@@ -141,6 +146,140 @@ public sealed class Orchestrator : IOrchestrator
     public void ResetLiveCooldown()
     {
         _liveCooldownUntil = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// Discards the warm Live WebSocket so the next goal reconnects with the
+    /// current key/settings. Safe to call from the UI thread.
+    /// </summary>
+    public void ResetLiveSession()
+    {
+        _ = DiscardLiveSessionAsync(null);
+    }
+
+    private async Task<(ILiveSession Session, bool Reused)> AcquireLiveSessionAsync(
+        GeminiLiveOptions options,
+        CancellationToken ct,
+        bool forceNew = false)
+    {
+        ILiveSession? stale = null;
+        ILiveSession? existing;
+        lock (_liveSessionSync)
+        {
+            existing = _warmLiveSession;
+            var expired = existing is not null &&
+                          (!_warmLiveConnected ||
+                           _utcNow() - _warmLiveLastUsed > LiveSessionIdleTimeout);
+            if (forceNew || existing is null || expired)
+            {
+                if (existing is not null)
+                {
+                    stale = existing;
+                    _warmLiveSession = null;
+                    _warmLiveConnected = false;
+                }
+
+                existing = null;
+            }
+            else
+            {
+                _warmLiveLastUsed = _utcNow();
+            }
+        }
+
+        if (stale is not null)
+        {
+            await CloseAndDisposeLiveSessionAsync(stale).ConfigureAwait(false);
+        }
+
+        if (existing is not null)
+        {
+            _runLog?.Log("live", "session=reused");
+            return (existing, true);
+        }
+
+        var session = _liveSessionFactory!.Create(options);
+        try
+        {
+            await session.ConnectAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
+            throw;
+        }
+
+        lock (_liveSessionSync)
+        {
+            _warmLiveSession = session;
+            _warmLiveConnected = true;
+            _warmLiveLastUsed = _utcNow();
+        }
+
+        return (session, false);
+    }
+
+    private void TouchWarmLiveSession(ILiveSession? session)
+    {
+        if (session is null)
+        {
+            return;
+        }
+
+        lock (_liveSessionSync)
+        {
+            if (ReferenceEquals(_warmLiveSession, session))
+            {
+                _warmLiveConnected = true;
+                _warmLiveLastUsed = _utcNow();
+            }
+        }
+    }
+
+    private async Task DiscardLiveSessionAsync(ILiveSession? session)
+    {
+        ILiveSession? cached = null;
+        lock (_liveSessionSync)
+        {
+            if (_warmLiveSession is not null &&
+                (session is null || ReferenceEquals(_warmLiveSession, session)))
+            {
+                cached = _warmLiveSession;
+                _warmLiveSession = null;
+                _warmLiveConnected = false;
+            }
+        }
+
+        if (session is not null && !ReferenceEquals(session, cached))
+        {
+            await CloseAndDisposeLiveSessionAsync(session).ConfigureAwait(false);
+        }
+
+        if (cached is not null)
+        {
+            await CloseAndDisposeLiveSessionAsync(cached).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task CloseAndDisposeLiveSessionAsync(ILiveSession session)
+    {
+        try
+        {
+            await session.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Session already gone.
+        }
+
+        try
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Disposal is best-effort.
+        }
     }
 
     /// <summary>
@@ -213,6 +352,7 @@ public sealed class Orchestrator : IOrchestrator
         _audioPlayer?.Stop();
         if (!_started)
         {
+            await DiscardLiveSessionAsync(null).ConfigureAwait(false);
             return;
         }
 
@@ -257,6 +397,7 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         _loopTask = null;
+        await DiscardLiveSessionAsync(null).ConfigureAwait(false);
         runCts?.Dispose();
         _runLog?.Log("stop", "orchestrator stopped");
         RaiseStatus(StatusNarrator.For(StatusPhase.Stopped));
@@ -503,6 +644,75 @@ public sealed class Orchestrator : IOrchestrator
     /// Chooses the hybrid Live actor when eligible, otherwise the REST planner.
     /// Any Live failure falls back to REST so the user's goal still completes.
     /// </summary>
+    private static GeminiLiveOptions CreateLiveOptions()
+    {
+        return new GeminiLiveOptions
+        {
+            Tools = SplashDownLiveTools.CreateHybridTools(),
+            SystemInstruction = SplashDownLiveTools.BuildHybridSystemInstruction()
+        };
+    }
+
+    private async Task<TaskDifficulty> ClassifyDifficultySafeAsync(
+        string goal,
+        CapturedFrame frame,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await _judge!
+                .ClassifyDifficultyAsync(goal, frame, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _runLog?.LogException("judge", ex, "phase=classify-difficulty");
+            return TaskDifficulty.Simple;
+        }
+    }
+
+    private async Task DiscardPendingLiveStartupAsync(
+        Task<(ILiveSession Session, bool Reused)>? sessionTask)
+    {
+        if (sessionTask is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var (session, _) = await sessionTask.ConfigureAwait(false);
+            await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The pending connect already failed or was cancelled.
+        }
+    }
+
+    private async Task CleanupPendingLiveStartupAsync(
+        Task<IReadOnlyList<UIElement>>? groundingTask,
+        Task<(ILiveSession Session, bool Reused)>? sessionTask)
+    {
+        if (groundingTask is not null)
+        {
+            try
+            {
+                await groundingTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                // The cancelled startup task owns its own failure.
+            }
+        }
+
+        await DiscardPendingLiveStartupAsync(sessionTask).ConfigureAwait(false);
+    }
+
     private async Task ProcessCloudGoalAsync(
         string goal,
         CancellationToken ct,
@@ -523,32 +733,55 @@ public sealed class Orchestrator : IOrchestrator
             return;
         }
 
-        // Decision 2: classify difficulty before the Live actor starts so Hard
-        // goals get explicit explore guidance and a tighter fail threshold.
-        // Voice goals have no transcript yet and are classified after Live.
+        var liveActive = liveEligible && _utcNow() >= _liveCooldownUntil;
         var difficulty = TaskDifficulty.Simple;
-        if (!isVoicePrompt && _judge is not null && _liveSessionFactory is not null)
+        CapturedFrame? initialFrame = null;
+        var initialHwnd = IntPtr.Zero;
+        Task<IReadOnlyList<UIElement>>? groundingTask = null;
+        Task<(ILiveSession Session, bool Reused)>? sessionTask = null;
+        Task<TaskDifficulty>? classifyTask = null;
+
+        if (liveEligible)
         {
-            var (initialFrame, _) = CaptureTargetWindow(IntPtr.Zero);
-            if (initialFrame is not null)
+            var needsCapture = liveActive || (!isVoicePrompt && _judge is not null);
+            if (needsCapture)
             {
-                try
+                (initialFrame, initialHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                if (liveActive)
                 {
-                    difficulty = await _judge
-                        .ClassifyDifficultyAsync(goal, initialFrame, ct)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _runLog?.LogException("judge", ex, "phase=classify-difficulty");
+                    LogCapture("live", initialFrame, initialHwnd);
                 }
             }
 
-            _runLog?.Log("judge", $"difficulty={difficulty}");
+            if (liveActive && initialFrame is not null)
+            {
+                // Speed Pass: warm Live connect, grounding and Difficulty 2
+                // classification all overlap, so startup waits for the slowest
+                // leg instead of the sum.
+                groundingTask = _grounding.GroundAsync(ct);
+                sessionTask = AcquireLiveSessionAsync(CreateLiveOptions(), ct);
+            }
+
+            // Decision 2: classify difficulty before the Live actor starts so
+            // Hard goals get explicit explore guidance and a tighter fail
+            // threshold. Voice goals have no transcript yet and are classified
+            // after Live; non-Live goals skip the extra round trip entirely.
+            if (!isVoicePrompt && _judge is not null && initialFrame is not null)
+            {
+                classifyTask = ClassifyDifficultySafeAsync(goal, initialFrame, ct);
+                try
+                {
+                    difficulty = await classifyTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    await CleanupPendingLiveStartupAsync(groundingTask, sessionTask)
+                        .ConfigureAwait(false);
+                    throw;
+                }
+
+                _runLog?.Log("judge", $"difficulty={difficulty}");
+            }
         }
 
         var effectiveGoal = difficulty == TaskDifficulty.Hard
@@ -561,7 +794,7 @@ public sealed class Orchestrator : IOrchestrator
             return;
         }
 
-        if (_utcNow() < _liveCooldownUntil)
+        if (!liveActive)
         {
             _runLog?.Log("live", "cooldown active; using REST planner");
             await ProcessRestGoalAsync(effectiveGoal, ct).ConfigureAwait(false);
@@ -569,8 +802,12 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var outcome = await TryRunLiveHybridGoalAsync(
+                initialFrame,
+                initialHwnd,
                 effectiveGoal,
                 difficulty,
+                groundingTask,
+                sessionTask,
                 ct,
                 initialVoicePcm,
                 isVoicePrompt)
@@ -597,14 +834,24 @@ public sealed class Orchestrator : IOrchestrator
     /// SafetyPolicy -> ActionExecutor -> SettleWatcher -> verification.
     /// </summary>
     private async Task<LiveGoalOutcome> TryRunLiveHybridGoalAsync(
+        CapturedFrame? captured,
+        IntPtr targetHwnd,
         string goal,
         TaskDifficulty difficulty,
+        Task<IReadOnlyList<UIElement>>? groundingTask,
+        Task<(ILiveSession Session, bool Reused)>? sessionTask,
         CancellationToken ct,
         byte[]? initialVoicePcm = null,
         bool isVoicePrompt = false)
     {
-        var (captured, targetHwnd) = CaptureTargetWindow(IntPtr.Zero);
-        LogCapture("live", captured, targetHwnd);
+        var history = new List<string>();
+        string? EffectiveVoiceGoal() =>
+            isVoicePrompt
+                ? (string.IsNullOrWhiteSpace(goal)
+                    ? "Complete the user's voice command shown on screen."
+                    : goal)
+                : null;
+
         if (captured is null)
         {
             var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
@@ -614,67 +861,190 @@ public sealed class Orchestrator : IOrchestrator
             return new LiveGoalOutcome(LiveGoalResult.TerminalHandled);
         }
 
-        var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
-        var latestFrame = captured;
-        var history = new List<string>();
-        var options = new GeminiLiveOptions
-        {
-            Tools = SplashDownLiveTools.CreateHybridTools(),
-            SystemInstruction = SplashDownLiveTools.BuildHybridSystemInstruction()
-        };
-
+        var initialFrame = captured;
         ILiveSession? session = null;
-        string? EffectiveVoiceGoal() =>
-            isVoicePrompt
-                ? (string.IsNullOrWhiteSpace(goal)
-                    ? "Complete the user's voice command shown on screen."
-                    : goal)
-                : null;
-
+        var isReusedSession = false;
+        var reconnected = false;
         try
         {
-            session = _liveSessionFactory!.Create(options);
-            await session.ConnectAsync(ct).ConfigureAwait(false);
+            var groundings = groundingTask is not null
+                ? await groundingTask.ConfigureAwait(false)
+                : await _grounding.GroundAsync(ct).ConfigureAwait(false);
+            var initialAnnotated = await SetOfMarksAnnotator
+                .AnnotateToJpegAsync(initialFrame, groundings, ct)
+                .ConfigureAwait(false);
+            var latestFrame = initialFrame;
+            var latestTags = initialAnnotated.Tags;
+            var latestAnnotatedBytes = initialAnnotated.PngBytes;
+            var latestAnnotatedMime = initialAnnotated.MimeType;
+            var options = CreateLiveOptions();
+            bool sessionReused;
+            if (sessionTask is not null)
+            {
+                (session, sessionReused) = await sessionTask.ConfigureAwait(false);
+            }
+            else
+            {
+                (session, sessionReused) = await AcquireLiveSessionAsync(options, ct)
+                    .ConfigureAwait(false);
+            }
+
+            isReusedSession = sessionReused;
             _runLog?.Log(
                 "live",
                 $"connected target=0x{targetHwnd.ToInt64():X} grounding={groundings.Count}");
 
-            IReadOnlyList<TaggedElement> latestTags = Array.Empty<TaggedElement>();
-            byte[] latestAnnotatedBytes = captured.PngBytes ?? Array.Empty<byte>();
-            var initialAnnotated = await SetOfMarksAnnotator
-                .AnnotateAsync(captured, groundings, ct)
-                .ConfigureAwait(false);
-            latestTags = initialAnnotated.Tags;
-            latestAnnotatedBytes = initialAnnotated.PngBytes;
-
             var framesSent = 0;
-            if (captured.PngBytes is { Length: > 0 })
+            async Task SendStartupAsync()
             {
-                await SendLiveFrameAsync(session, latestAnnotatedBytes, ct).ConfigureAwait(false);
-                framesSent++;
-            }
-
-            await session
-                .SendClientTextAsync(
-                    BuildLiveContext(goal, captured, groundings, latestTags),
-                    true,
-                    ct)
-                .ConfigureAwait(false);
-
-            if (initialVoicePcm is { Length: > 0 })
-            {
-                const int voiceChunkBytes = 32 * 1024;
-                for (var offset = 0; offset < initialVoicePcm.Length; offset += voiceChunkBytes)
+                framesSent = 0;
+                if (initialFrame.PngBytes is { Length: > 0 })
                 {
-                    var length = Math.Min(voiceChunkBytes, initialVoicePcm.Length - offset);
-                    var chunk = new byte[length];
-                    Array.Copy(initialVoicePcm, offset, chunk, 0, length);
-                    await session.SendAudioChunkAsync(chunk, ct: ct).ConfigureAwait(false);
+                    await SendLiveFrameAsync(
+                            session!,
+                            latestAnnotatedBytes,
+                            latestAnnotatedMime,
+                            ct)
+                        .ConfigureAwait(false);
+                    framesSent++;
                 }
 
-                await session.SendAudioStreamEndAsync(ct).ConfigureAwait(false);
-                _runLog?.Log("live", $"voice-input sent bytes={initialVoicePcm.Length}");
+                await session!
+                    .SendClientTextAsync(
+                        BuildLiveContext(goal, initialFrame, groundings, latestTags),
+                        true,
+                        ct)
+                    .ConfigureAwait(false);
+
+                if (initialVoicePcm is { Length: > 0 })
+                {
+                    const int voiceChunkBytes = 32 * 1024;
+                    for (var offset = 0; offset < initialVoicePcm.Length; offset += voiceChunkBytes)
+                    {
+                        var length = Math.Min(voiceChunkBytes, initialVoicePcm.Length - offset);
+                        var chunk = new byte[length];
+                        Array.Copy(initialVoicePcm, offset, chunk, 0, length);
+                        await session.SendAudioChunkAsync(chunk, ct: ct).ConfigureAwait(false);
+                    }
+
+                    await session.SendAudioStreamEndAsync(ct).ConfigureAwait(false);
+                    _runLog?.Log("live", $"voice-input sent bytes={initialVoicePcm.Length}");
+                }
             }
+
+            async Task<LiveGoalOutcome> FinishFallbackAsync(
+                string reason,
+                string? goalOverride = null)
+            {
+                if (IsCooldownReason(reason) && session is not null)
+                {
+                    await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                    session = null;
+                }
+
+                return FallbackToRest(
+                    reason,
+                    history,
+                    targetHwnd,
+                    goalOverride ?? EffectiveVoiceGoal());
+            }
+
+            async Task<LiveGoalOutcome> FailTransportAsync(string reason)
+            {
+                if (session is not null)
+                {
+                    await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                    session = null;
+                }
+
+                return FallbackToRest(
+                    reason,
+                    history,
+                    targetHwnd,
+                    EffectiveVoiceGoal());
+            }
+
+            async Task<bool> ReconnectReusedSessionAsync()
+            {
+                var previous = session;
+                session = null;
+                if (previous is not null)
+                {
+                    await DiscardLiveSessionAsync(previous).ConfigureAwait(false);
+                }
+
+                _runLog?.Log("live", "reconnect reason=transport-before-action");
+                try
+                {
+                    (session, _) = await AcquireLiveSessionAsync(
+                            CreateLiveOptions(),
+                            ct,
+                            forceNew: true)
+                        .ConfigureAwait(false);
+                    await SendStartupAsync().ConfigureAwait(false);
+                    TouchWarmLiveSession(session);
+                    return true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    if (session is not null)
+                    {
+                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                        session = null;
+                    }
+
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _runLog?.LogException("live", ex, "phase=reconnect");
+                    if (session is not null)
+                    {
+                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                        session = null;
+                    }
+
+                    return false;
+                }
+            }
+
+            try
+            {
+                await SendStartupAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var startupReason = $"{ex.GetType().Name}: {ex.Message}";
+                if (isReusedSession && !reconnected)
+                {
+                    reconnected = true;
+                    isReusedSession = false;
+                    if (await ReconnectReusedSessionAsync().ConfigureAwait(false))
+                    {
+                        // Startup succeeded on the replacement session.
+                    }
+                    else
+                    {
+                        return await FinishFallbackAsync(startupReason).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    if (session is not null)
+                    {
+                        await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                        session = null;
+                    }
+
+                    return await FinishFallbackAsync(startupReason).ConfigureAwait(false);
+                }
+            }
+
+            TouchWarmLiveSession(session);
 
             var consecutiveFailures = 0;
             var nudgeSent = false;
@@ -694,6 +1064,18 @@ public sealed class Orchestrator : IOrchestrator
             var voiceTranscript = new StringBuilder();
             var turns = 0;
             var events = 0;
+
+            async Task<bool> TryReconnectIfEligibleAsync()
+            {
+                if (reconnected || !isReusedSession || anyActionAttempted)
+                {
+                    return false;
+                }
+
+                reconnected = true;
+                isReusedSession = false;
+                return await ReconnectReusedSessionAsync().ConfigureAwait(false);
+            }
 
             async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
             {
@@ -815,10 +1197,11 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     latestFrame = after;
                     var annotated = await SetOfMarksAnnotator
-                        .AnnotateAsync(after, groundings, ct)
+                        .AnnotateToJpegAsync(after, groundings, ct)
                         .ConfigureAwait(false);
                     latestTags = annotated.Tags;
                     latestAnnotatedBytes = annotated.PngBytes;
+                    latestAnnotatedMime = annotated.MimeType;
                     frameUpdated = true;
                 }
 
@@ -854,7 +1237,11 @@ public sealed class Orchestrator : IOrchestrator
                     latestAnnotatedBytes is { Length: > 0 } &&
                     framesSent < MaxLiveFrames)
                 {
-                    await SendLiveFrameAsync(session!, latestAnnotatedBytes, ct)
+                    await SendLiveFrameAsync(
+                            session!,
+                            latestAnnotatedBytes,
+                            latestAnnotatedMime,
+                            ct)
                         .ConfigureAwait(false);
                     framesSent++;
                 }
@@ -863,6 +1250,7 @@ public sealed class Orchestrator : IOrchestrator
             LiveGoalOutcome EscalateToDoer(string reason)
             {
                 _runLog?.Log("live", $"escalate=doer reason={reason}");
+                TouchWarmLiveSession(session);
                 return new LiveGoalOutcome(
                     LiveGoalResult.FallbackToRest,
                     history,
@@ -879,37 +1267,52 @@ public sealed class Orchestrator : IOrchestrator
             while (turns < MaxLiveTurns && events < MaxLiveEvents)
             {
                 events++;
-                using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                turnCts.CancelAfter(LiveTurnTimeout);
-
-                LiveServerEvent? evt;
                 try
                 {
-                    evt = await session.ReceiveEventAsync(turnCts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (OperationCanceledException)
-                {
-                    return FallbackToRest("timeout", history, targetHwnd, EffectiveVoiceGoal());
-                }
-                catch (Exception ex)
-                {
-                    return FallbackToRest(
-                        $"{ex.GetType().Name}: {ex.Message}",
-                        history,
-                        targetHwnd,
-                        EffectiveVoiceGoal());
-                }
+                    using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    turnCts.CancelAfter(LiveTurnTimeout);
 
-                if (evt is null)
-                {
-                    return FallbackToRest("socket closed", history, targetHwnd, EffectiveVoiceGoal());
-                }
+                    LiveServerEvent? evt;
+                    try
+                    {
+                        evt = await session.ReceiveEventAsync(turnCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
+                        {
+                            continue;
+                        }
 
-                switch (evt)
+                        return await FailTransportAsync("timeout").ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        return await FailTransportAsync($"{ex.GetType().Name}: {ex.Message}")
+                            .ConfigureAwait(false);
+                    }
+
+                    if (evt is null)
+                    {
+                        if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        return await FailTransportAsync("socket closed").ConfigureAwait(false);
+                    }
+
+                    TouchWarmLiveSession(session);
+                    switch (evt)
                 {
                     case LiveServerContentEvent content:
                     {
@@ -1127,16 +1530,18 @@ public sealed class Orchestrator : IOrchestrator
                                             {
                                                 latestFrame = judgeFrame;
                                                 var annotated = await SetOfMarksAnnotator
-                                                    .AnnotateAsync(judgeFrame, groundings, ct)
+                                                    .AnnotateToJpegAsync(judgeFrame, groundings, ct)
                                                     .ConfigureAwait(false);
                                                 latestTags = annotated.Tags;
                                                 latestAnnotatedBytes = annotated.PngBytes;
+                                                latestAnnotatedMime = annotated.MimeType;
                                                 if (latestAnnotatedBytes is { Length: > 0 } &&
                                                     framesSent < MaxLiveFrames)
                                                 {
                                                     await SendLiveFrameAsync(
                                                             session,
                                                             latestAnnotatedBytes,
+                                                            latestAnnotatedMime,
                                                             ct)
                                                         .ConfigureAwait(false);
                                                     framesSent++;
@@ -1429,53 +1834,65 @@ public sealed class Orchestrator : IOrchestrator
                     case LiveGoAwayEvent:
                         turns++;
                         _runLog?.Log("live", "goAway");
-                        return FallbackToRest("goAway", history, targetHwnd, EffectiveVoiceGoal());
+                        return await FinishFallbackAsync("goAway").ConfigureAwait(false);
 
                     default:
                         // LiveSetupComplete, tool-call cancellations and unknown
                         // frames are stream noise and must not consume a turn.
                         break;
                 }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    if (await TryReconnectIfEligibleAsync().ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    return await FailTransportAsync($"{ex.GetType().Name}: {ex.Message}")
+                        .ConfigureAwait(false);
+                }
             }
 
             return turns >= MaxLiveTurns
-                ? FallbackToRest("turn limit", history, targetHwnd, EffectiveVoiceGoal())
-                : FallbackToRest("event limit", history, targetHwnd, EffectiveVoiceGoal());
+                ? await FailTransportAsync("turn limit").ConfigureAwait(false)
+                : await FailTransportAsync("event limit").ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (session is not null)
+            {
+                await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                session = null;
+            }
+            else
+            {
+                await DiscardPendingLiveStartupAsync(sessionTask).ConfigureAwait(false);
+            }
+
             throw;
         }
         catch (Exception ex)
         {
+            if (session is not null)
+            {
+                await DiscardLiveSessionAsync(session).ConfigureAwait(false);
+                session = null;
+            }
+            else
+            {
+                await DiscardPendingLiveStartupAsync(sessionTask).ConfigureAwait(false);
+            }
+
             return FallbackToRest(
                 $"{ex.GetType().Name}: {ex.Message}",
                 history,
                 targetHwnd,
                 EffectiveVoiceGoal());
-        }
-        finally
-        {
-            if (session is not null)
-            {
-                try
-                {
-                    await session.CloseAsync(CancellationToken.None).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Session already gone.
-                }
-
-                try
-                {
-                    await session.DisposeAsync().ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Disposal is best-effort.
-                }
-            }
         }
     }
 
@@ -1654,16 +2071,17 @@ public sealed class Orchestrator : IOrchestrator
 
     private static async Task SendLiveFrameAsync(
         ILiveSession session,
-        byte[] pngBytes,
+        byte[] imageBytes,
+        string mimeType,
         CancellationToken ct)
     {
-        var (bytes, mimeType) = await ScreenshotCompressor
+        var (bytes, actualMime) = await ScreenshotCompressor
             .CompressIfNeededAsync(
-                pngBytes,
-                "image/png",
+                imageBytes,
+                mimeType,
                 ScreenshotCompressor.LiveThresholdBytes)
             .ConfigureAwait(false);
-        await session.SendImageFrameAsync(bytes, mimeType, ct).ConfigureAwait(false);
+        await session.SendImageFrameAsync(bytes, actualMime, ct).ConfigureAwait(false);
     }
 
     private enum RestCompletionDecision
@@ -1804,7 +2222,7 @@ public sealed class Orchestrator : IOrchestrator
             // REST planners also get a Set-of-Marks annotated screenshot so
             // their element ids and visible tags stay in sync.
             var annotatedPlanning = await SetOfMarksAnnotator
-                .AnnotateAsync(captured, groundings, ct)
+                .AnnotateToJpegAsync(captured, groundings, ct)
                 .ConfigureAwait(false);
             var planningFrame = captured with { PngBytes = annotatedPlanning.PngBytes };
 
@@ -2184,7 +2602,7 @@ public sealed class Orchestrator : IOrchestrator
         var rescueFrame = fresh ?? frame;
         var rescueGrounding = await _grounding.GroundAsync(ct).ConfigureAwait(false);
         var annotated = await SetOfMarksAnnotator
-            .AnnotateAsync(rescueFrame, rescueGrounding, ct)
+            .AnnotateToJpegAsync(rescueFrame, rescueGrounding, ct)
             .ConfigureAwait(false);
 
         _runLog?.Log("rescue", "invoking gemini-4-hydrogen after failures=2");
@@ -2484,18 +2902,8 @@ public sealed class Orchestrator : IOrchestrator
                 "settle",
                 $"status={observation?.Status.ToString() ?? "null"} " +
                 $"elapsedMs={observation?.ElapsedMs ?? 0} note=\"{observation?.Note ?? string.Empty}\"");
-            if (_minPostActionSettle > TimeSpan.Zero &&
-                (observation?.ElapsedMs ?? 0) < 150)
-            {
-                // Production settle watcher has no frame source and returns
-                // immediately; give the target app time to repaint before
-                // the re-capture and verification step. Launching an app needs
-                // a little longer before its window exists.
-                var delayMs = AlwaysRetargetsAfterAction(intent)
-                    ? Math.Max(_minPostActionSettle.TotalMilliseconds, 700)
-                    : _minPostActionSettle.TotalMilliseconds;
-                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), ct).ConfigureAwait(false);
-            }
+            await WaitForPostActionSettleAsync(intent, observation, targetHwnd, ct)
+                .ConfigureAwait(false);
 
             ct.ThrowIfCancellationRequested();
         }
@@ -2605,6 +3013,74 @@ public sealed class Orchestrator : IOrchestrator
             mechanism,
             error,
             verification.Success);
+    }
+
+    private async Task WaitForPostActionSettleAsync(
+        ActionIntent intent,
+        ScreenObservation? observation,
+        IntPtr targetHwnd,
+        CancellationToken ct)
+    {
+        if (_minPostActionSettle <= TimeSpan.Zero ||
+            (observation?.ElapsedMs ?? 0) >= 150)
+        {
+            return;
+        }
+
+        // Production's settle watcher has no frame source and returns
+        // immediately; give the target app time to repaint before the
+        // re-capture and verification step. Launching an app needs a little
+        // longer before its window exists, so poll for the new foreground
+        // window in ~100ms slices instead of always sleeping the full cap.
+        var capMs = AlwaysRetargetsAfterAction(intent)
+            ? Math.Max(_minPostActionSettle.TotalMilliseconds, 700)
+            : _minPostActionSettle.TotalMilliseconds;
+        if (capMs <= 0)
+        {
+            return;
+        }
+
+        const double pollMs = 100;
+        var waitsForNewWindow = MaySwitchTargetWindow(intent);
+        var waitedMs = 0d;
+        while (waitedMs < capMs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var slice = Math.Min(pollMs, capMs - waitedMs);
+            await Task.Delay(TimeSpan.FromMilliseconds(slice), ct).ConfigureAwait(false);
+            waitedMs += slice;
+            if (waitsForNewWindow && HasNewForegroundWindow(targetHwnd))
+            {
+                break;
+            }
+        }
+
+        _runLog?.Log(
+            "settle",
+            $"post-action wait={waitedMs:0}ms cap={capMs:0}ms action={intent.ActionType}");
+    }
+
+    private bool HasNewForegroundWindow(IntPtr previousHwnd)
+    {
+        try
+        {
+            if (_windowProvider is IForegroundWindowSource foreground)
+            {
+                var current = foreground.GetForegroundHwnd();
+                return current != IntPtr.Zero && current != previousHwnd;
+            }
+
+            var windows = _windowProvider.Enumerate();
+            return windows is not null &&
+                   windows.Any(window =>
+                       window is not null &&
+                       window.Hwnd != previousHwnd &&
+                       !_exclusion.IsExcluded(window));
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task<bool?> RequestConfirmationAsync(string description, CancellationToken ct)

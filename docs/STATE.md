@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-019 - REST Repeat-to-Hydrogen Rescue Loop Fix + Gemini/Groq-Only Providers Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 627/627 passed across 8 test projects)
+- Phase: S-020 - Office App Paths Launch + Running-Pill Cancel + Cooled-Down Retry + Speed Pass Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 670/670 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -71,6 +71,8 @@
 
 - S-019: REST repeat rescue-loop fix + Gemini/Groq-only providers - repeated actions rejected by the Judge now count as REST failures (with an explicit repeat reason), trigger the Hydrogen rescue after two repeats exactly once, and terminate with `VerifyFailed` on the third instead of looping. Gemini REST instructions allow `click_coords` as a fallback after a failed/repeated element id and ask read/summarize goals to answer once content is visible. OpenRouter and Nemotron are fully removed: the cloud catalog/config/pairing expose only `gemini` (3.8-flash, 3.5-flash-lite, gemma-4-31b-it, rescue-only hydrogen) and `groq` (`openai/gpt-oss-120b`), the HUD dropdown lists only Gemini (Required) and Groq (Optional · Recommended), and legacy `openrouter`/`nemotron`/`free-auto` settings migrate to Gemini while unknown model keys are dropped. Cross-provider fallback still moves Gemini -> Groq when grounding exists. Build 0 warnings/0 errors; 627/627 tests passed; no new NuGet packages.
 
+- S-020: Office App Paths launch + running-pill cancel + cooled-down retry + Speed Pass - `AppPathResolver` maps friendly aliases (`word`, `excel`, etc.) and bare executable names through HKCU/HKLM/WOW6432Node App Paths and `DefaultProcessLauncher` starts the resolved `.exe` with `UseShellExecute=false` + `ArgumentList`; shell activation is limited to vetted `ms-settings:`/`http(s)://` URIs with no arguments, never raw command strings. The pill's Close button stays visible while running or recording even when collapsed, exposes automation name/tooltip Stop while active (Close when idle), cancels an active recording first, otherwise raises `StopRequested` to stop the run. `ProviderRouter` retries cooled-down providers once after all active providers fail retryably and clears their cooldown on success. Speed Pass: warm Live WebSocket reused across prompts (4-minute idle window) and discarded on goAway/cooldown/transport/cancel/Stop/`ResetLiveSession`, reconnect-once for reused-session transport failure, single capture with parallel grounding/classification/Live startup, single-pass 1280px quality-72 JPEG annotated frames with tracked MIME, Decision 2 `resolution=medium` with max-1280 quality-72 JPEG evidence, parallel UIA+OCR grounding, and adaptive ~100ms post-action settle polling (up to 700ms for launch actions, skipped when already settled); `ReloadPlanner` resets Live cooldown and warm session. Offline tests cover all of the above. Build 0 warnings/0 errors; 670/670 tests passed; no new NuGet packages.
+
 ## Locked 5-Step Skydive Architecture (S-014)
 1. **Live Voice/Eyes** - Gemini Live audio/vision loop with annotated screenshots for continuous perception.
 2. **Decision 1 Judge** - deterministic safety/verification authority decides whether the action is safe and whether the goal is confirmed.
@@ -82,4 +84,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-019 complete.
+- S-020 complete.

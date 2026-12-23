@@ -101,6 +101,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private bool _isTestingConnection;
     private bool _detailsExpanded;
     private readonly ToolTip _hotkeyToolTip;
+    private readonly ToolTip _closeButtonToolTip;
     private readonly WndProcDelegate _wndProcDelegate;
     private readonly WinEventDelegate _winEventDelegate;
     private IntPtr _originalWndProc;
@@ -212,6 +213,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             Placement = PlacementMode.Top,
         };
         ToolTipService.SetToolTip(PillBorder, _hotkeyToolTip);
+        _closeButtonToolTip = new ToolTip
+        {
+            Content = HudOutcome.CloseAutomationName,
+            Placement = PlacementMode.Top,
+        };
+        ToolTipService.SetToolTip(CloseButton, _closeButtonToolTip);
         PillBorder.PointerEntered += PillBorder_PointerEntered;
         PillBorder.PointerExited += PillBorder_PointerExited;
 
@@ -728,7 +735,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         CancelButton.Visibility = state == HudState.ExpandedConfirm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        CloseButton.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        var isRecording = _voiceRecorder.IsRecording;
+        CloseButton.Visibility = HudOutcome.ShouldShowCloseButton(
+            collapsed,
+            _isRunning,
+            isRecording)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        var closeLabel = HudOutcome.CloseButtonLabel(_isRunning, isRecording);
+        AutomationProperties.SetName(CloseButton, closeLabel);
+        _closeButtonToolTip.Content = closeLabel;
 
         // Running feedback wins over settings browsing; the panel returns after the run.
         SettingsPanel.Visibility = (_isSettingsOpen && state == HudState.ExpandedInput && !_isRunning)
@@ -1721,6 +1737,36 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
+        var isRecording = _voiceRecorder.IsRecording;
+        if (HudOutcome.ShouldCancelRecordingOnClose(isRecording))
+        {
+            _voiceRecorder.Cancel();
+            ClearRunning();
+            _expandedOutcome = StatusNarrator.For(StatusPhase.Ready);
+            SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+            return;
+        }
+
+        if (HudOutcome.ShouldStopRunOnClose(_isRunning, isRecording))
+        {
+            try
+            {
+                StopRequested?.Invoke();
+            }
+            finally
+            {
+                ClearRunning();
+                _expandedOutcome = StatusNarrator.For(StatusPhase.Ready);
+                SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+                if (State != HudState.Collapsed)
+                {
+                    Collapse();
+                }
+            }
+
+            return;
+        }
+
         Collapse();
     }
 

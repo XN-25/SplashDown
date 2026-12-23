@@ -29,7 +29,9 @@ public class HybridLiveOrchestratorTests
         public bool Closed { get; private set; }
         public List<string> SentTexts { get; } = [];
         public List<byte[]> SentFrames { get; } = [];
+        public List<string> SentFrameMimeTypes { get; } = [];
         public List<byte[]> SentAudioChunks { get; } = [];
+        public TaskCompletionSource<bool>? ConnectStarted { get; set; }
         public int AudioStreamEnds { get; private set; }
         public List<IReadOnlyList<LiveToolResult>> ToolResponses { get; } = [];
 
@@ -44,6 +46,7 @@ public class HybridLiveOrchestratorTests
         public Task ConnectAsync(CancellationToken ct = default)
         {
             ConnectCount++;
+            ConnectStarted?.TrySetResult(true);
             return Task.CompletedTask;
         }
 
@@ -62,6 +65,7 @@ public class HybridLiveOrchestratorTests
         public Task SendImageFrameAsync(byte[] imageBytes, string mimeType = "image/jpeg", CancellationToken ct = default)
         {
             SentFrames.Add(imageBytes);
+            SentFrameMimeTypes.Add(mimeType);
             return Task.CompletedTask;
         }
 
@@ -119,10 +123,16 @@ public class HybridLiveOrchestratorTests
     private sealed class FakeLiveSessionFactory : IGeminiLiveSessionFactory
     {
         private readonly FakeLiveSession _session;
+        private readonly Queue<FakeLiveSession> _nextSessions = new();
 
         public FakeLiveSessionFactory(FakeLiveSession session)
         {
             _session = session;
+        }
+
+        public void EnqueueNext(FakeLiveSession session)
+        {
+            _nextSessions.Enqueue(session);
         }
 
         public int Created { get; private set; }
@@ -132,7 +142,7 @@ public class HybridLiveOrchestratorTests
         {
             Created++;
             LastOptions = options;
-            return _session;
+            return _nextSessions.Count > 0 ? _nextSessions.Dequeue() : _session;
         }
     }
 
@@ -261,7 +271,9 @@ public class HybridLiveOrchestratorTests
             IRescuePlanner? rescuePlanner = null,
             IAudioPlayer? audioPlayer = null,
             string speakReplies = SpeakRepliesMode.WhenSpokenTo,
-            IWindowProvider? windowProvider = null)
+            IWindowProvider? windowProvider = null,
+            FakeSettleWatcher? settleWatcher = null,
+            TimeSpan? minPostActionSettle = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -298,7 +310,7 @@ public class HybridLiveOrchestratorTests
                 Planner,
                 Safety,
                 Executor,
-                new FakeSettleWatcher(),
+                settleWatcher ?? new FakeSettleWatcher(),
                 Verification,
                 provider,
                 runLog: RunLog,
@@ -306,6 +318,7 @@ public class HybridLiveOrchestratorTests
                 isLivePreferred: () => IsLivePreferred,
                 utcNow: () => Now,
                 liveCooldown: TimeSpan.FromMinutes(5),
+                minPostActionSettle: minPostActionSettle,
                 judge: judge,
                 rescuePlanner: rescuePlanner,
                 audioPlayer: audioPlayer,
@@ -691,7 +704,10 @@ public class HybridLiveOrchestratorTests
         Assert.All(harness.Live.SentFrames, sent => Assert.False(raw.AsSpan().SequenceEqual(sent)));
         Assert.All(
             harness.Live.SentFrames,
-            sent => Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, sent[..4]));
+            sent => Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF }, sent[..3]));
+        Assert.All(
+            harness.Live.SentFrameMimeTypes,
+            mime => Assert.Equal("image/jpeg", mime));
     }
 
     [Fact]
@@ -1505,5 +1521,290 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.Safety.Evaluated,
             intent => intent.ActionType == "click_coords");
+    }
+
+    [Fact]
+    public async Task LiveGoal_WarmSessionReusedAcrossPrompts_AndClosedOnlyOnStop()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")])
+            ]);
+        var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("first goal");
+        await first;
+
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.Equal(1, harness.Live.ConnectCount);
+        Assert.False(harness.Live.Closed);
+
+        var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        harness.Hud.RaisePrompt("second goal");
+        await second;
+
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.Equal(1, harness.Live.ConnectCount);
+        Assert.False(harness.Live.Closed);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] session=reused", StringComparison.Ordinal));
+        Assert.Equal(2, harness.Live.SentTexts.Count);
+
+        await harness.Orchestrator.StopAsync();
+        Assert.True(harness.Live.Closed);
+    }
+
+    [Fact]
+    public async Task LiveGoal_GoAway_DiscardsWarmSession_SetsCooldown_AndNextPromptUsesRest()
+    {
+        var harness = new Harness(
+            [new LiveGoAwayEvent("60s")]);
+        var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await first;
+
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.True(harness.Live.Closed);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] goAway", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal) &&
+                    line.Contains("cooldown=5m", StringComparison.Ordinal));
+
+        var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        harness.Hud.RaisePrompt("click save again");
+        await second;
+
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "cooldown active; using REST planner",
+                StringComparison.Ordinal));
+
+        await harness.Orchestrator.StopAsync();
+    }
+
+    [Fact]
+    public async Task ResetLiveSession_DiscardsWarmSession_SoNextPromptReconnects()
+    {
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")])]);
+        var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("first goal");
+        await first;
+        Assert.False(harness.Live.Closed);
+
+        var replacement = new FakeLiveSession();
+        replacement.Enqueue(new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")]));
+        harness.Factory.EnqueueNext(replacement);
+
+        harness.Orchestrator.ResetLiveSession();
+        Assert.True(harness.Live.Closed);
+
+        var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        harness.Hud.RaisePrompt("second goal");
+        await second;
+
+        Assert.Equal(2, harness.Factory.Created);
+        Assert.Equal(1, replacement.ConnectCount);
+        Assert.Contains(
+            replacement.SentTexts,
+            text => text.Contains("second goal", StringComparison.Ordinal));
+
+        await harness.Orchestrator.StopAsync();
+        Assert.True(replacement.Closed);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ReusedSessionTransportFailure_ReconnectsOnce_AndCompletes()
+    {
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"First."}""")])]);
+        var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("first goal");
+        await first;
+        Assert.False(harness.Live.Closed);
+
+        var replacement = new FakeLiveSession();
+        replacement.Enqueue(new LiveToolCallEvent([Tool("done", """{"summary":"Second."}""")]));
+        harness.Factory.EnqueueNext(replacement);
+        harness.Live.ReceiveException = new CloudPlannerException("live transport down");
+
+        var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        harness.Hud.RaisePrompt("second goal");
+        await second;
+
+        Assert.Equal(2, harness.Factory.Created);
+        Assert.True(harness.Live.Closed);
+        Assert.Equal(1, replacement.ConnectCount);
+        Assert.Single(replacement.SentTexts);
+        Assert.Contains(
+            "second goal",
+            replacement.SentTexts[0],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] session=reused", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[live] reconnect reason=transport-before-action",
+                StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+
+        await harness.Orchestrator.StopAsync();
+        Assert.True(replacement.Closed);
+    }
+
+    [Fact]
+    public async Task LiveGoal_Startup_OverlapsGroundingSessionConnectAndClassification()
+    {
+        var groundingStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGrounding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var classifyStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var judge = new FakeGoalJudge
+        {
+            ClassifyHandler = async (_, _, _) =>
+            {
+                classifyStarted.TrySetResult(true);
+                await Task.Yield();
+                return TaskDifficulty.Simple;
+            }
+        };
+        var grounding = new FakeGrounding(
+            [
+                new UIElement
+                {
+                    Id = "btn-save",
+                    Name = "Save",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box()
+                }
+            ]);
+        grounding.BeforeGroundAsync = async ct =>
+        {
+            groundingStarted.TrySetResult(true);
+            await releaseGrounding.Task.WaitAsync(ct);
+        };
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])],
+            judge: judge,
+            groundingService: grounding);
+        harness.Live.ConnectStarted = connectStarted;
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        try
+        {
+            harness.Hud.RaisePrompt("click save");
+            await groundingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await connectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await classifyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseGrounding.TrySetResult(true);
+        }
+
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(judge.ClassifiedGoals);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_LaunchApp_AdaptiveSettlePollsAndStopsWhenNewWindowAppears()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("launch_app", """{"app":"notepad.exe"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor,
+            windowProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(700));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open notepad");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[settle] post-action wait=100ms cap=700ms action=launch_app",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_ZeroDelaySettle_SkipsPostActionPolling()
+    {
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[settle] post-action wait=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_SettleElapsedAtLeast150ms_SkipsPostActionPolling()
+    {
+        var settle = new FakeSettleWatcher(new ScreenObservation
+        {
+            Status = ScreenStatus.Settled,
+            ElapsedMs = 200,
+            Note = "Settled."
+        });
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false,
+            settleWatcher: settle,
+            minPostActionSettle: TimeSpan.FromMilliseconds(400));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[settle] post-action wait=", StringComparison.Ordinal));
     }
 }
