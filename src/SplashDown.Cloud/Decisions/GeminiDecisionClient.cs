@@ -17,7 +17,7 @@ public sealed class GeminiDecisionClient : IGoalJudge
     public const string DefaultEndpoint = "https://generativelanguage.googleapis.com/v1beta/decisions";
     public const string PrimaryModelId = "gemini-decision-2";
     public const string FallbackModelId = "gemini-decision-1";
-    public const double AchievedThreshold = 0.65;
+    public const double AchievedThreshold = 0.52;
     public const string ProviderId = "gemini-decision";
 
     private readonly ICloudTransport _transport;
@@ -87,7 +87,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
             $"Completed steps: {historyText}\n" +
             "Compare the BEFORE screenshot with the AFTER screenshot. " +
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
-            "Only score high when the final result is clearly visible, not merely attempted.";
+            "Only score high when the final result is clearly visible, not merely attempted. " +
+            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.";
         var questions = new Dictionary<string, object>
         {
             ["goal_achieved"] = new

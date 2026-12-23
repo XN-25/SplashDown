@@ -409,7 +409,10 @@ public class HybridLiveOrchestratorTests
             InteractionStatus: null));
         events.Add(new LiveToolCallEvent([Tool("done", """{"summary":"All set."}""")]));
 
-        var harness = new Harness(events);
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Speech is not confirmation.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var harness = new Harness(events, judge: judge);
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -418,9 +421,10 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Contains("All set.", harness.Hud.Results);
+        Assert.Equal(2, judge.CallsCount);
         Assert.Contains(
             harness.Live.SentTexts,
-            text => text.Contains("Tool step completed. Inspect the new screenshot", StringComparison.Ordinal));
+            text => text.Contains("The visual Judge checked the screen", StringComparison.Ordinal));
         Assert.Equal(0, harness.Planner.Calls);
         Assert.Equal(1, harness.Factory.Created);
         Assert.DoesNotContain(
@@ -874,8 +878,9 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_PlainTextTurnCompleteAfterAction_NudgesInsteadOfCompleting()
+    public async Task LiveGoal_PlainTextTurnCompleteAfterVerifiedAction_JudgeAgrees_CompletesWithoutNudge()
     {
+        var judge = new FakeGoalJudge();
         var harness = new Harness(
         [
             new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
@@ -886,8 +891,9 @@ public class HybridLiveOrchestratorTests
                 TurnComplete: true,
                 Interrupted: false,
                 InteractionStatus: null),
-            new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
-        ]);
+            new LiveToolCallEvent([Tool("done", """{"summary":"Unused."}""")])
+        ],
+        judge: judge);
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -895,15 +901,134 @@ public class HybridLiveOrchestratorTests
         await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Contains(
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.DoesNotContain(
             harness.Live.SentTexts,
-            text => text == "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.");
-        Assert.Contains("Finished.", harness.Hud.Results);
-        Assert.DoesNotContain("Done.", harness.Hud.Results);
+            text => text.Contains("Tool step completed", StringComparison.Ordinal) ||
+                    text.Contains("visual Judge checked", StringComparison.Ordinal));
+        Assert.Single(harness.Live.ToolResponses);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("status=live-speech-completed", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("status=live-done", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task LiveGoal_PlainTextTurnCompleteRepeatedAfterAction_FailsHonestlyAtNudgeCap()
+    public async Task LiveGoal_PlainTextAfterVerifiedAction_JudgeRejects_NudgesWithFeedbackAndFreshFrameThenCompletes()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Paragraph is cut off.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Paragraph complete.", WasEvaluated: true));
+        var harness = new Harness(
+        [
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+            new LiveServerContentEvent(
+                OutputTranscript: "Saved.",
+                Text: null,
+                HasAudioChunk: false,
+                TurnComplete: true,
+                Interrupted: false,
+                InteractionStatus: null),
+            new LiveServerContentEvent(
+                OutputTranscript: "Saved.",
+                Text: null,
+                HasAudioChunk: false,
+                TurnComplete: true,
+                Interrupted: false,
+                InteractionStatus: null)
+        ],
+        judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains(
+                "The visual Judge checked the screen and the goal is not yet achieved (probability: 0.2).",
+                StringComparison.Ordinal));
+        Assert.True(harness.Live.SentFrames.Count >= 3);
+        Assert.Contains("Saved.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_PlainTextAfterVerifiedAction_AcceptsCalibrated045JudgeGate()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.45d, 0.8d, "Borderline but verified.", WasEvaluated: true));
+        var harness = new Harness(
+        [
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+            new LiveServerContentEvent(
+                OutputTranscript: "Done.",
+                Text: null,
+                HasAudioChunk: false,
+                TurnComplete: true,
+                Interrupted: false,
+                InteractionStatus: null)
+        ],
+        judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.Live.SentTexts,
+            text => text.Contains("visual Judge checked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_PlainTextAfterVerifiedAction_JudgeThrows_TreatsAsUnevaluatedAndCompletes()
+    {
+        var judge = new FakeGoalJudge(
+            (_, _, _) => throw new InvalidOperationException("judge exploded"));
+        var harness = new Harness(
+        [
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+            new LiveServerContentEvent(
+                OutputTranscript: "Done.",
+                Text: null,
+                HasAudioChunk: false,
+                TurnComplete: true,
+                Interrupted: false,
+                InteractionStatus: null)
+        ],
+        judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.True(judge.CallsCount >= 1);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("phase=live-speech-verify-goal", StringComparison.Ordinal) &&
+                    line.Contains("exception", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("evaluated=false reason=judge-unavailable action-verified=true", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_PlainTextRejectedSpeechAfterAction_EscalatesAtNudgeCap()
     {
         var events = new List<LiveServerEvent?>
         {
@@ -920,7 +1045,12 @@ public class HybridLiveOrchestratorTests
                 InteractionStatus: null));
         }
 
-        var harness = new Harness(events);
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var harness = new Harness(events, judge: judge);
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -929,12 +1059,12 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(
-            3,
+            2,
             harness.Live.SentTexts.Count(text =>
-                text.Contains("Tool step completed. Inspect the new screenshot", StringComparison.Ordinal)));
+                text.Contains("visual Judge checked the screen", StringComparison.Ordinal)));
         Assert.Contains(
             harness.RunLog.Lines,
-            line => line.Contains("[live] escalate=doer reason=nudge-limit", StringComparison.Ordinal));
+            line => line.Contains("[live] escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
         Assert.DoesNotContain("Done.", harness.Hud.Results);
     }
 
@@ -1386,18 +1516,20 @@ public class HybridLiveOrchestratorTests
     {
         var events = new List<LiveServerEvent?>
         {
-            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+            TextTurn("Done."),
+            TextTurn("Done."),
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+            TextTurn("Done."),
+            new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
         };
-        for (var index = 0; index < 3; index++)
-        {
-            events.Add(TextTurn("Done."));
-        }
 
-        events.Add(new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]));
-        events.Add(TextTurn("Done."));
-        events.Add(new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")]));
-
-        var harness = new Harness(events);
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Paragraph is cut off.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Paragraph is cut off.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Paragraph is cut off.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Paragraph complete.", WasEvaluated: true));
+        var harness = new Harness(events, judge: judge);
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -1406,12 +1538,13 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(
-            4,
+            3,
             harness.Live.SentTexts.Count(text =>
-                text.Contains("Tool step completed", StringComparison.Ordinal)));
+                text.Contains("visual Judge checked the screen", StringComparison.Ordinal)));
+        Assert.Equal(4, judge.CallsCount);
         Assert.DoesNotContain(
             harness.RunLog.Lines,
-            line => line.Contains("escalate=doer reason=nudge-limit", StringComparison.Ordinal));
+            line => line.Contains("escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
         Assert.Contains("Finished.", harness.Hud.Results);
     }
 

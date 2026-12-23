@@ -42,6 +42,7 @@ public class SettingsStoreTests : IDisposable
         store.Settings.SetModelId("groq", "openai/gpt-oss-120b");
         store.Settings.SetModelId("gemini", "gemini-3.8-flash");
         store.Settings.Theme = "Dark";
+        store.Settings.HasCompletedStartGuide = true;
         store.Settings.Shortcut = "Ctrl+Shift+Space";
         store.Settings.OpenAtLogin = true;
         store.Settings.VoiceEnabled = true;
@@ -57,11 +58,27 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal("openai/gpt-oss-120b", loaded.GetModelId("groq"));
         Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
         Assert.Equal("Dark", loaded.Theme);
+        Assert.True(loaded.HasCompletedStartGuide);
         Assert.Equal("Ctrl+Shift+Space", loaded.Shortcut);
         Assert.True(loaded.OpenAtLogin);
         Assert.True(loaded.VoiceEnabled);
         Assert.Equal("Ctrl+Shift+V", loaded.VoiceShortcut);
         Assert.Equal(SpeakRepliesMode.Off, loaded.SpeakReplies);
+    }
+
+    [Fact]
+    public void HasCompletedStartGuide_DefaultsFalse_AndRoundTrips()
+    {
+        var store = new SettingsStore(_path);
+        Assert.False(store.Settings.HasCompletedStartGuide);
+
+        store.Save();
+        Assert.False(new SettingsStore(_path).Load().HasCompletedStartGuide);
+
+        store.Settings.HasCompletedStartGuide = true;
+        store.Save();
+        var loaded = new SettingsStore(_path).Load();
+        Assert.True(loaded.HasCompletedStartGuide);
     }
 
     [Fact]
@@ -153,6 +170,7 @@ public class SettingsStoreTests : IDisposable
         Assert.Equal(
             [
                 "AllowCrossProviderFallback",
+                "HasCompletedStartGuide",
                 "ModelIds",
                 "OpenAtLogin",
                 "SelectedProvider",

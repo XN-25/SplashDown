@@ -75,6 +75,11 @@ public sealed class AppSettings
     /// </summary>
     public bool AllowCrossProviderFallback { get; set; } = true;
 
+    /// <summary>
+    /// True once the user finishes the dedicated Start Guide setup flow.
+    /// </summary>
+    public bool HasCompletedStartGuide { get; set; }
+
     public string Theme { get; set; } = "System";
 
     public string Shortcut { get; set; } = "Ctrl+Alt+Space";

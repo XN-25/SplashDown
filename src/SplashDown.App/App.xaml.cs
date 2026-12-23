@@ -8,6 +8,10 @@ namespace SplashDown.App;
 public partial class App : Application
 {
     private HudWindow? _window;
+    private StartGuideWindow? _guideWindow;
+    private SettingsStore? _settingsStore;
+    private CredentialVaultSecretStore? _secrets;
+    private IStartupRegistration? _startupRegistration;
     private OrchestratorBootstrapper? _orchestrator;
     private CancellationTokenSource? _orchestratorCts;
 
@@ -23,16 +27,20 @@ public partial class App : Application
 
         var runLog = new FileRunLog();
         var secrets = new CredentialVaultSecretStore();
+        var startupRegistration = new WindowsStartupRegistration();
+        _settingsStore = settingsStore;
+        _secrets = secrets;
+        _startupRegistration = startupRegistration;
 
-        _window = new HudWindow();
+        _window = new HudWindow(startupRegistration);
         _window.InitializeRunLog(runLog);
         _window.InitializeSettings(settingsStore);
         _window.InitializeKeyPresence(provider =>
             secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key));
         _window.AiSaveRequested += OnAiSaveRequested;
         _window.TestConnectionRequested += OnTestConnectionRequested;
+        _window.QuickStartGuideRequested += OnQuickStartGuideRequested;
         _window.Closed += OnWindowClosed;
-        _window.ShowWithoutActivation();
 
         try
         {
@@ -53,6 +61,104 @@ public partial class App : Application
             Debug.WriteLine($"SplashDown startup failed: {ex}");
             _window.SetStatus("Something went wrong starting SplashDown.", HudStatusColors.Error);
         }
+
+        var hasGeminiKey = secrets.TryRead(AiProviderCatalog.Gemini, out var geminiKey) &&
+                           !string.IsNullOrWhiteSpace(geminiKey);
+        if (!settingsStore.Settings.HasCompletedStartGuide || !hasGeminiKey)
+        {
+            ShowStartGuideWindow();
+        }
+        else
+        {
+            _window.ShowWithoutActivation();
+        }
+    }
+
+    private void OnQuickStartGuideRequested()
+    {
+        ShowStartGuideWindow();
+    }
+
+    private void ShowStartGuideWindow()
+    {
+        var existing = _guideWindow;
+        if (existing is not null)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var settingsStore = _settingsStore;
+        var secrets = _secrets;
+        var startupRegistration = _startupRegistration;
+        if (settingsStore is null || secrets is null || startupRegistration is null)
+        {
+            _window?.ShowAndActivate();
+            return;
+        }
+
+        _window?.HideForGuide();
+        try
+        {
+            var guide = new StartGuideWindow(
+                settingsStore,
+                secrets,
+                startupRegistration,
+                OnTestConnectionRequested,
+                () => _window?.ShowAndActivate());
+            _guideWindow = guide;
+            guide.Closed += OnGuideWindowClosed;
+            guide.Activate();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown Start Guide failed to open: {ex.GetType().Name}");
+            _window?.ShowAndActivate();
+        }
+    }
+
+    private void OnGuideWindowClosed(object sender, WindowEventArgs args)
+    {
+        var guide = _guideWindow;
+        _guideWindow = null;
+        if (guide is not null)
+        {
+            guide.Closed -= OnGuideWindowClosed;
+        }
+
+        var window = _window;
+        if (window is null)
+        {
+            return;
+        }
+
+        window.RefreshAfterSetup();
+
+        // Make a newly entered key immediately usable by the running app.
+        var orchestrator = _orchestrator;
+        var settingsStore = _settingsStore;
+        var secrets = _secrets;
+        if (orchestrator is not null && settingsStore is not null && secrets is not null)
+        {
+            var settings = settingsStore.Settings;
+            var provider = AiProviderCatalog.Normalize(settings.SelectedProvider);
+            if (secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key))
+            {
+                try
+                {
+                    orchestrator.SaveAiSettings(
+                        provider,
+                        settings.GetModelId(provider),
+                        null);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"SplashDown setup reload failed: {ex.GetType().Name}");
+                }
+            }
+        }
+
+        window.ShowAndActivate();
     }
 
     private AiSaveResult OnAiSaveRequested(
@@ -123,6 +229,21 @@ public partial class App : Application
 
     private async void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        var guide = _guideWindow;
+        _guideWindow = null;
+        if (guide is not null)
+        {
+            guide.Closed -= OnGuideWindowClosed;
+            try
+            {
+                guide.Close();
+            }
+            catch
+            {
+                // Guide may already be closing.
+            }
+        }
+
         var cts = _orchestratorCts;
         _orchestratorCts = null;
         try
@@ -157,7 +278,12 @@ public partial class App : Application
         {
             window.AiSaveRequested -= OnAiSaveRequested;
             window.TestConnectionRequested -= OnTestConnectionRequested;
+            window.QuickStartGuideRequested -= OnQuickStartGuideRequested;
             window.Closed -= OnWindowClosed;
         }
+
+        _settingsStore = null;
+        _secrets = null;
+        _startupRegistration = null;
     }
 }

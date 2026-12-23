@@ -53,7 +53,7 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveContextElements = 35;
     private const int MaxLiveContextNameLength = 50;
     private const int MaxRestBatchSteps = 5;
-    private const int MaxLivePlainTextNudges = 3;
+    private const int MaxLivePlainTextNudges = 2;
     private const int MaxLiveJudgeRejections = 2;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
@@ -1098,6 +1098,56 @@ public sealed class Orchestrator : IOrchestrator
                 return EscalateToDoer(reason);
             }
 
+            LiveGoalOutcome CompleteFromSpeech()
+            {
+                var message = transcript.ToString().Trim();
+                if (string.IsNullOrWhiteSpace(message))
+                {
+                    message = "Done.";
+                }
+
+                _hudAdapter.ShowResult(message);
+                _runLog?.Log("result", "status=live-speech-completed");
+                var done = StatusNarrator.For(StatusPhase.Success);
+                RaiseStatus(done);
+                _hudAdapter.SetIdle(done);
+                return new LiveGoalOutcome(
+                    LiveGoalResult.Completed,
+                    history,
+                    targetHwnd);
+            }
+
+            async Task<bool> RefreshSpeechJudgeFrameAsync()
+            {
+                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                var (freshFrame, _) = CaptureTargetWindow(targetHwnd);
+                if (freshFrame is not null)
+                {
+                    latestFrame = freshFrame;
+                    var annotated = await SetOfMarksAnnotator
+                        .AnnotateToJpegAsync(freshFrame, groundings, ct)
+                        .ConfigureAwait(false);
+                    latestTags = annotated.Tags;
+                    latestAnnotatedBytes = annotated.PngBytes;
+                    latestAnnotatedMime = annotated.MimeType;
+                }
+
+                if (latestAnnotatedBytes is { Length: > 0 } &&
+                    framesSent < MaxLiveFrames)
+                {
+                    await SendLiveFrameAsync(
+                            session!,
+                            latestAnnotatedBytes,
+                            latestAnnotatedMime,
+                            ct)
+                        .ConfigureAwait(false);
+                    framesSent++;
+                    return true;
+                }
+
+                return false;
+            }
+
             while (turns < MaxLiveTurns && events < MaxLiveEvents)
             {
                 events++;
@@ -1162,15 +1212,97 @@ public sealed class Orchestrator : IOrchestrator
                         turns++;
                         if (anyActionAttempted)
                         {
-                            // A plain spoken/transcript turn can never be the
-                            // completion signal after an action: the model must
-                            // either take the next tool step or call done().
-                            if (actionsTaken == 0 || lastActionFailed)
+                            // Decision 2 is asked FIRST when a plain-text turn
+                            // completes after actions: a visually confirmed goal
+                            // completes immediately with zero nudges. Only an
+                            // evaluated "not achieved" verdict is nudged, with
+                            // judge feedback and a fresh annotated frame.
+                            GoalJudgment? judgment = null;
+                            if (_judge is not null)
                             {
+                                try
+                                {
+                                    judgment = await _judge
+                                        .VerifyGoalAsync(
+                                            goal,
+                                            captured,
+                                            latestFrame,
+                                            history,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (Exception ex)
+                                {
+                                    _runLog?.LogException(
+                                        "judge",
+                                        ex,
+                                        "phase=live-speech-verify-goal");
+                                    judgment = new GoalJudgment(
+                                        false,
+                                        0d,
+                                        0d,
+                                        ex.Message,
+                                        WasEvaluated: false);
+                                }
+                            }
+
+                            if (judgment is { WasEvaluated: true })
+                            {
+                                var speechAchieved = judgment.Achieved ||
+                                    (anyActionVerified && judgment.Probability >= 0.45);
+                                if (speechAchieved)
+                                {
+                                    _runLog?.Log(
+                                        "judge",
+                                        $"phase=live-speech-verify-goal evaluated=true achieved=true " +
+                                        $"probability={judgment.Probability:0.###}");
+                                    return CompleteFromSpeech();
+                                }
+
+                                plainTextNudges++;
+                                _runLog?.Log(
+                                    "judge",
+                                    $"phase=live-speech-verify-goal evaluated=true achieved=false " +
+                                    $"probability={judgment.Probability:0.###} nudges={plainTextNudges}");
+                                if (plainTextNudges > MaxLivePlainTextNudges)
+                                {
+                                    _runLog?.Log(
+                                        "live",
+                                        $"plain-text turn after action nudge-limit={MaxLivePlainTextNudges}");
+                                    return EscalateToDoer("judge-rejected-speech");
+                                }
+
+                                _runLog?.Log(
+                                    "live",
+                                    $"plain-text turn after action nudge={plainTextNudges}");
+                                await session
+                                    .SendClientTextAsync(
+                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##}). Inspect the fresh screenshot and take the next tool action to complete the goal, or call cannot_do(reason).",
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
+                                await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                if (anyActionVerified && !lastActionFailed)
+                                {
+                                    _runLog?.Log(
+                                        "judge",
+                                        "phase=live-speech-verify-goal evaluated=false " +
+                                        "reason=judge-unavailable action-verified=true");
+                                    return CompleteFromSpeech();
+                                }
+
                                 if (!completionNudged)
                                 {
                                     completionNudged = true;
-                                    await session.SendClientTextAsync(
+                                    await session
+                                        .SendClientTextAsync(
                                             LivePlainTextNudge +
                                             " Do not claim success: the action did not succeed or could not be verified. Take another action and inspect the fresh screenshot, or call cannot_do(reason) if it is impossible.",
                                             true,
@@ -1181,26 +1313,6 @@ public sealed class Orchestrator : IOrchestrator
                                 {
                                     return FinishLiveFailure("status=live-failed", "done-unverified");
                                 }
-                            }
-                            else
-                            {
-                                plainTextNudges++;
-                                if (plainTextNudges > MaxLivePlainTextNudges)
-                                {
-                                    _runLog?.Log(
-                                        "live",
-                                        $"plain-text turn after action nudge-limit={MaxLivePlainTextNudges}");
-                                    return FinishLiveFailure("status=live-failed", "nudge-limit");
-                                }
-
-                                _runLog?.Log(
-                                    "live",
-                                    $"plain-text turn after action nudge={plainTextNudges}");
-                                await session.SendClientTextAsync(
-                                        LivePlainTextNudge,
-                                        true,
-                                        ct)
-                                    .ConfigureAwait(false);
                             }
                         }
                         else if (!nudgeSent && actionsTaken == 0)

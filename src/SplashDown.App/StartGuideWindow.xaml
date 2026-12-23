@@ -1,0 +1,510 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="SplashDown.App.StartGuideWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SplashDown Setup">
+    <Grid x:Name="RootGrid" Background="Transparent">
+        <Grid.Resources>
+            <Style x:Key="HudGhostButtonStyle" TargetType="Button">
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="15" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontWeight" Value="Normal" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextSecondary}" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="FocusVisualMargin" Value="-2" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid
+                                x:Name="Root"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudButtonHover}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudButtonPressed}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter
+                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="HudAccentButtonStyle" TargetType="Button">
+                <Setter Property="Height" Value="30" />
+                <Setter Property="MinWidth" Value="64" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="Background" Value="{ThemeResource HudAccentBlue}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="15" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource HudAccentForeground}" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="FocusVisualMargin" Value="-2" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource HudFocus}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid
+                                x:Name="Root"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBlueHover}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Background" Value="{ThemeResource HudAccentBluePressed}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="Root.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter
+                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="GuideCardStyle" TargetType="Border">
+                <Setter Property="Padding" Value="18,14" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Background" Value="{ThemeResource HudSurface}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HudHairline}" />
+                <Setter Property="BorderThickness" Value="1" />
+            </Style>
+
+            <Style x:Key="GuideSectionTitleStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextPrimary}" />
+            </Style>
+
+            <Style x:Key="GuideLabelStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextPrimary}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+
+            <Style x:Key="GuideBodyStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextSecondary}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+
+            <Style x:Key="GuideValueStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextSecondary}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+            </Style>
+
+            <Style x:Key="GuidePasswordBoxStyle" TargetType="PasswordBox">
+                <Setter Property="Height" Value="34" />
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HudHairline}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource HudTextPrimary}" />
+            </Style>
+        </Grid.Resources>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Theme-resource probes used to color inline status text. -->
+        <Border x:Name="SuccessBrushProbe" Visibility="Collapsed" Background="{ThemeResource HudAccentBlue}" />
+        <Border x:Name="ErrorBrushProbe" Visibility="Collapsed" Background="{ThemeResource HudRed}" />
+        <Border x:Name="SecondaryBrushProbe" Visibility="Collapsed" Background="{ThemeResource HudTextSecondary}" />
+
+        <ScrollViewer
+            Grid.Row="0"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel
+                MaxWidth="640"
+                Margin="32,24,32,16"
+                HorizontalAlignment="Stretch"
+                Spacing="14">
+                <!-- Hero -->
+                <StackPanel HorizontalAlignment="Center" Spacing="6">
+                    <Border
+                        Width="40"
+                        Height="40"
+                        HorizontalAlignment="Center"
+                        Background="#000000"
+                        CornerRadius="20">
+                        <Image
+                            Width="28"
+                            Height="28"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="SplashDown"
+                            Source="ms-appx:///Assets/rocket.png"
+                            Stretch="Uniform" />
+                    </Border>
+                    <TextBlock
+                        HorizontalAlignment="Center"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="22"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource HudTextPrimary}"
+                        Text="Welcome to SplashDown" />
+                    <TextBlock
+                        HorizontalAlignment="Center"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="13"
+                        Foreground="{ThemeResource HudTextSecondary}"
+                        Text="Configure your AI keys and preferences to get started."
+                        TextAlignment="Center"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+
+                <!-- Card 1: AI Keys & Brains -->
+                <Border Style="{StaticResource GuideCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Style="{StaticResource GuideSectionTitleStyle}" Text="AI Keys &amp; Brains" />
+
+                        <!-- Gemini (Required) -->
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="0"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Segoe UI Variable"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource HudTextPrimary}"
+                                    Text="Gemini" />
+                                <Border
+                                    Grid.Column="1"
+                                    Padding="7,2"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource HudAccentBlue}"
+                                    CornerRadius="8">
+                                    <TextBlock
+                                        FontFamily="Segoe UI Variable"
+                                        FontSize="10"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource HudAccentForeground}"
+                                        Text="Required" />
+                                </Border>
+                                <Button
+                                    x:Name="GeminiGetKeyButton"
+                                    Grid.Column="2"
+                                    HorizontalAlignment="Right"
+                                    AutomationProperties.Name="Get Gemini API key"
+                                    Click="GeminiGetKey_Click"
+                                    Content="Get free key &#x2197;"
+                                    Style="{StaticResource HudGhostButtonStyle}" />
+                            </Grid>
+                            <TextBlock
+                                Style="{StaticResource GuideBodyStyle}"
+                                Text="Powers real-time voice, vision, planning, visual verification &amp; rescue." />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox
+                                    x:Name="GeminiKeyBox"
+                                    Grid.Column="0"
+                                    AutomationProperties.Name="Gemini API key"
+                                    PlaceholderText="Paste your Gemini API key"
+                                    Style="{StaticResource GuidePasswordBoxStyle}" />
+                                <Button
+                                    x:Name="GeminiTestButton"
+                                    Grid.Column="1"
+                                    AutomationProperties.Name="Test Gemini connection"
+                                    Click="GeminiTestButton_Click"
+                                    Content="Test connection"
+                                    Style="{StaticResource HudGhostButtonStyle}" />
+                            </Grid>
+                            <TextBlock
+                                x:Name="GeminiTestStatusText"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="12"
+                                Foreground="{ThemeResource HudTextSecondary}"
+                                Text=""
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Border Height="1" Background="{ThemeResource HudHairline}" />
+
+                        <!-- Groq (Optional recommended) -->
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="0"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Segoe UI Variable"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource HudTextPrimary}"
+                                    Text="Groq" />
+                                <Border
+                                    Grid.Column="1"
+                                    Padding="7,2"
+                                    VerticalAlignment="Center"
+                                    Background="Transparent"
+                                    BorderBrush="{ThemeResource HudHairline}"
+                                    BorderThickness="1"
+                                    CornerRadius="8">
+                                    <TextBlock
+                                        FontFamily="Segoe UI Variable"
+                                        FontSize="10"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource HudTextSecondary}"
+                                        Text="Optional &#xB7; Recommended" />
+                                </Border>
+                                <Button
+                                    x:Name="GroqGetKeyButton"
+                                    Grid.Column="2"
+                                    HorizontalAlignment="Right"
+                                    AutomationProperties.Name="Get Groq API key"
+                                    Click="GroqGetKey_Click"
+                                    Content="Get free key &#x2197;"
+                                    Style="{StaticResource HudGhostButtonStyle}" />
+                            </Grid>
+                            <TextBlock
+                                Style="{StaticResource GuideBodyStyle}"
+                                Text="Fast backup planner when Google is busy." />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox
+                                    x:Name="GroqKeyBox"
+                                    Grid.Column="0"
+                                    AutomationProperties.Name="Groq API key"
+                                    PlaceholderText="Paste your Groq API key"
+                                    Style="{StaticResource GuidePasswordBoxStyle}" />
+                                <Button
+                                    x:Name="GroqTestButton"
+                                    Grid.Column="1"
+                                    AutomationProperties.Name="Test Groq connection"
+                                    Click="GroqTestButton_Click"
+                                    Content="Test connection"
+                                    Style="{StaticResource HudGhostButtonStyle}" />
+                            </Grid>
+                            <TextBlock
+                                x:Name="GroqTestStatusText"
+                                FontFamily="Segoe UI Variable"
+                                FontSize="12"
+                                Foreground="{ThemeResource HudTextSecondary}"
+                                Text=""
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Card 2: Voice & Experience -->
+                <Border Style="{StaticResource GuideCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Style="{StaticResource GuideSectionTitleStyle}" Text="Voice &amp; Experience" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Style="{StaticResource GuideLabelStyle}" Text="Voice mode" />
+                                <TextBlock Style="{StaticResource GuideBodyStyle}" Text="Talk with the mic or voice shortcut instead of typing." />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="VoiceModeToggle"
+                                Grid.Column="1"
+                                MinWidth="0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="Voice mode"
+                                OffContent=""
+                                OnContent="" />
+                        </Grid>
+                        <Border Height="1" Background="{ThemeResource HudHairline}" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Style="{StaticResource GuideLabelStyle}" Text="Speak replies" />
+                                <TextBlock Style="{StaticResource GuideBodyStyle}" Text="Choose when SplashDown reads answers out loud." />
+                            </StackPanel>
+                            <ComboBox
+                                x:Name="SpeakRepliesCombo"
+                                Grid.Column="1"
+                                MinWidth="150"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="Speak replies">
+                                <ComboBoxItem Content="When spoken to" />
+                                <ComboBoxItem Content="Always" />
+                                <ComboBoxItem Content="Off" />
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Card 3: Shortcuts & Startup -->
+                <Border Style="{StaticResource GuideCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Style="{StaticResource GuideSectionTitleStyle}" Text="Shortcuts &amp; Startup" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Style="{StaticResource GuideLabelStyle}" Text="Summon shortcut" />
+                            <TextBlock
+                                x:Name="SummonShortcutValueText"
+                                Grid.Column="1"
+                                Style="{StaticResource GuideValueStyle}"
+                                Text="Ctrl+Alt+Space" />
+                        </Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Style="{StaticResource GuideLabelStyle}" Text="Voice shortcut" />
+                            <TextBlock
+                                x:Name="VoiceShortcutValueText"
+                                Grid.Column="1"
+                                Style="{StaticResource GuideValueStyle}"
+                                Text="Ctrl+Alt+V" />
+                        </Grid>
+                        <Border Height="1" Background="{ThemeResource HudHairline}" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Style="{StaticResource GuideLabelStyle}" Text="Open at login" />
+                                <TextBlock Style="{StaticResource GuideBodyStyle}" Text="Launch SplashDown automatically when you sign in to Windows." />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="OpenAtLoginToggle"
+                                Grid.Column="1"
+                                MinWidth="0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="Open at login"
+                                OffContent=""
+                                OnContent="" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer action -->
+        <Border
+            Grid.Row="1"
+            Padding="32,14"
+            Background="{ThemeResource HudSurface}"
+            BorderBrush="{ThemeResource HudHairline}"
+            BorderThickness="0,1,0,0">
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="FooterStatusText"
+                    Grid.Column="0"
+                    VerticalAlignment="Center"
+                    FontFamily="Segoe UI Variable"
+                    FontSize="12"
+                    Foreground="{ThemeResource HudTextSecondary}"
+                    Text=""
+                    TextWrapping="Wrap" />
+                <Button
+                    x:Name="FinishSetupButton"
+                    Grid.Column="1"
+                    MinWidth="120"
+                    Height="34"
+                    Padding="18,0"
+                    Click="FinishSetupButton_Click"
+                    Content="Get Started"
+                    Style="{StaticResource HudAccentButtonStyle}" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

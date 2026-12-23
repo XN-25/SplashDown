@@ -102,6 +102,10 @@ public class GeminiDecisionClientTests
         var question = root.GetProperty("questions").GetProperty("goal_achieved");
         Assert.Equal("noul", question.GetProperty("type").GetString());
         Assert.False(string.IsNullOrWhiteSpace(question.GetProperty("instructions").GetString()));
+        Assert.Contains(
+            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.",
+            input[0].GetProperty("text").GetString()!,
+            StringComparison.Ordinal);
 
         var allLogs = string.Join("\n", log.Lines);
         Assert.DoesNotContain("decision-secret-key", allLogs, StringComparison.Ordinal);
@@ -152,6 +156,60 @@ public class GeminiDecisionClientTests
         Assert.True(judgment.WasEvaluated);
         Assert.False(judgment.Achieved);
         Assert.Equal(0.2, judgment.Probability, 3);
+    }
+
+    [Fact]
+    public void AchievedThreshold_IsCalibratedAt052()
+    {
+        Assert.Equal(0.52, GeminiDecisionClient.AchievedThreshold);
+    }
+
+    [Theory]
+    [InlineData(0.52, true)]
+    [InlineData(0.519, false)]
+    [InlineData(0.65, true)]
+    public async Task VerifyGoalAsync_UsesCalibratedThreshold(double noul, bool expectedAchieved)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            answers = new
+            {
+                goal_achieved = new
+                {
+                    noul
+                }
+            }
+        });
+        var transport = new RecordingTransport(payload);
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var judgment = await client.VerifyGoalAsync(
+            "Type a complete sentence.",
+            [1],
+            [2],
+            null,
+            CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        Assert.Equal(expectedAchieved, judgment.Achieved);
+        Assert.Equal(noul, judgment.Probability, 3);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_PromptHasWritingCutoffGuard()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.8}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync("Type a paragraph", [1], [2], null, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var prompt = document.RootElement.GetProperty("input")[0].GetProperty("text").GetString();
+        Assert.Contains(
+            "For writing/typing tasks, confirm that the text forms a complete thought ending in punctuation (. ! ?), not cut off mid-sentence.",
+            prompt!,
+            StringComparison.Ordinal);
     }
 
     [Fact]

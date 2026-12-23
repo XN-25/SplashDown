@@ -92,6 +92,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const uint EventSystemMinimizeEnd = 0x0017;
     private const uint WineventOutOfContext = 0x0000;
     private const int SwShowNoActivate = 4;
+    private const int SwShow = 5;
+    private const int SwHide = 0;
     private const int SwRestore = 9;
     private static readonly IntPtr HwndTopmost = new IntPtr(-1);
 
@@ -173,6 +175,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 #pragma warning disable CS0067 // Intentionally unused until the tray/main-window settings flow lands.
     public event Action? SettingsRequested;
 #pragma warning restore CS0067
+    public event Action? QuickStartGuideRequested;
     public event Action<bool>? ConfirmationDecided;
     public event Action<string>? PlaceholderSettingClicked;
     public event Func<string, string, string?, string?, bool?, AiSaveResult>? AiSaveRequested;
@@ -192,6 +195,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public HudWindow(IStartupRegistration? startupRegistration = null)
     {
         InitializeComponent();
+        TryApplyAppIcon();
         SettingsIcon.Glyph = "\uE9E9";
         CloseIcon.Glyph = "\uE711";
         SystemBackdrop = null;
@@ -632,6 +636,79 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         PositionWindow(_hwnd);
     }
 
+    /// <summary>
+    /// Hides the HUD while the dedicated Start Guide window is in front.
+    /// </summary>
+    public void HideForGuide()
+    {
+        if (!_isShown)
+        {
+            return;
+        }
+
+        _isShown = false;
+        _ = ShowWindow(_hwnd, SwHide);
+    }
+
+    /// <summary>
+    /// Shows and foregrounds the HUD after the Start Guide closes, keeping
+    /// the collapsed pill's non-activating style once it is in front.
+    /// </summary>
+    public void ShowAndActivate()
+    {
+        _isShown = true;
+        if (State != HudState.Collapsed)
+        {
+            Collapse();
+        }
+
+        var extendedStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
+        extendedStyle &= ~WsExNoActivate;
+        SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(extendedStyle));
+        _ = ShowWindow(_hwnd, SwShow);
+        _ = SetForegroundWindow(_hwnd);
+        Activate();
+        UpdateWindow(_hwnd);
+        PositionWindow(_hwnd);
+        ApplyStylesForState(State);
+    }
+
+    /// <summary>
+    /// Re-reads non-secret preferences and key-presence indicators after the
+    /// Start Guide saved changes from its own window.
+    /// </summary>
+    public void RefreshAfterSetup()
+    {
+        if (_settingsStore is not null)
+        {
+            _settings = _settingsStore.Settings;
+        }
+
+        ApplySettingsToUi();
+        UpdateVoiceHotkey();
+        ApplyStateVisuals(State);
+        if (SelectedProviderFromCombo() is { } provider)
+        {
+            UpdateAiKeyStatus(provider);
+        }
+    }
+
+    private void TryApplyAppIcon()
+    {
+        try
+        {
+            var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "rocket.ico");
+            if (System.IO.File.Exists(iconPath))
+            {
+                AppWindow.SetIcon(iconPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown icon load failed: {ex.GetType().Name}");
+        }
+    }
+
     public void Collapse()
     {
         if (State == HudState.Collapsed)
@@ -882,6 +959,16 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             PlaceholderSettingClicked?.Invoke(key);
         }
+    }
+
+    private void QuickStartGuide_Click(object sender, RoutedEventArgs e)
+    {
+        CloseAiSubPanel();
+        CloseDiagnosticsPanel();
+        CloseShortcutPanel();
+        _isSettingsOpen = false;
+        Collapse();
+        QuickStartGuideRequested?.Invoke();
     }
 
     private void YourAiSetting_Click(object sender, RoutedEventArgs e)
