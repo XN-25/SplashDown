@@ -1614,6 +1614,80 @@ public class HybridLiveOrchestratorTests
             line => line.Contains("focus-existing app=notepad.exe", StringComparison.Ordinal));
     }
 
+    private static LiveServerContentEvent Narration(string text)
+    {
+        return new LiveServerContentEvent(
+            OutputTranscript: text,
+            Text: null,
+            HasAudioChunk: false,
+            TurnComplete: true,
+            Interrupted: false,
+            InteractionStatus: null);
+    }
+
+    [Fact]
+    public async Task LiveGoal_RepeatedMidTaskNarration_IncrementsNudgeCounter_AndTriggersJudgeOnSecond()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                Narration("I am checking the page"),
+                Narration("Looking at the results"),
+                Narration("Reading the next section")
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("research the topic");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // Two narration nudges (1 then 2), then the Judge is consulted instead
+        // of looping at nudge=1 until the turn limit.
+        Assert.Equal(
+            2,
+            harness.Live.SentTexts.Count(text =>
+                text.Contains("Continue with the next tool action now", StringComparison.Ordinal)));
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("plain-text narration judge=skipped nudge=1", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("plain-text narration judge=skipped nudge=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_NonExecutingToolBetweenNarrations_DoesNotResetNudgeCounter()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                Narration("I am checking the page"),
+                new LiveToolCallEvent([Tool("not_a_real_tool", "{}")]),
+                Narration("Looking at the results"),
+                Narration("Reading the next section")
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("research the topic");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // The invalid tool never executed an action, so it must not reset the
+        // narration budget back to zero.
+        Assert.Equal(
+            2,
+            harness.Live.SentTexts.Count(text =>
+                text.Contains("Continue with the next tool action now", StringComparison.Ordinal)));
+        Assert.Equal(1, judge.CallsCount);
+    }
+
     [Fact]
     public async Task LiveGoal_NarrationWithContinuationCue_SkipsJudge()
     {

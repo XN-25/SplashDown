@@ -943,6 +943,12 @@ public sealed class Orchestrator : IOrchestrator
 
                 actionAttempts++;
                 anyActionAttempted = true;
+                // Only a real executed action starts a fresh step: the
+                // plain-text nudge budget must NOT reset for tool events that
+                // never execute (invalid tools, rejected done, consult_planner,
+                // focus_window, cannot_do), otherwise narration alternating
+                // with them stays stuck at nudge=1 until the turn limit.
+                plainTextNudges = 0;
 
                 // If the app is already open, focus that window instead of
                 // spawning a second instance.
@@ -1451,9 +1457,6 @@ public sealed class Orchestrator : IOrchestrator
                     {
                         turns++;
                         transcript.Clear();
-                        // Every tool call is a fresh step: the plain-text nudge
-                        // budget is per interleaved text turn, not per goal.
-                        plainTextNudges = 0;
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);

@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-024c - GetCurrentThreadId DllImport Fix (user32 -> kernel32) Complete
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 704/704 passed across 8 test projects)
+- Phase: S-024d - Narration Nudge Counter Fix + App-Switch Guidance Complete
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 706/706 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -77,6 +77,8 @@
 
 - S-022: Fresh Live session per prompt + pill border/stop clipping + stale outcome clear - Warm Live WebSocket reuse is removed (it caused leftover audio/context from a previous prompt to bleed into the next): every prompt now creates, connects, uses, closes and disposes exactly one fresh `ILiveSession` inside `TryRunLiveHybridGoalAsync`, with a `finally` block guaranteeing disposal on every return path; `ResetLiveSession()` stays as a safe no-op for the bootstrapper and the reconnect-once path is deleted. `ProcessPromptAsync` immediately calls `_audioPlayer?.Stop()` for both text and voice prompts so trailing playback cannot overlap a new prompt. The border trace is inset by `StrokeThickness / 2 + 2px` so the rounded accent line is never sliced by the HWND client bounds, the right action stack gets a 4px right margin (with `RunningPillWidth` 380) so the `×` Stop button has breathing room inside the corner arc, and `ExpandToInput`, the CloseButton recording-cancel branch and the Esc-while-running branch clear `_expandedOutcome` and hide the outcome text so reopening shows only the clean Ask SplashDown… input. The S-020 warm-session tests now assert a fresh session per prompt with the previous session closed. Build 0 warnings/0 errors; 671/671 tests passed; no new NuGet packages.
 
+- S-024d: Narration nudge counter fix + app-switch guidance - `plainTextNudges` was reset on every `LiveToolCallEvent`, even ones that never execute an action (invalid tools, rejected `done`, `consult_planner`, `focus_window`, `cannot_do`), pinning narration at `nudge=1` until the turn limit. The reset now happens only when a real action attempt starts in `RunLiveIntentAsync`, so consecutive narrations increment 1 → 2 → … and the Judge is consulted once the count reaches 2. The Live instruction now forbids using top-right titlebar profile/account/minimize/close icons to switch apps and points to `focus_window` with the title/process name from `openWindows` (stopwatch/timer often titled "Clock"; tabs may live in `msedge`/`chrome`). Offline tests cover the 1 → 2 → Judge sequence and a non-executing tool not resetting the counter. Build 0 warnings/0 errors; 706/706 tests passed; no new NuGet packages.
+
 - S-024c: GetCurrentThreadId DllImport fix - `Win32WindowProvider`'s `GetCurrentThreadId` declaration now imports from `kernel32.dll` (it was wrongly `user32.dll`); `AttachThreadInput` and `GetWindowThreadProcessId` remain on `user32.dll`. An offline reflection test invokes the P/Invoke and asserts a non-zero thread id with no `EntryPointNotFoundException`, and `EnsureForeground(IntPtr.Zero)` returns false without throwing. Build 0 warnings/0 errors; 704/704 tests passed; no new NuGet packages.
 
 - S-024b: Clipboard paste race + cmd/explorer switching + zoomed-Word Judge calibration - `Win32Clipboard` retries `OpenClipboard` (10 attempts, 15ms apart) in `GetText`/`SetText` and implements `TrySetText`, which succeeds only when open, empty, alloc, lock and set-data all succeed; `IClipboard.TrySetText` has a default `SetText` + true so existing fakes stay compatible. `InputSimulatorBase.Paste` captures the previous text and throws `InvalidOperationException` without sending Ctrl+V when the clipboard write fails (never pasting the user's old clipboard), and waits 300ms before restoring it. The Live instruction forbids `launch_app("cmd.exe")`, `"powershell.exe"` or `"explorer.exe"` for window/tab switching or URLs, pointing to `focus_window(app)` or `open_url(url)`. The Judge prompt now asks for a complete thought ending in punctuation rather than a trail-off, and tells the Judge not to reject zoomed/scrolled Word windows clipping lines at the margin. Build 0 warnings/0 errors; 702/702 tests passed; no new NuGet packages.
@@ -100,4 +102,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - DEFERRED to optional S-011: settings are self-contained in the pill (S-007k/S-010).
 
 ## Next Task
-- S-024c complete.
+- S-024d complete.
