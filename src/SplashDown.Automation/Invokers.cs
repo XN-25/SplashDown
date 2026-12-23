@@ -325,10 +325,29 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                     FocusTarget(target);
                     var direction = command.Direction.ToLowerInvariant();
                     var sign = direction is "up" or "left" ? 1 : -1;
-                    _input.Wheel(sign * command.Amount * WheelDeltaStep, null);
+                    Point? at = null;
+                    if (command.HasCanvasCoords && _canvasRect is not null)
+                    {
+                        at = _canvasRect.Value.MapNormalized(command.X, command.Y, _dpiScale);
+                    }
+                    else if (target?.BoundingBox is { } box &&
+                             double.IsFinite(box.X) &&
+                             double.IsFinite(box.Y) &&
+                             double.IsFinite(box.Width) &&
+                             double.IsFinite(box.Height))
+                    {
+                        var logical = new Point(
+                            (int)Math.Round(box.X + (box.Width / 2.0)),
+                            (int)Math.Round(box.Y + (box.Height / 2.0)));
+                        at = DpiScaling.ToPhysical(logical, _dpiScale);
+                    }
+
+                    _input.Wheel(sign * command.Amount * WheelDeltaStep, at);
                     return Task.FromResult(new InvocationResult(
                         true,
-                        $"Scrolled {direction} by {command.Amount}."));
+                        at is { } point
+                            ? $"Scrolled {direction} by {command.Amount} at {point.X},{point.Y}."
+                            : $"Scrolled {direction} by {command.Amount}."));
                 }
 
                 case SafeCommandKind.Drag:

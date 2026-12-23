@@ -166,6 +166,104 @@ public class SafetyPolicyTests
         Assert.Equal(PolicyDecision.Blocked, result.Decision);
     }
 
+    [Fact]
+    public void Evaluate_ResolvedTargetNameLeave_ReturnsNeedsConfirmation()
+    {
+        // The intent target is an opaque UIA id; only the resolved element
+        // name reveals that this is the Leave button.
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "uia-12"
+        };
+
+        var result = _policy.Evaluate(intent, resolvedTargetName: "Leave");
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("Leave", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Evaluate_ClickCoords_WhileLeaveMeetingDialogVisible_ReturnsNeedsConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.5" }
+        };
+
+        var result = _policy.Evaluate(
+            intent,
+            resolvedTargetName: null,
+            visibleTextHints:
+            [
+                "Are you sure you want to leave this meeting?",
+                "Leave",
+                "Stay"
+            ]);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("confirmation or leave dialog", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Evaluate_ClickCoords_NoDialog_ReturnsAllowed()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.5" }
+        };
+
+        var result = _policy.Evaluate(intent, resolvedTargetName: null, visibleTextHints: []);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_EnterPress_WhileLeaveSiteDialogVisible_ReturnsNeedsConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "key_combo",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["keys"] = "enter" }
+        };
+
+        var result = _policy.Evaluate(
+            intent,
+            resolvedTargetName: null,
+            visibleTextHints:
+            [
+                "Leave site?",
+                "Changes you made may not be saved."
+            ]);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("confirmation or leave dialog", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("leave")]
+    [InlineData("Leave meeting")]
+    [InlineData("End call")]
+    [InlineData("Sign out")]
+    [InlineData("Discard changes")]
+    public void Evaluate_ExitKeywordsInTarget_ReturnNeedsConfirmation(string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
     [Theory]
     [InlineData("launch_app", "notepad.exe")]
     [InlineData("click_element", "btn-open")]

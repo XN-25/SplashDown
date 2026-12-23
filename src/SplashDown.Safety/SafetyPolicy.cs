@@ -31,7 +31,33 @@ public partial class SafetyPolicy : ISafetyPolicy
         "password",
         "bank",
         "banking",
-        "transfer"
+        "transfer",
+        "leave",
+        "quit",
+        "discard",
+        "sign out",
+        "log out",
+        "end call",
+        "hang up",
+        "leave meeting",
+        "leave site"
+    ];
+
+    /// <summary>
+    /// Text visible on screen that marks an active confirmation/exit dialog.
+    /// While one is up, any click or Enter/Space press must be confirmed first:
+    /// the intent target is often an opaque id ("uia-12") for these popups.
+    /// </summary>
+    private static readonly string[] DialogIndicators =
+    [
+        "are you sure",
+        "leave site",
+        "leave this page",
+        "leave meeting",
+        "changes you made may not be saved",
+        "unsaved changes",
+        "end call",
+        "discard changes"
     ];
 
     private static readonly string[] ScriptExtensions =
@@ -48,6 +74,19 @@ public partial class SafetyPolicy : ISafetyPolicy
     private static readonly Regex ConfirmationRegex = BuildConfirmationRegex();
 
     public PolicyResult Evaluate(ActionIntent intent)
+    {
+        return Evaluate(intent, resolvedTargetName: null, visibleTextHints: null);
+    }
+
+    /// <summary>
+    /// Context-aware evaluation: the resolved UIA element name for an opaque
+    /// intent target and the visible on-screen text hints (element names) are
+    /// scanned in addition to the raw intent fields.
+    /// </summary>
+    public PolicyResult Evaluate(
+        ActionIntent intent,
+        string? resolvedTargetName,
+        IReadOnlyList<string>? visibleTextHints = null)
     {
         ArgumentNullException.ThrowIfNull(intent);
 
@@ -68,7 +107,35 @@ public partial class SafetyPolicy : ISafetyPolicy
             }
         }
 
-        // 2. Needs confirmation. ActionType is intentionally excluded: it is
+        // 1b. The resolved element label can carry a catastrophic word even
+        // when the intent target is an opaque id like "uia-12".
+        if (!string.IsNullOrWhiteSpace(resolvedTargetName))
+        {
+            foreach (var keyword in BlockedKeywords)
+            {
+                if (resolvedTargetName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new PolicyResult
+                    {
+                        Decision = PolicyDecision.Blocked,
+                        Reason = $"Blocked due to prohibited keyword '{keyword}' in '{resolvedTargetName}'."
+                    };
+                }
+            }
+        }
+
+        // 2. An active confirmation/leave dialog makes any click or
+        // Enter/Space press sensitive, even a coordinate click with no target.
+        if (IsClickOrActivationPress(intent) && HasActiveDialogIndicator(visibleTextHints))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.NeedsConfirmation,
+                Reason = "A confirmation or leave dialog is on screen. Confirm before proceeding."
+            };
+        }
+
+        // 3. Needs confirmation. ActionType is intentionally excluded: it is
         // gated by SafeCatalog, and matching it caused false positives such as
         // "click_coords" containing "rd". Targets and parameters are free text
         // and are matched on whole-word token boundaries.
@@ -84,7 +151,17 @@ public partial class SafetyPolicy : ISafetyPolicy
             }
         }
 
-        // 3. Needs confirmation for script extensions or .exe with extra arguments in parameter values
+        if (!string.IsNullOrWhiteSpace(resolvedTargetName) &&
+            ConfirmationRegex.IsMatch(resolvedTargetName))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.NeedsConfirmation,
+                Reason = $"Requires confirmation due to sensitive keyword in '{resolvedTargetName}'."
+            };
+        }
+
+        // 4. Needs confirmation for script extensions or .exe with extra arguments in parameter values
         if (intent.Parameters is not null)
         {
             foreach (var paramValue in intent.Parameters.Values)
@@ -119,12 +196,81 @@ public partial class SafetyPolicy : ISafetyPolicy
             }
         }
 
-        // 4. Allowed
+        // 5. Allowed
         return new PolicyResult
         {
             Decision = PolicyDecision.Allowed,
             Reason = "Action passed safety policy."
         };
+    }
+
+    private static bool IsClickOrActivationPress(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (action.Contains("click", StringComparison.Ordinal) ||
+            action.Contains("toggle", StringComparison.Ordinal) ||
+            action.Contains("check", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (action == "key_combo")
+        {
+            var keys = GetParameter(intent.Parameters, "keys") ?? intent.Target ?? string.Empty;
+            var tokens = keys.Split(
+                ['+', ',', ' '],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return tokens.Any(token =>
+                token.Equals("enter", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("return", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("space", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return false;
+    }
+
+    private static bool HasActiveDialogIndicator(IReadOnlyList<string>? visibleTextHints)
+    {
+        if (visibleTextHints is null)
+        {
+            return false;
+        }
+
+        foreach (var hint in visibleTextHints)
+        {
+            if (string.IsNullOrWhiteSpace(hint))
+            {
+                continue;
+            }
+
+            foreach (var indicator in DialogIndicators)
+            {
+                if (hint.Contains(indicator, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetParameter(IDictionary<string, string>? parameters, string key)
+    {
+        if (parameters is null)
+        {
+            return null;
+        }
+
+        foreach (var pair in parameters)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
     }
 
     private static List<string> GetSearchableStrings(ActionIntent intent, bool includeActionType)

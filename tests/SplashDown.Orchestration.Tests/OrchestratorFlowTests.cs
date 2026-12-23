@@ -1,5 +1,6 @@
 using SplashDown.Core.Models;
 using SplashDown.Orchestration;
+using SplashDown.Safety;
 using SplashDown.Screen;
 
 namespace SplashDown.Orchestration.Tests;
@@ -311,6 +312,54 @@ public class OrchestratorFlowTests
         Assert.Equal(0, harness.Settle.Calls);
         Assert.Empty(harness.Verification.Calls);
         Assert.DoesNotContain("execute", harness.Log);
+    }
+
+    [Fact]
+    public async Task Safety_ResolvedTargetNameLeave_AsksConfirmationBeforeExecuting()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "uia-12",
+            Parameters = new Dictionary<string, string> { ["elementId"] = "uia-12" }
+        };
+        var hud = new FakeHud();
+        var executor = new FakeExecutor();
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(
+            [
+                new UIElement
+                {
+                    Id = "uia-12",
+                    Name = "Leave",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box()
+                }
+            ]),
+            new FakePlanner(intent),
+            new SafetyPolicy(),
+            executor,
+            new FakeSettleWatcher(),
+            new FakeVerificationService(),
+            new FakeWindowProvider(
+                [TestData.Window()],
+                [TestData.Frame([1, 2, 3]), TestData.Frame([4, 5, 6])]));
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(orchestrator);
+        hud.RaisePrompt("click leave");
+
+        var description = await hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("Leave", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(executor.Executed);
+
+        hud.RaiseConfirmation(false);
+        var receipt = await receiptTask;
+        await orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Empty(executor.Executed);
     }
 
     [Fact]

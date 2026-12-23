@@ -2063,6 +2063,71 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task KnowledgeQuestion_SkipsDifficultyClassification()
+    {
+        var judge = new FakeGoalJudge { Difficulty = TaskDifficulty.Hard };
+        var content = new LiveServerContentEvent(
+            OutputTranscript: "A blackbody absorbs all incident radiation.",
+            Text: null,
+            HasAudioChunk: false,
+            TurnComplete: true,
+            Interrupted: false,
+            InteractionStatus: null);
+        var harness = new Harness([content, content], judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("what is a blackbody");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(judge.ClassifiedGoals);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            "[Planner Strategy: complex multi-step goal",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FullscreenToggleResize_ConsultsJudgeBeforeAnotherToggle()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.3d, 0.8d, "Not fullscreen yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.95d, 0.9d, "Fullscreen confirmed.", WasEvaluated: true));
+        var frames = Enumerable.Range(0, 20)
+            .Select(index => (CapturedFrame?)TestData.Frame(
+                [(byte)index, 1],
+                width: index == 0 ? 640 : 1280,
+                height: index == 0 ? 480 : 720))
+            .ToList();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("key_combo", """{"keys":"f11"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All set."}""")])
+            ],
+            judge: judge,
+            frames: frames);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("make the video fullscreen");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains("do NOT rapidly alternate toggles", StringComparison.Ordinal));
+        Assert.Contains("All set.", harness.Hud.Results);
+    }
+
+    [Fact]
     public async Task RestGoal_TwoFailures_EscalatesOnceToHydrogenRescue_AndExecutesThroughSafetyPolicy()
     {
         var calls = 0;

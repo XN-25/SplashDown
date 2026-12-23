@@ -8,6 +8,7 @@ using SplashDown.Cloud.Decisions;
 using SplashDown.Cloud.Live;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
+using SplashDown.Safety;
 using SplashDown.Screen;
 
 namespace SplashDown.Orchestration;
@@ -575,9 +576,10 @@ public sealed class Orchestrator : IOrchestrator
         CapturedFrame frame,
         CancellationToken ct)
     {
-        // Pure greetings are never multi-step work: skip the Decision 2
-        // classifier entirely so "hi" can never be labeled Hard.
-        if (IsPureGreeting(goal))
+        // Pure greetings and factual questions are never multi-step work:
+        // skip the Decision 2 classifier entirely so "hi" or "what is a
+        // blackbody" can never be labeled Hard.
+        if (IsPureGreetingOrQuestion(goal))
         {
             return TaskDifficulty.Simple;
         }
@@ -599,10 +601,40 @@ public sealed class Orchestrator : IOrchestrator
         }
     }
 
-    private static bool IsPureGreeting(string? goal)
+    private static bool IsPureGreetingOrQuestion(string? goal)
     {
         var trimmed = goal?.Trim().ToLowerInvariant();
-        return trimmed is "hi" or "hello" or "hey" or "thanks" or "thank you";
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return false;
+        }
+
+        if (trimmed is "hi" or "hello" or "hey" or "thanks" or "thank you")
+        {
+            return true;
+        }
+
+        // Short factual/knowledge questions are answered directly, never
+        // acted on, so they must not be classified as Hard multi-step work.
+        if (trimmed.Length > 160)
+        {
+            return false;
+        }
+
+        string[] questionPrefixes =
+        [
+            "what is", "what's", "who is", "who was", "define", "explain", "how does", "how do"
+        ];
+        if (!questionPrefixes.Any(prefix => trimmed.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        string[] actionVerbs =
+        [
+            "search", "open", "click", "type", "send", "on screen", "this"
+        ];
+        return !actionVerbs.Any(verb => trimmed.Contains(verb, StringComparison.Ordinal));
     }
 
     private async Task DiscardPendingLiveStartupAsync(
@@ -814,7 +846,8 @@ public sealed class Orchestrator : IOrchestrator
             {
                 if (oldHwnd == IntPtr.Zero ||
                     oldHwnd == newHwnd ||
-                    latestFrame?.PngBytes is not { Length: >= MinUsableTargetCaptureBytes } bytes)
+                    latestFrame is null ||
+                    latestFrame.PngBytes is not { Length: >= MinUsableTargetCaptureBytes } bytes)
                 {
                     return;
                 }
@@ -831,7 +864,7 @@ public sealed class Orchestrator : IOrchestrator
                 }
             }
 
-            void RetargetTo(IntPtr newHwnd, CapturedFrame? newFrame = null)
+            void RetargetTo(IntPtr newHwnd)
             {
                 if (newHwnd == IntPtr.Zero)
                 {
@@ -840,10 +873,6 @@ public sealed class Orchestrator : IOrchestrator
 
                 RememberMilestone(targetHwnd, newHwnd);
                 targetHwnd = newHwnd;
-                if (newFrame is not null)
-                {
-                    latestFrame = newFrame;
-                }
             }
 
             session = sessionTask is not null
@@ -989,6 +1018,8 @@ public sealed class Orchestrator : IOrchestrator
                 // focus_window, cannot_do), otherwise narration alternating
                 // with them stays stuck at nudge=1 until the turn limit.
                 plainTextNudges = 0;
+                var frameWidthBeforeAction = latestFrame!.Width;
+                var frameHeightBeforeAction = latestFrame!.Height;
 
                 // If the app is already open, focus that window instead of
                 // spawning a second instance.
@@ -1130,7 +1161,11 @@ public sealed class Orchestrator : IOrchestrator
                             "window",
                             $"retarget action={intent.ActionType} " +
                             $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
-                        RetargetTo(newHwnd, retargetedFrame);
+                        RetargetTo(newHwnd);
+                        if (retargetedFrame is not null)
+                        {
+                            latestFrame = retargetedFrame;
+                        }
                     }
                 }
 
@@ -1150,6 +1185,79 @@ public sealed class Orchestrator : IOrchestrator
                     latestAnnotatedBytes = annotated.PngBytes;
                     latestAnnotatedMime = annotated.MimeType;
                     frameUpdated = true;
+                }
+
+                // A fullscreen toggle that resized the window must be visually
+                // checked before the model is allowed to press another toggle
+                // (F11 -> Escape -> F11 thrash).
+                var windowResized =
+                    (frameWidthBeforeAction > 0 &&
+                     frameHeightBeforeAction > 0 &&
+                     (latestFrame!.Width != frameWidthBeforeAction ||
+                      latestFrame.Height != frameHeightBeforeAction)) ||
+                    FrameLooksResized(receipt.Error);
+                if (_judge is not null &&
+                    windowResized &&
+                    IsFullscreenToggleIntent(intent) &&
+                    MentionsFullscreen(goal))
+                {
+                    GoalJudgment toggleJudgment;
+                    try
+                    {
+                        var (toggleFrame, toggleHwnd) = CaptureTargetWindow(targetHwnd);
+                        RetargetTo(toggleHwnd);
+                        toggleJudgment = await _judge
+                            .VerifyGoalAsync(
+                                goal,
+                                latestFrame,
+                                toggleFrame ?? latestFrame,
+                                history,
+                                milestoneFrames,
+                                ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _runLog?.LogException("judge", ex, "phase=live-fullscreen-toggle");
+                        toggleJudgment = new GoalJudgment(
+                            false,
+                            0d,
+                            0d,
+                            ex.Message,
+                            WasEvaluated: false);
+                    }
+
+                    _runLog?.Log(
+                        "judge",
+                        $"phase=live-fullscreen-toggle evaluated={toggleJudgment.WasEvaluated} " +
+                        $"achieved={toggleJudgment.Achieved} " +
+                        $"probability={toggleJudgment.Probability:0.###}");
+
+                    if (toggleJudgment.WasEvaluated && toggleJudgment.Achieved)
+                    {
+                        _hudAdapter.ShowResult("Done.");
+                        _runLog?.Log("result", "status=live-done");
+                        var toggleDone = StatusNarrator.For(StatusPhase.Success);
+                        RaiseStatus(toggleDone);
+                        _hudAdapter.SetIdle(toggleDone);
+                        return new LiveIntentResult(
+                            receipt,
+                            new LiveGoalOutcome(
+                                LiveGoalResult.Completed,
+                                history,
+                                targetHwnd));
+                    }
+
+                    await session!
+                        .SendClientTextAsync(
+                            "The fullscreen toggle changed the window size but the goal is not confirmed yet. Inspect the fresh screenshot BEFORE pressing another toggle (F11, Escape, or a titlebar click) - do NOT rapidly alternate toggles.",
+                            true,
+                            ct)
+                        .ConfigureAwait(false);
                 }
 
                 return new LiveIntentResult(receipt, null, frameUpdated);
@@ -2225,6 +2333,43 @@ public sealed class Orchestrator : IOrchestrator
             trimmed.Contains(indicator, StringComparison.Ordinal));
     }
 
+    private static bool IsFullscreenToggleIntent(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (action is "click_coords" or "vision_click")
+        {
+            return true;
+        }
+
+        if (action != "key_combo")
+        {
+            return false;
+        }
+
+        var keys = (GetParameter(
+                        intent.Parameters ?? new Dictionary<string, string>(),
+                        "keys") ??
+                    intent.Target ??
+                    string.Empty)
+            .Trim()
+            .ToLowerInvariant();
+        return keys is "f11" or "f" or "escape" or "esc";
+    }
+
+    private static bool MentionsFullscreen(string? goal)
+    {
+        return goal is not null &&
+               (goal.Contains("full screen", StringComparison.OrdinalIgnoreCase) ||
+                goal.Contains("fullscreen", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool FrameLooksResized(string? verificationError)
+    {
+        return verificationError is not null &&
+               (verificationError.Contains("frames differ in size", StringComparison.OrdinalIgnoreCase) ||
+                verificationError.Contains("unverified-inconclusive", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static bool TryResolveTaggedCenter(
         IReadOnlyList<TaggedElement>? tags,
         CapturedFrame frame,
@@ -3125,7 +3270,10 @@ public sealed class Orchestrator : IOrchestrator
         try
         {
             // Hard gate: every intent goes through SafetyPolicy before execution.
-            policy = _safetyPolicy.Evaluate(intent);
+            // The resolved element name and the visible element names are passed
+            // too: an opaque target like "uia-12" can be the Leave button, and a
+            // visible leave/confirmation dialog makes any click sensitive.
+            policy = EvaluateSafetyPolicy(intent, grounding);
             _runLog?.Log(
                 "safety",
                 $"action={intent.ActionType} target={intent.Target} " +
@@ -4179,6 +4327,38 @@ public sealed class Orchestrator : IOrchestrator
 
         var name = string.IsNullOrWhiteSpace(match.Name) ? "-" : match.Name;
         return $"{name} [{match.ControlType}]";
+    }
+
+    /// <summary>
+    /// SafetyPolicy with dialog context: the resolved UIA name for an opaque
+    /// intent target plus every visible element name (for active leave/confirm
+    /// dialogs). Falls back to the plain contract for other implementations.
+    /// </summary>
+    private PolicyResult EvaluateSafetyPolicy(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        if (_safetyPolicy is not SafetyPolicy dialogAware)
+        {
+            return _safetyPolicy.Evaluate(intent);
+        }
+
+        var resolvedTargetName = grounding?
+            .Where(element => element is not null)
+            .FirstOrDefault(element =>
+                (!string.IsNullOrWhiteSpace(element.Id) &&
+                 string.Equals(element.Id, intent.Target, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(element.Name) &&
+                 string.Equals(element.Name, intent.Target, StringComparison.OrdinalIgnoreCase)))
+            ?.Name;
+
+        var visibleTextHints = grounding?
+            .Where(element => element is not null && !string.IsNullOrWhiteSpace(element.Name))
+            .Select(element => element.Name!)
+            .Take(80)
+            .ToList();
+
+        return dialogAware.Evaluate(intent, resolvedTargetName, visibleTextHints);
     }
 
     private static ActionIntent EnrichVerificationIntent(

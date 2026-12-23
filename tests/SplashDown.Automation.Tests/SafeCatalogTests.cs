@@ -364,6 +364,43 @@ public class SafeCatalogTests
     }
 
     [Fact]
+    public void TryResolve_Scroll_WithNormalizedPoint_CarriesCanvasCoords()
+    {
+        var intent = TestData.Intent(
+            "scroll",
+            "down",
+            new Dictionary<string, string>
+            {
+                ["amount"] = "2",
+                ["x"] = "0.9",
+                ["y"] = "0.5"
+            });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.Equal(SafeCommandKind.Scroll, command.Kind);
+        Assert.True(command.HasCanvasCoords);
+        Assert.Equal(0.9, command.X, 3);
+        Assert.Equal(0.5, command.Y, 3);
+        Assert.Equal(2, command.Amount);
+    }
+
+    [Fact]
+    public void TryResolve_Scroll_RejectsPartialOrOutOfRangePoint()
+    {
+        var partial = TestData.Intent(
+            "scroll",
+            "down",
+            new Dictionary<string, string> { ["x"] = "0.5" });
+        Assert.False(_catalog.TryResolve(partial, out _));
+
+        var outOfRange = TestData.Intent(
+            "scroll",
+            "down",
+            new Dictionary<string, string> { ["x"] = "1.5", ["y"] = "0.5" });
+        Assert.False(_catalog.TryResolve(outOfRange, out _));
+    }
+
+    [Fact]
     public void TryResolve_Drag_RejectsTooFewStepsOrOutOfRangeCoords()
     {
         var invalidSteps = TestData.Intent(

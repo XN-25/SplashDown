@@ -102,6 +102,31 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsScrollCoordinates()
+    {
+        var normalized = SplashDownLiveTools.MapToolCall(
+            Call("scroll", """{"direction":"down","amount":2,"x":0.9,"y":0.5}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, normalized.Kind);
+        Assert.Equal("down", normalized.Intent!.Parameters["direction"]);
+        Assert.Equal("2", normalized.Intent.Parameters["amount"]);
+        Assert.Equal("0.9", normalized.Intent.Parameters["x"]);
+        Assert.Equal("0.5", normalized.Intent.Parameters["y"]);
+
+        var thousand = SplashDownLiveTools.MapToolCall(
+            Call("scroll", """{"direction":"down","x":900,"y":500}"""));
+        Assert.Equal("0.9", thousand.Intent!.Parameters["x"]);
+        Assert.Equal("0.5", thousand.Intent.Parameters["y"]);
+
+        var withoutPoint = SplashDownLiveTools.MapToolCall(
+            Call("scroll", """{"direction":"up"}"""));
+        Assert.False(withoutPoint.Intent!.Parameters.ContainsKey("x"));
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("scroll", """{"direction":"down","x":0.5}""")).Kind);
+    }
+
+    [Fact]
     public void NormalizesZeroToThousandCoordinatesToZeroToOne()
     {
         var coords = SplashDownLiveTools.MapToolCall(
@@ -259,7 +284,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains("fullscreen button", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("updated tags", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NEVER click or type greetings", instruction, StringComparison.Ordinal);
-        Assert.Contains("done(\"Hi!\")", instruction, StringComparison.Ordinal);
+        Assert.Contains("done(answer)", instruction, StringComparison.Ordinal);
         Assert.Contains("openWindows", instruction, StringComparison.Ordinal);
         Assert.Contains("focus_window", instruction, StringComparison.Ordinal);
         Assert.Contains("Never re-type or re-search a query", instruction, StringComparison.Ordinal);

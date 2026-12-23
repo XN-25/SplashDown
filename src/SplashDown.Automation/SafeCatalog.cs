@@ -431,11 +431,29 @@ public sealed class SafeCatalog
             return false;
         }
 
+        var hasX = GetParam(intent, "x") is not null;
+        var hasY = GetParam(intent, "y") is not null;
+        var hasCoords = false;
+        double x = 0;
+        double y = 0;
+        if (hasX || hasY)
+        {
+            if (!hasX || !hasY || !TryReadNormalizedPoint(intent, "x", "y", out x, out y))
+            {
+                return false;
+            }
+
+            hasCoords = true;
+        }
+
         command = new SafeCommand
         {
             Kind = SafeCommandKind.Scroll,
             Direction = direction.ToLowerInvariant(),
-            Amount = amount
+            Amount = amount,
+            HasCanvasCoords = hasCoords,
+            X = hasCoords ? x : 0,
+            Y = hasCoords ? y : 0
         };
         return true;
     }

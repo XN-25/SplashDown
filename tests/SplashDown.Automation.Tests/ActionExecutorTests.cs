@@ -600,6 +600,50 @@ public class ActionExecutorTests
             keys => keys.SequenceEqual(new[] { "ctrl", "a" }, StringComparer.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task SynthesizedScroll_WithCanvasCoords_WheelsAtMappedPoint()
+    {
+        var input = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 200, 100);
+        var invoker = new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.Scroll,
+            Direction = "down",
+            Amount = 2,
+            HasCanvasCoords = true,
+            X = 0.5,
+            Y = 0.25
+        };
+
+        var result = await invoker.InvokeAsync(command, null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        var wheel = Assert.Single(input.Wheels);
+        Assert.Equal(-240, wheel.Delta);
+        Assert.Equal(new Point(100, 25), wheel.At);
+    }
+
+    [Fact]
+    public async Task SynthesizedScroll_WithoutPoint_WheelsWithoutCoordinates()
+    {
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.Scroll,
+            Direction = "down",
+            Amount = 1
+        };
+
+        var result = await invoker.InvokeAsync(command, null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        var wheel = Assert.Single(input.Wheels);
+        Assert.Equal(-120, wheel.Delta);
+        Assert.Null(wheel.At);
+    }
+
     private static List<FakeMechanismInvoker> AllFakes()
     {
         return Enum.GetValues<Mechanism>()
