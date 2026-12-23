@@ -265,6 +265,82 @@ public class SafetyPolicyTests
     }
 
     [Theory]
+    [InlineData("alt+f4")]
+    [InlineData("f4+alt")]
+    [InlineData("ctrl+w")]
+    [InlineData("control+shift+w")]
+    public void Evaluate_CloseShortcut_ReturnsNeedsConfirmation(string keys)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "key_combo",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["keys"] = keys }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("closing a window or tab", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ctrl+t")]
+    [InlineData("ctrl+c")]
+    [InlineData("ctrl+shift+t")]
+    public void Evaluate_NonCloseShortcut_ReturnsAllowed(string keys)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "key_combo",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["keys"] = keys }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("Close")]
+    [InlineData("Close tab")]
+    [InlineData("Close window")]
+    [InlineData("Close Window Button")]
+    [InlineData("Close call")]
+    [InlineData("Close meeting")]
+    public void Evaluate_ResolvedTargetNameClose_ReturnsNeedsConfirmation(string label)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "uia-42"
+        };
+
+        var result = _policy.Evaluate(intent, resolvedTargetName: label);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("clicking Close", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Closet")]
+    [InlineData("Enclose")]
+    [InlineData("Disclose")]
+    public void Evaluate_ResolvedTargetNameCloseSubstrings_ReturnAllowed(string label)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "uia-43"
+        };
+
+        var result = _policy.Evaluate(intent, resolvedTargetName: label);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Theory]
     [InlineData("launch_app", "notepad.exe")]
     [InlineData("click_element", "btn-open")]
     [InlineData("type_text", "search-box")]

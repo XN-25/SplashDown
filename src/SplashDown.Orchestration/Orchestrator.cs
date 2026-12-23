@@ -3274,6 +3274,18 @@ public sealed class Orchestrator : IOrchestrator
             // too: an opaque target like "uia-12" can be the Leave button, and a
             // visible leave/confirmation dialog makes any click sensitive.
             policy = EvaluateSafetyPolicy(intent, grounding);
+
+            // Blind coordinate clicks in the top-right caption zone hit the
+            // window Close (×) button even when no UIA label exists.
+            if (policy is { Decision: PolicyDecision.Allowed } &&
+                IsTopRightCloseClick(intent, before))
+            {
+                policy = new PolicyResult
+                {
+                    Decision = PolicyDecision.NeedsConfirmation,
+                    Reason = "This click targets the window Close (×) button. Confirm before proceeding."
+                };
+            }
             _runLog?.Log(
                 "safety",
                 $"action={intent.ActionType} target={intent.Target} " +
@@ -4359,6 +4371,53 @@ public sealed class Orchestrator : IOrchestrator
             .ToList();
 
         return dialogAware.Evaluate(intent, resolvedTargetName, visibleTextHints);
+    }
+
+    /// <summary>
+    /// True for a blind normalized click inside the top-right Windows caption
+    /// zone (last 60px wide, top 40px tall), where the Close (×) button lives.
+    /// </summary>
+    private static bool IsTopRightCloseClick(ActionIntent intent, CapturedFrame? before)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action is not ("click_coords" or "vision_click"))
+        {
+            return false;
+        }
+
+        if (before is null || before.Width < 200 || before.Height < 150)
+        {
+            return false;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        if (!double.TryParse(
+                GetParameter(parameters, "x"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var x) ||
+            !double.TryParse(
+                GetParameter(parameters, "y"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var y))
+        {
+            return false;
+        }
+
+        if (!double.IsFinite(x) ||
+            !double.IsFinite(y) ||
+            x < 0 ||
+            x > 1 ||
+            y < 0 ||
+            y > 1)
+        {
+            return false;
+        }
+
+        var localX = x * before.Width;
+        var localY = y * before.Height;
+        return localY <= 40 && localX >= before.Width - 60;
     }
 
     private static ActionIntent EnrichVerificationIntent(

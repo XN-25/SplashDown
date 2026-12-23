@@ -363,6 +363,80 @@ public class OrchestratorFlowTests
     }
 
     [Fact]
+    public async Task Safety_ClickCoordsTopRightCloseZone_AsksConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["x"] = "0.98", ["y"] = "0.02" }
+        };
+        var hud = new FakeHud();
+        var executor = new FakeExecutor();
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(),
+            new FakePlanner(intent),
+            new SafetyPolicy(),
+            executor,
+            new FakeSettleWatcher(),
+            new FakeVerificationService(),
+            new FakeWindowProvider(
+                [TestData.Window(width: 1280, height: 720)],
+                Enumerable.Range(0, 10)
+                    .Select(index => TestData.Frame([(byte)index], width: 1280, height: 720))));
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(orchestrator);
+        hud.RaisePrompt("click top right");
+
+        var description = await hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("Close (×)", description, StringComparison.Ordinal);
+        Assert.Empty(executor.Executed);
+
+        hud.RaiseConfirmation(false);
+        await receiptTask;
+        await orchestrator.StopAsync();
+
+        Assert.Empty(executor.Executed);
+    }
+
+    [Fact]
+    public async Task Safety_ClickCoordsCenter_DoesNotAskConfirmation()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_coords",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["x"] = "0.50", ["y"] = "0.50" }
+        };
+        var hud = new FakeHud();
+        var executor = new FakeExecutor();
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(),
+            new FakePlanner(intent),
+            new SafetyPolicy(),
+            executor,
+            new FakeSettleWatcher(),
+            new FakeVerificationService(),
+            new FakeWindowProvider(
+                [TestData.Window(width: 1280, height: 720)],
+                Enumerable.Range(0, 10)
+                    .Select(index => TestData.Frame([(byte)index], width: 1280, height: 720))));
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(orchestrator);
+        hud.RaisePrompt("click center");
+        var receipt = await receiptTask;
+        await orchestrator.StopAsync();
+
+        Assert.Empty(hud.Confirmations);
+        Assert.Single(executor.Executed);
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+    }
+
+    [Fact]
     public async Task StopRequested_MidExecution_CancelsCleanlyAndLoopRemainsUsable()
     {
         var log = new List<string>();

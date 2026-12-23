@@ -73,6 +73,19 @@ public partial class SafetyPolicy : ISafetyPolicy
     // characters, so identifiers like "click_coords" never match.
     private static readonly Regex ConfirmationRegex = BuildConfirmationRegex();
 
+    // Whole-word close phrases: "close window" matches "Close Window Button"
+    // but never "closet", "enclose" or "disclose".
+    private static readonly Regex CloseLabelRegex = new(
+        @"(?<![A-Za-z0-9_])(?:close\s+(?:window|tab|call|meeting))(?![A-Za-z0-9_])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> CloseShortcutCombos = new(StringComparer.Ordinal)
+    {
+        "alt+f4",
+        "ctrl+w",
+        "ctrl+shift+w"
+    };
+
     public PolicyResult Evaluate(ActionIntent intent)
     {
         return Evaluate(intent, resolvedTargetName: null, visibleTextHints: null);
@@ -132,6 +145,25 @@ public partial class SafetyPolicy : ISafetyPolicy
             {
                 Decision = PolicyDecision.NeedsConfirmation,
                 Reason = "A confirmation or leave dialog is on screen. Confirm before proceeding."
+            };
+        }
+
+        // 2b. Window/tab close shortcuts and Close button labels.
+        if (IsCloseShortcut(intent))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.NeedsConfirmation,
+                Reason = "Requires confirmation before closing a window or tab."
+            };
+        }
+
+        if (IsClickActionType(intent.ActionType) && IsCloseLabel(resolvedTargetName))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.NeedsConfirmation,
+                Reason = "Requires confirmation before clicking Close."
             };
         }
 
@@ -227,6 +259,57 @@ public partial class SafetyPolicy : ISafetyPolicy
         }
 
         return false;
+    }
+
+    private static bool IsClickActionType(string? actionType)
+    {
+        return !string.IsNullOrWhiteSpace(actionType) &&
+               actionType.Contains("click", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Alt+F4 / Ctrl+W / Ctrl+Shift+W close a window or tab. Key tokens are
+    /// lowercased, "control" is normalized to "ctrl", and the set is sorted so
+    /// "f4+alt" matches "alt+f4".
+    /// </summary>
+    private static bool IsCloseShortcut(ActionIntent intent)
+    {
+        if (!string.Equals(
+                intent.ActionType?.Trim(),
+                "key_combo",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var rawKeys = GetParameter(intent.Parameters, "keys") ?? intent.Target ?? string.Empty;
+        var tokens = rawKeys
+            .ToLowerInvariant()
+            .Split(
+                ['+', ',', ' '],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(token => token == "control" ? "ctrl" : token)
+            .OrderBy(token => token, StringComparer.Ordinal)
+            .ToArray();
+        return CloseShortcutCombos.Contains(string.Join('+', tokens));
+    }
+
+    private static bool IsCloseLabel(string? resolvedTargetName)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedTargetName))
+        {
+            return false;
+        }
+
+        var label = resolvedTargetName.Trim();
+        if (label.Equals("close", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("close window", StringComparison.OrdinalIgnoreCase) ||
+            label.Equals("close tab", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return CloseLabelRegex.IsMatch(label);
     }
 
     private static bool HasActiveDialogIndicator(IReadOnlyList<string>? visibleTextHints)
