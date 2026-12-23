@@ -1760,7 +1760,41 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains(
-                "[settle] post-action wait=100ms cap=700ms action=launch_app",
+                "[settle] post-action wait=500ms cap=700ms action=launch_app",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_KeyComboWinR_AdaptiveSettleStopsAfter100ms()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "key_combo")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("key_combo", """{"keys":"win+r"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor,
+            windowProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(350));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the run dialog");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[settle] post-action wait=100ms cap=350ms action=key_combo",
                 StringComparison.Ordinal));
     }
 

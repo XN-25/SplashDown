@@ -41,7 +41,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double BorderTraceThickness = 1.5;
     private const double PillRadius = 28;
     private const double SettingsPanelMaxHeight = 320;
-    private const double RunningPillWidth = 340;
+    // Wide enough for medallion + step text (MaxWidth 220) + the 32px
+    // close/stop button + column spacing + pill padding, so the × is never
+    // clipped at the right edge.
+    private const double RunningPillWidth = 380;
     private const double RunningProgressTrackWidth = 160;
     private const double RunningProgressHighlightWidth = 56;
 

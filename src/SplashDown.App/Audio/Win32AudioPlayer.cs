@@ -5,8 +5,10 @@ namespace SplashDown.App.Audio;
 
 /// <summary>
 /// winmm waveOut playback for Gemini Live's 24 kHz, 16-bit, mono PCM replies.
-/// Buffers drain on a background loop; <see cref="Stop"/> resets the device and
-/// clears the queue immediately. Missing output devices simply drop audio.
+/// Multiple buffers stay in flight at once so the device never runs dry
+/// between chunks; finished buffers are reaped on a background loop.
+/// <see cref="Stop"/> resets the device and clears the queue immediately.
+/// Missing output devices simply drop audio.
 /// </summary>
 public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
 {
@@ -15,8 +17,21 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
     private const ushort Channels = 1;
     private const uint WhdrDone = 0x00000001;
 
+    // Keep enough buffers queued in the driver to bridge chunk arrival jitter
+    // while still bounding unmanaged memory for long replies.
+    private const int MaxInflightBuffers = 16;
+
+    // Idle -> playing pre-buffer: wait briefly for a second chunk so short
+    // replies start with two buffers instead of one, but never delay the
+    // first chunk by more than this.
+    private const int PreBufferMs = 120;
+
+    // Finished-buffer reaping cadence on the drain loop.
+    private const int ReapIntervalMs = 10;
+
     private readonly object _sync = new();
     private readonly Queue<byte[]> _queue = new();
+    private readonly List<InflightBuffer> _inflight = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _drain;
@@ -44,6 +59,8 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
             }
 
             _queue.Enqueue((byte[])pcmBytes.Clone());
+            // Wakes the pre-buffer wait without blocking this writer.
+            Monitor.PulseAll(_sync);
         }
 
         try
@@ -54,6 +71,10 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
         {
             // Guarded; default max count cannot overflow.
         }
+        catch (ObjectDisposedException)
+        {
+            // Racing Dispose; the player is already shut down.
+        }
     }
 
     public void Stop()
@@ -63,15 +84,38 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
             _queue.Clear();
             if (_opened && _waveOut != IntPtr.Zero)
             {
+                var reset = false;
                 try
                 {
-                    waveOutReset(_waveOut);
+                    // waveOutReset marks every pending buffer as done
+                    // immediately, so they can be unprepared and freed here.
+                    reset = waveOutReset(_waveOut) == 0;
                 }
                 catch
                 {
                     // Device already gone.
                 }
+
+                FreeInflightBuffersLocked(force: reset);
             }
+
+            // If the driver refused to release a header, wake the drain loop
+            // so it keeps retrying the unprepare instead of waiting forever.
+            if (_inflight.Count > 0)
+            {
+                try
+                {
+                    _signal.Release();
+                }
+                catch (SemaphoreFullException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            Monitor.PulseAll(_sync);
         }
     }
 
@@ -96,7 +140,11 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
                 {
                     // Best effort.
                 }
+
+                FreeInflightBuffersLocked(force: true);
             }
+
+            Monitor.PulseAll(_sync);
         }
 
         _cts.Cancel();
@@ -125,6 +173,15 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
 
             _waveOut = IntPtr.Zero;
             _opened = false;
+
+            // The driver is closed: release anything it refused to hand back.
+            foreach (var buffer in _inflight)
+            {
+                Marshal.FreeHGlobal(buffer.HeaderPtr);
+                Marshal.FreeHGlobal(buffer.DataPtr);
+            }
+
+            _inflight.Clear();
         }
 
         _cts.Dispose();
@@ -146,32 +203,55 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
 
             while (true)
             {
-                byte[]? pcm;
-                lock (_sync)
-                {
-                    if (_queue.Count == 0 || _disposed)
-                    {
-                        break;
-                    }
-
-                    pcm = _queue.Dequeue();
-                }
-
                 try
                 {
-                    Play(pcm);
+                    lock (_sync)
+                    {
+                        if (_disposed)
+                        {
+                            return;
+                        }
+
+                        ReapFinishedBuffersLocked();
+                        if (_queue.Count == 0 && _inflight.Count == 0)
+                        {
+                            break;
+                        }
+
+                        // Idle -> playing: wait up to PreBufferMs for a second
+                        // chunk so playback starts with two buffers queued.
+                        if (_inflight.Count == 0 && _queue.Count == 1)
+                        {
+                            Monitor.Wait(_sync, PreBufferMs);
+                            if (_disposed)
+                            {
+                                return;
+                            }
+
+                            ReapFinishedBuffersLocked();
+                        }
+
+                        while (_inflight.Count < MaxInflightBuffers && _queue.Count > 0)
+                        {
+                            SubmitBufferLocked(_queue.Dequeue());
+                        }
+                    }
+
+                    // Never block EnqueuePcm24k: the loop sleeps briefly, then
+                    // reaps finished buffers and submits newly arrived chunks.
+                    await Task.Delay(ReapIntervalMs, _cts.Token).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Playback must never crash the app.
+                    return;
                 }
             }
         }
     }
 
-    private void Play(byte[] pcm)
+    private void SubmitBufferLocked(byte[] pcm)
     {
-        EnsureOpen();
+        EnsureOpenLocked();
         if (!_opened || _waveOut == IntPtr.Zero)
         {
             return;
@@ -180,6 +260,7 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
         var headerSize = Marshal.SizeOf<WAVEHDR>();
         var data = Marshal.AllocHGlobal(pcm.Length);
         var headerPtr = Marshal.AllocHGlobal(headerSize);
+        var prepared = false;
         try
         {
             Marshal.Copy(pcm, 0, data, pcm.Length);
@@ -195,80 +276,128 @@ public sealed class Win32AudioPlayer : IAudioPlayer, IDisposable
                 return;
             }
 
-            try
+            prepared = true;
+            if (waveOutWrite(_waveOut, headerPtr, headerSize) != 0)
             {
-                if (waveOutWrite(_waveOut, headerPtr, headerSize) != 0)
-                {
-                    return;
-                }
-
-                while (true)
-                {
-                    var current = Marshal.PtrToStructure<WAVEHDR>(headerPtr);
-                    if ((current.dwFlags & WhdrDone) != 0)
-                    {
-                        break;
-                    }
-
-                    lock (_sync)
-                    {
-                        if (_disposed)
-                        {
-                            break;
-                        }
-                    }
-
-                    Thread.Sleep(15);
-                }
+                return;
             }
-            finally
-            {
-                waveOutUnprepareHeader(_waveOut, headerPtr, headerSize);
-            }
+
+            _inflight.Add(new InflightBuffer(headerPtr, data));
+            headerPtr = IntPtr.Zero;
+            data = IntPtr.Zero;
         }
         finally
         {
-            Marshal.FreeHGlobal(headerPtr);
-            Marshal.FreeHGlobal(data);
+            if (prepared && headerPtr != IntPtr.Zero)
+            {
+                waveOutUnprepareHeader(_waveOut, headerPtr, headerSize);
+            }
+
+            if (headerPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(headerPtr);
+            }
+
+            if (data != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(data);
+            }
         }
     }
 
-    private void EnsureOpen()
+    private void ReapFinishedBuffersLocked()
     {
-        lock (_sync)
+        if (_inflight.Count == 0)
         {
-            if (_opened || _disposed)
+            return;
+        }
+
+        var headerSize = Marshal.SizeOf<WAVEHDR>();
+        for (var index = _inflight.Count - 1; index >= 0; index--)
+        {
+            var buffer = _inflight[index];
+            var header = Marshal.PtrToStructure<WAVEHDR>(buffer.HeaderPtr);
+            if ((header.dwFlags & WhdrDone) == 0)
             {
-                return;
+                continue;
             }
 
-            var format = new WAVEFORMATEX
+            if (_waveOut != IntPtr.Zero &&
+                waveOutUnprepareHeader(_waveOut, buffer.HeaderPtr, headerSize) != 0)
             {
-                wFormatTag = 1,
-                nChannels = Channels,
-                nSamplesPerSec = SampleRate,
-                wBitsPerSample = BitsPerSample,
-                nBlockAlign = (ushort)(Channels * BitsPerSample / 8),
-                nAvgBytesPerSec = SampleRate * Channels * BitsPerSample / 8,
-                cbSize = 0
-            };
-
-            if (waveOutOpen(
-                    out _waveOut,
-                    0,
-                    ref format,
-                    IntPtr.Zero,
-                    IntPtr.Zero,
-                    0) != 0)
-            {
-                _waveOut = IntPtr.Zero;
-                _opened = false;
-                return;
+                // Driver needs another moment; retry on the next pass.
+                continue;
             }
 
-            _opened = true;
+            Marshal.FreeHGlobal(buffer.HeaderPtr);
+            Marshal.FreeHGlobal(buffer.DataPtr);
+            _inflight.RemoveAt(index);
         }
     }
+
+    private void FreeInflightBuffersLocked(bool force)
+    {
+        var headerSize = Marshal.SizeOf<WAVEHDR>();
+        for (var index = _inflight.Count - 1; index >= 0; index--)
+        {
+            var buffer = _inflight[index];
+            if (!force)
+            {
+                var header = Marshal.PtrToStructure<WAVEHDR>(buffer.HeaderPtr);
+                if ((header.dwFlags & WhdrDone) == 0)
+                {
+                    continue;
+                }
+            }
+
+            if (_waveOut != IntPtr.Zero &&
+                waveOutUnprepareHeader(_waveOut, buffer.HeaderPtr, headerSize) != 0)
+            {
+                // Keep it; the drain loop retries until the driver releases it.
+                continue;
+            }
+
+            Marshal.FreeHGlobal(buffer.HeaderPtr);
+            Marshal.FreeHGlobal(buffer.DataPtr);
+            _inflight.RemoveAt(index);
+        }
+    }
+
+    private void EnsureOpenLocked()
+    {
+        if (_opened || _disposed)
+        {
+            return;
+        }
+
+        var format = new WAVEFORMATEX
+        {
+            wFormatTag = 1,
+            nChannels = Channels,
+            nSamplesPerSec = SampleRate,
+            wBitsPerSample = BitsPerSample,
+            nBlockAlign = (ushort)(Channels * BitsPerSample / 8),
+            nAvgBytesPerSec = SampleRate * Channels * BitsPerSample / 8,
+            cbSize = 0
+        };
+
+        if (waveOutOpen(
+                out _waveOut,
+                0,
+                ref format,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                0) != 0)
+        {
+            _waveOut = IntPtr.Zero;
+            _opened = false;
+            return;
+        }
+
+        _opened = true;
+    }
+
+    private sealed record InflightBuffer(IntPtr HeaderPtr, IntPtr DataPtr);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WAVEFORMATEX

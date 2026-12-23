@@ -3032,15 +3032,22 @@ public sealed class Orchestrator : IOrchestrator
         // re-capture and verification step. Launching an app needs a little
         // longer before its window exists, so poll for the new foreground
         // window in ~100ms slices instead of always sleeping the full cap.
-        var capMs = AlwaysRetargetsAfterAction(intent)
+        var launchesApp = AlwaysRetargetsAfterAction(intent);
+        var capMs = launchesApp
             ? Math.Max(_minPostActionSettle.TotalMilliseconds, 700)
-            : _minPostActionSettle.TotalMilliseconds;
+            : Math.Min(_minPostActionSettle.TotalMilliseconds, 350);
         if (capMs <= 0)
         {
             return;
         }
 
         const double pollMs = 100;
+
+        // A launched app shows a splash window almost immediately, so an
+        // early exit on "new foreground window" would capture a half-loaded
+        // screen. Always give launches at least 500ms to get past the splash.
+        var earlyExitFloorMs = launchesApp ? 500 : 0;
+
         var waitsForNewWindow = MaySwitchTargetWindow(intent);
         var waitedMs = 0d;
         while (waitedMs < capMs)
@@ -3049,7 +3056,9 @@ public sealed class Orchestrator : IOrchestrator
             var slice = Math.Min(pollMs, capMs - waitedMs);
             await Task.Delay(TimeSpan.FromMilliseconds(slice), ct).ConfigureAwait(false);
             waitedMs += slice;
-            if (waitsForNewWindow && HasNewForegroundWindow(targetHwnd))
+            if (waitsForNewWindow &&
+                waitedMs >= earlyExitFloorMs &&
+                HasNewForegroundWindow(targetHwnd))
             {
                 break;
             }
