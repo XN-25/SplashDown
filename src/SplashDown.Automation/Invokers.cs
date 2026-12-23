@@ -305,6 +305,15 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                         TryClickTarget(target);
                     }
 
+                    if (command.ReplaceExisting)
+                    {
+                        // Search/address bars: select the existing query so the
+                        // paste replaces it instead of appending to it. Off by
+                        // default so document content is never wiped.
+                        _input.KeyCombo(["ctrl", "a"]);
+                        Thread.Sleep(40);
+                    }
+
                     _input.Paste(command.Text);
                     return Task.FromResult(new InvocationResult(
                         true,

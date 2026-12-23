@@ -448,7 +448,7 @@ public class HybridLiveOrchestratorTests
         }
 
         events.Add(new LiveServerContentEvent(
-            OutputTranscript: "!",
+            OutputTranscript: "Done.",
             Text: null,
             HasAudioChunk: false,
             TurnComplete: true,
@@ -899,10 +899,10 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_StopsAtTwentyFiveActionCap()
+    public async Task LiveGoal_StopsAtThirtyFiveActionCap()
     {
         var executor = new FakeCanvasExecutor();
-        var batch = Enumerable.Range(0, 25)
+        var batch = Enumerable.Range(0, 35)
             .Select(_ => Tool("click_element", """{"target":"btn-save"}"""))
             .ToArray();
         var harness = new Harness(
@@ -918,7 +918,7 @@ public class HybridLiveOrchestratorTests
         await limit;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Equal(25, executor.Intents.Count);
+        Assert.Equal(35, executor.Intents.Count);
         Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.StepLimit));
     }
 
@@ -971,14 +971,14 @@ public class HybridLiveOrchestratorTests
         [
             new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
             new LiveServerContentEvent(
-                OutputTranscript: "Saved.",
+                OutputTranscript: "Done.",
                 Text: null,
                 HasAudioChunk: false,
                 TurnComplete: true,
                 Interrupted: false,
                 InteractionStatus: null),
             new LiveServerContentEvent(
-                OutputTranscript: "Saved.",
+                OutputTranscript: "Done.",
                 Text: null,
                 HasAudioChunk: false,
                 TurnComplete: true,
@@ -1000,7 +1000,7 @@ public class HybridLiveOrchestratorTests
                 "The visual Judge checked the screen and the goal is not yet achieved (probability: 0.2).",
                 StringComparison.Ordinal));
         Assert.True(harness.Live.SentFrames.Count >= 3);
-        Assert.Contains("Saved.", harness.Hud.Results);
+        Assert.Contains("Done.", harness.Hud.Results);
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
@@ -1441,6 +1441,240 @@ public class HybridLiveOrchestratorTests
 
         var judgment = Assert.Single(judge.Calls);
         Assert.True(judgment.After.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+    }
+
+    private sealed class FocusableWindowProvider : IWindowProvider, IForegroundWindowSource, IWindowFocuser
+    {
+        public const int MainHwndValue = 0x200;
+        public const int StopwatchHwndValue = 0x300;
+        public const int TerminalHwndValue = 0x400;
+
+        public static readonly IntPtr MainHwnd = new(MainHwndValue);
+        public static readonly IntPtr StopwatchHwnd = new(StopwatchHwndValue);
+        public static readonly IntPtr TerminalHwnd = new(TerminalHwndValue);
+
+        public List<CapturedWindow> Windows { get; } =
+        [
+            new(MainHwnd, "notepad.exe", "Notes", 0, 0, 640, 480),
+            new(StopwatchHwnd, "msedge.exe", "Stopwatch - Edge", 0, 0, 640, 480),
+            new(TerminalHwnd, "WindowsTerminal.exe", "Terminal", 0, 0, 640, 480)
+        ];
+
+        public IntPtr Foreground { get; private set; } = MainHwnd;
+
+        public List<IntPtr> Focused { get; } = [];
+
+        public IReadOnlyList<CapturedWindow> Enumerate() => Windows;
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public bool EnsureForeground(IntPtr hwnd)
+        {
+            Focused.Add(hwnd);
+            Foreground = hwnd;
+            return true;
+        }
+
+        public static byte MarkerFor(IntPtr hwnd) => (byte)((hwnd.ToInt64() % 200) + 1);
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var window = Windows.FirstOrDefault(item => filter(item) && item.Hwnd == Foreground) ??
+                         Windows.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            return TestData.Frame(
+                Enumerable.Repeat(MarkerFor(window.Hwnd), 16).ToArray(),
+                window.ProcessName);
+        }
+    }
+
+    [Fact]
+    public async Task LiveGoal_LateForegroundSwitch_SyncsCaptureTargetToForegroundWindow()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ => provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All set."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.Live.SentFrames,
+            frame => frame.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("sync-foreground", StringComparison.Ordinal) &&
+                    line.Contains("to=0x200", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ContextAndToolReplies_IncludeOpenWindowsAndCompletedSteps()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All set."}""")])
+            ],
+            judge: new FakeGoalJudge());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains("Open windows", harness.Live.SentTexts[0], StringComparison.Ordinal);
+        Assert.Contains("notepad.exe: Notes", harness.Live.SentTexts[0], StringComparison.Ordinal);
+
+        var reply = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("openWindows", reply, StringComparison.Ordinal);
+        Assert.Contains("notepad.exe: Notes", reply, StringComparison.Ordinal);
+        Assert.Contains("completedSteps", reply, StringComparison.Ordinal);
+        Assert.Contains("click_element btn-save", reply, StringComparison.Ordinal);
+        Assert.Contains("do NOT repeat", reply, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FocusWindow_SwitchesTargetToModelChosenWindow_IgnoringExcludedWindows()
+    {
+        var provider = new FocusableWindowProvider();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("focus_window", """{"app":"Terminal"}""")]),
+                new LiveToolCallEvent([Tool("focus_window", """{"app":"Stopwatch"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Focused."}""")])
+            ],
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("switch to the stopwatch");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // The excluded terminal window is never focused.
+        Assert.Equal(new[] { FocusableWindowProvider.StopwatchHwnd }, provider.Focused);
+
+        var terminalReply = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("Window not found", terminalReply, StringComparison.Ordinal);
+        Assert.Contains("openWindows", terminalReply, StringComparison.Ordinal);
+        Assert.DoesNotContain("WindowsTerminal", terminalReply, StringComparison.Ordinal);
+
+        var stopwatchReply = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("Stopwatch - Edge", stopwatchReply, StringComparison.Ordinal);
+        Assert.Contains("openWindows", stopwatchReply, StringComparison.Ordinal);
+        Assert.Contains("completedSteps", stopwatchReply, StringComparison.Ordinal);
+
+        // The capture target followed the model's choice.
+        Assert.Contains(
+            harness.Live.SentFrames,
+            frame => frame[0] == FocusableWindowProvider.MarkerFor(FocusableWindowProvider.StopwatchHwnd));
+    }
+
+    [Fact]
+    public async Task LiveGoal_LaunchApp_AlreadyOpen_FocusesExistingWindowInsteadOfSpawning()
+    {
+        var provider = new FocusableWindowProvider();
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("launch_app", """{"app":"notepad.exe"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Focused."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("write a note in notepad");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        Assert.Contains(FocusableWindowProvider.MainHwnd, provider.Focused);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("focus-existing app=notepad.exe", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_NarrationWithContinuationCue_SkipsJudge()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveServerContentEvent(
+                    OutputTranscript: "I finished my search, now let me open Word",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("research and write");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // Only the done tool consults the Judge; the narration turn did not.
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains(
+                "Continue with the next tool action now",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_CompletionSpeech_CallsJudge()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveServerContentEvent(
+                    OutputTranscript: "All done, I typed it",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null)
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type the sentence");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("All done, I typed it", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.Live.SentTexts,
+            text => text.Contains("Continue with the next tool action now", StringComparison.Ordinal));
     }
 
     [Fact]

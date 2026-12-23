@@ -72,6 +72,36 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsFocusWindow()
+    {
+        var focus = SplashDownLiveTools.MapToolCall(Call("focus_window", """{"app":"Stopwatch"}"""));
+
+        Assert.Equal(LiveToolActionKind.FocusWindow, focus.Kind);
+        Assert.Equal("Stopwatch", focus.Text);
+        Assert.Null(focus.Intent);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("focus_window", """{}""")).Kind);
+    }
+
+    [Fact]
+    public void MapsReplaceTextFlag()
+    {
+        var replaceIntoTag = SplashDownLiveTools.MapToolCall(
+            Call("type_into_tag", """{"tag":2,"text":"query","replace_text":true}"""));
+        Assert.True(replaceIntoTag.Replace);
+
+        var appendIntoTag = SplashDownLiveTools.MapToolCall(
+            Call("type_into_tag", """{"tag":2,"text":"query"}"""));
+        Assert.False(appendIntoTag.Replace);
+
+        var replaceAtCoords = SplashDownLiveTools.MapToolCall(
+            Call("type_at_coords", """{"text":"query","x":0.5,"y":0.5,"replace_text":true}"""));
+        Assert.True(replaceAtCoords.Replace);
+    }
+
+    [Fact]
     public void NormalizesZeroToThousandCoordinatesToZeroToOne()
     {
         var coords = SplashDownLiveTools.MapToolCall(
@@ -207,12 +237,13 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(14, tools.Count);
+        Assert.Equal(15, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
         Assert.Contains(tools, tool => tool.Name == "type_into_tag");
         Assert.Contains(tools, tool => tool.Name == "type_at_coords");
+        Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "done");
         Assert.Contains(tools, tool => tool.Name == "cannot_do");
@@ -229,5 +260,9 @@ public class SplashDownLiveToolsTests
         Assert.Contains("updated tags", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("NEVER click or type greetings", instruction, StringComparison.Ordinal);
         Assert.Contains("done(\"Hi!\")", instruction, StringComparison.Ordinal);
+        Assert.Contains("openWindows", instruction, StringComparison.Ordinal);
+        Assert.Contains("focus_window", instruction, StringComparison.Ordinal);
+        Assert.Contains("Never re-type or re-search a query", instruction, StringComparison.Ordinal);
+        Assert.Contains("replace_text", instruction, StringComparison.Ordinal);
     }
 }

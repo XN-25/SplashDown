@@ -564,6 +564,42 @@ public class ActionExecutorTests
         Assert.Single(input.Clicks);
     }
 
+    [Fact]
+    public async Task SynthesizedType_ReplaceExisting_SelectsAllBeforePaste()
+    {
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiType,
+            Text = "greenwashing",
+            ReplaceExisting = true
+        };
+
+        var result = await invoker.InvokeAsync(command, null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(2, input.KeyCombos.Count);
+        Assert.Equal(new[] { "ctrl", "a" }, input.KeyCombos[0]);
+        Assert.Equal(new[] { "Ctrl", "V" }, input.KeyCombos[1]);
+    }
+
+    [Fact]
+    public async Task SynthesizedType_WithoutReplace_DoesNotSelectAll()
+    {
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+        var command = new SafeCommand { Kind = SafeCommandKind.UiType, Text = "greenwashing" };
+
+        var result = await invoker.InvokeAsync(command, null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(new[] { "Ctrl", "V" }, Assert.Single(input.KeyCombos));
+        Assert.DoesNotContain(
+            input.KeyCombos,
+            keys => keys.SequenceEqual(new[] { "ctrl", "a" }, StringComparer.OrdinalIgnoreCase));
+    }
+
     private static List<FakeMechanismInvoker> AllFakes()
     {
         return Enum.GetValues<Mechanism>()

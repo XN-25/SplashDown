@@ -96,6 +96,55 @@ public class SafeCatalogTests
     }
 
     [Fact]
+    public void TryResolve_TypeText_ReplaceParam_MapsToReplaceExisting()
+    {
+        var replace = TestData.Intent(
+            "type_text",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "query", ["replace"] = "true" });
+        Assert.True(_catalog.TryResolve(replace, out var replaceCommand));
+        Assert.True(replaceCommand.ReplaceExisting);
+
+        var append = TestData.Intent(
+            "type_text",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "query", ["replace"] = "false" });
+        Assert.True(_catalog.TryResolve(append, out var appendCommand));
+        Assert.False(appendCommand.ReplaceExisting);
+
+        var omitted = TestData.Intent(
+            "type_text",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "query" });
+        Assert.True(_catalog.TryResolve(omitted, out var omittedCommand));
+        Assert.False(omittedCommand.ReplaceExisting);
+
+        var invalid = TestData.Intent(
+            "type_text",
+            string.Empty,
+            new Dictionary<string, string> { ["text"] = "query", ["replace"] = "maybe" });
+        Assert.False(_catalog.TryResolve(invalid, out _));
+    }
+
+    [Fact]
+    public void TryResolve_TypeAtCoords_ReplaceParam_MapsToReplaceExisting()
+    {
+        var intent = TestData.Intent(
+            "type_at_coords",
+            string.Empty,
+            new Dictionary<string, string>
+            {
+                ["text"] = "query",
+                ["x"] = "0.5",
+                ["y"] = "0.5",
+                ["replace"] = "true"
+            });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.True(command.ReplaceExisting);
+    }
+
+    [Fact]
     public void TryResolve_TypeText_WithCanvasPoint_CarriesCoordinates()
     {
         var intent = TestData.Intent(

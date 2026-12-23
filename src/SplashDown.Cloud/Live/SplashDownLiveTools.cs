@@ -10,6 +10,7 @@ public enum LiveToolActionKind
     ClickTag,
     TypeIntoTag,
     TypeAtCoords,
+    FocusWindow,
     ConsultPlanner,
     Done,
     CannotDo,
@@ -27,6 +28,7 @@ public sealed record LiveToolAction(
     string? Error = null,
     int? Tag = null,
     bool PressEnter = false,
+    bool Replace = false,
     double? X = null,
     double? Y = null);
 
@@ -48,6 +50,9 @@ public static class SplashDownLiveTools
             "If the user only says a greeting or asks a conversational question (e.g., \"hi\", \"hello\", \"hey\", \"thanks\", \"how are you\") without asking to type or send it somewhere, reply conversationally and call done(\"Hi!\") — NEVER click or type greetings into an open chat/Copilot/message box on screen. " +
             "For browser or video fullscreen, click the fullscreen button's [tag] or press the f shortcut; F11 only toggles browser chrome and does not fullscreen embedded video players. " +
             "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. " +
+            "The context and every tool reply include openWindows (ProcessName: Title). Check it first: if the app you need is already open, call focus_window(app) to switch to it (for example from Word back to a Stopwatch tab in the browser) instead of calling launch_app again. " +
+            "Never re-type or re-search a query if search results for it are already visible on screen; read the page and move to the next app (launch_app or focus_window). " +
+            "When typing into a browser address bar or search box, set replace_text: true on type_into_tag/type_at_coords so the old query is replaced; leave replace_text false inside Word or other documents so existing content is not wiped. " +
             "If a keyboard shortcut did not change the screen, look at the screenshot and click the actual on-screen UI control instead. " +
             "If the target control is not visible on the current view, scroll down before bouncing between tabs, and avoid repeating failed actions. " +
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +
@@ -100,7 +105,7 @@ public static class SplashDownLiveTools
                 }),
             new LiveFunctionDeclaration(
                 "type_into_tag",
-                "Click the UI control marked with [tag], type text into it, and optionally press Enter.",
+                "Click the UI control marked with [tag], type text into it, and optionally press Enter. Set replace_text for search/address bars.",
                 new
                 {
                     type = "object",
@@ -108,13 +113,14 @@ public static class SplashDownLiveTools
                     {
                         tag = new { type = "integer" },
                         text = new { type = "string" },
-                        press_enter = new { type = "boolean" }
+                        press_enter = new { type = "boolean" },
+                        replace_text = new { type = "boolean" }
                     },
                     required = new[] { "tag", "text" }
                 }),
             new LiveFunctionDeclaration(
                 "type_at_coords",
-                "Click normalized coordinates, type text into the control there, and optionally press Enter.",
+                "Click normalized coordinates, type text into the control there, and optionally press Enter. Set replace_text for search/address bars.",
                 new
                 {
                     type = "object",
@@ -123,7 +129,8 @@ public static class SplashDownLiveTools
                         text = new { type = "string" },
                         x = new { type = "number" },
                         y = new { type = "number" },
-                        press_enter = new { type = "boolean" }
+                        press_enter = new { type = "boolean" },
+                        replace_text = new { type = "boolean" }
                     },
                     required = new[] { "text", "x", "y" }
                 }),
@@ -191,6 +198,15 @@ public static class SplashDownLiveTools
                         app = new { type = "string" },
                         args = new { type = "string" }
                     },
+                    required = new[] { "app" }
+                }),
+            new LiveFunctionDeclaration(
+                "focus_window",
+                "Switch to an already-open window by app/process name or window title (see openWindows), instead of launching a second instance.",
+                new
+                {
+                    type = "object",
+                    properties = new { app = new { type = "string" } },
                     required = new[] { "app" }
                 }),
             new LiveFunctionDeclaration(
@@ -313,11 +329,14 @@ public static class SplashDownLiveTools
 
                 var pressEnter = TryBool(args, "press_enter", out var parsedPressEnter) &&
                                  parsedPressEnter;
+                var replace = TryBool(args, "replace_text", out var parsedReplace) &&
+                              parsedReplace;
                 return new LiveToolAction(
                     LiveToolActionKind.TypeIntoTag,
                     Text: text,
                     Tag: tag,
-                    PressEnter: pressEnter);
+                    PressEnter: pressEnter,
+                    Replace: replace);
             }
 
             case "type_at_coords":
@@ -334,10 +353,13 @@ public static class SplashDownLiveTools
 
                 var pressEnter = TryBool(args, "press_enter", out var parsedPressEnter) &&
                                  parsedPressEnter;
+                var replace = TryBool(args, "replace_text", out var parsedReplace) &&
+                              parsedReplace;
                 return new LiveToolAction(
                     LiveToolActionKind.TypeAtCoords,
                     Text: text,
                     PressEnter: pressEnter,
+                    Replace: replace,
                     X: x,
                     Y: y);
             }
@@ -447,6 +469,13 @@ public static class SplashDownLiveTools
                 }
 
                 return Intent("open_url", url, parameters);
+            }
+
+            case "focus_window":
+            {
+                return TryString(args, "app", out var app)
+                    ? new LiveToolAction(LiveToolActionKind.FocusWindow, Text: app)
+                    : Invalid("focus_window requires app.");
             }
 
             case "consult_planner":

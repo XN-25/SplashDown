@@ -45,13 +45,15 @@ public sealed class Orchestrator : IOrchestrator
 
     private const int MaxPlannerAttempts = 3;
     private const int MaxSteps = 25;
-    private const int MaxLiveActions = 25;
-    private const int MaxLiveTurns = 25;
+    private const int MaxLiveActions = 35;
+    private const int MaxLiveTurns = 45;
     private const int MaxLiveEvents = 800;
     private const int MaxLiveFrames = 16;
     private const int MaxLiveConsecutiveFailures = 3;
     private const int MaxLiveContextElements = 35;
     private const int MaxLiveContextNameLength = 50;
+    private const int MaxOpenWindows = 10;
+    private const int MaxOpenWindowEntryLength = 60;
     private const int MaxRestBatchSteps = 5;
     private const int MinUsableTargetWidth = 200;
     private const int MinUsableTargetHeight = 150;
@@ -64,9 +66,10 @@ public sealed class Orchestrator : IOrchestrator
         "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Check the updated tags and finish the remaining step(s) or call cannot_do(reason).";
     private const string HardGoalGuidance =
         "[Planner Strategy: complex multi-step goal — check tabs systematically and scroll down before switching]";
-    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan WindowSwitchDelay = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
@@ -829,7 +832,12 @@ public sealed class Orchestrator : IOrchestrator
 
                 await session!
                     .SendClientTextAsync(
-                        BuildLiveContext(goal, initialFrame, groundings, latestTags),
+                        BuildLiveContext(
+                            goal,
+                            initialFrame,
+                            groundings,
+                            latestTags,
+                            BuildOpenWindowsSummary()),
                         true,
                         ct)
                     .ConfigureAwait(false);
@@ -936,6 +944,57 @@ public sealed class Orchestrator : IOrchestrator
                 actionAttempts++;
                 anyActionAttempted = true;
 
+                // If the app is already open, focus that window instead of
+                // spawning a second instance.
+                if (string.Equals(
+                        intent.ActionType,
+                        "launch_app",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    _windowProvider is IWindowFocuser appFocuser &&
+                    FindOpenWindow(
+                        GetParameter(
+                            intent.Parameters ?? new Dictionary<string, string>(),
+                            "app") ?? intent.Target)
+                    is { } alreadyOpen)
+                {
+                    appFocuser.EnsureForeground(alreadyOpen.Hwnd);
+                    await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
+                    targetHwnd = alreadyOpen.Hwnd;
+
+                    groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                    var (focusedFrame, _) = CaptureTargetWindow(targetHwnd);
+                    var focusedUpdated = false;
+                    if (focusedFrame is not null)
+                    {
+                        latestFrame = focusedFrame;
+                        var annotated = await SetOfMarksAnnotator
+                            .AnnotateToJpegAsync(focusedFrame, groundings, ct)
+                            .ConfigureAwait(false);
+                        latestTags = annotated.Tags;
+                        latestAnnotatedBytes = annotated.PngBytes;
+                        latestAnnotatedMime = annotated.MimeType;
+                        focusedUpdated = true;
+                    }
+
+                    var focusReceipt = new ExecutionReceipt(
+                        intent,
+                        ActionStatus.Success,
+                        "FocusExisting",
+                        null,
+                        Verified: true);
+                    RecordReceipt(focusReceipt);
+                    consecutiveFailures = 0;
+                    history.Add($"{intent.ActionType} {intent.Target}");
+                    actionsTaken++;
+                    lastActionFailed = false;
+                    anyActionVerified = true;
+                    _runLog?.Log(
+                        "window",
+                        $"focus-existing app={intent.Target} " +
+                        $"window=0x{alreadyOpen.Hwnd.ToInt64():X}");
+                    return new LiveIntentResult(focusReceipt, null, focusedUpdated);
+                }
+
                 var receipt = await ProcessIntentAsync(
                         intent,
                         latestFrame,
@@ -1029,7 +1088,12 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 var frameUpdated = false;
-                var (after, _) = CaptureTargetWindow(targetHwnd);
+                var (after, afterHwnd) = CaptureTargetWindow(targetHwnd);
+                if (afterHwnd != IntPtr.Zero)
+                {
+                    targetHwnd = afterHwnd;
+                }
+
                 groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
                 _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
                 if (after is not null)
@@ -1057,7 +1121,9 @@ public sealed class Orchestrator : IOrchestrator
                     deterministicVerified = receipt.Verified,
                     tags = tagTable,
                     updatedTags = tagTable,
-                    note = "Inspect the updated window screenshot carefully to visually confirm whether the user's goal is actually achieved. Only call done(summary) if you confirm on the screenshot that it worked; otherwise try another approach (e.g., click the exact UI button instead of a shortcut) or call consult_planner."
+                    openWindows = BuildOpenWindowsSummary(),
+                    completedSteps = history.TakeLast(10).ToArray(),
+                    note = "Step recorded. Check completedSteps, openWindows, and the updated screenshot: do NOT repeat a search or click that already worked. Move straight to the NEXT unfinished part of the user's goal, or call done(summary) only when the ENTIRE goal is finished."
                 };
             }
 
@@ -1124,7 +1190,12 @@ public sealed class Orchestrator : IOrchestrator
             async Task<bool> RefreshSpeechJudgeFrameAsync()
             {
                 groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
-                var (freshFrame, _) = CaptureTargetWindow(targetHwnd);
+                var (freshFrame, freshHwnd) = CaptureTargetWindow(targetHwnd);
+                if (freshHwnd != IntPtr.Zero)
+                {
+                    targetHwnd = freshHwnd;
+                }
+
                 if (freshFrame is not null)
                 {
                     latestFrame = freshFrame;
@@ -1221,8 +1292,13 @@ public sealed class Orchestrator : IOrchestrator
                             // completes immediately with zero nudges. Only an
                             // evaluated "not achieved" verdict is nudged, with
                             // judge feedback and a fresh annotated frame.
+                            // Mid-task narration ("now let me open Word") skips
+                            // the Judge entirely: it is not a completion claim.
+                            var turnText = transcript.ToString();
+                            var judgeDue = LooksLikeCompletionSpeech(turnText) ||
+                                           plainTextNudges >= 2;
                             GoalJudgment? judgment = null;
-                            if (_judge is not null)
+                            if (_judge is not null && judgeDue)
                             {
                                 try
                                 {
@@ -1252,6 +1328,21 @@ public sealed class Orchestrator : IOrchestrator
                                         ex.Message,
                                         WasEvaluated: false);
                                 }
+                            }
+                            else if (_judge is not null)
+                            {
+                                plainTextNudges++;
+                                _runLog?.Log(
+                                    "live",
+                                    $"plain-text narration judge=skipped nudge={plainTextNudges}");
+                                await session
+                                    .SendClientTextAsync(
+                                        "Continue with the next tool action now, or call done(summary) if the entire goal is complete.",
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
+                                transcript.Clear();
+                                break;
                             }
 
                             if (judgment is { WasEvaluated: true })
@@ -1390,7 +1481,12 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (_judge is not null)
                                     {
-                                        var (judgeFrame, _) = CaptureTargetWindow(targetHwnd);
+                                        var (judgeFrame, judgeHwnd) = CaptureTargetWindow(targetHwnd);
+                                        if (judgeHwnd != IntPtr.Zero)
+                                        {
+                                            targetHwnd = judgeHwnd;
+                                        }
+
                                         var judgeAfter = judgeFrame ?? latestFrame;
                                         GoalJudgment judgment;
                                         try
@@ -1524,7 +1620,12 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.ConsultPlanner:
                                 {
-                                    var (consultFrame, _) = CaptureTargetWindow(targetHwnd);
+                                    var (consultFrame, consultHwnd) = CaptureTargetWindow(targetHwnd);
+                                    if (consultHwnd != IntPtr.Zero)
+                                    {
+                                        targetHwnd = consultHwnd;
+                                    }
+
                                     var consultGrounding =
                                         await _grounding.GroundAsync(ct).ConfigureAwait(false);
                                     var planned = await PlanWithBoundedRetryAsync(
@@ -1568,6 +1669,44 @@ public sealed class Orchestrator : IOrchestrator
                                             result.Receipt!,
                                             result.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.FocusWindow:
+                                {
+                                    var matched = FindOpenWindow(action.Text);
+                                    if (matched is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                openWindows = BuildOpenWindowsSummary(),
+                                                error = "Window not found; use launch_app if needed."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    if (_windowProvider is IWindowFocuser windowFocuser)
+                                    {
+                                        windowFocuser.EnsureForeground(matched.Hwnd);
+                                    }
+
+                                    await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
+                                    targetHwnd = matched.Hwnd;
+                                    await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
+
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, new
+                                        {
+                                            ok = true,
+                                            focused = matched.Title,
+                                            openWindows = BuildOpenWindowsSummary(),
+                                            updatedTags = BuildLiveTagTable(latestTags),
+                                            completedSteps = history.TakeLast(10).ToArray()
+                                        })],
+                                        ct).ConfigureAwait(false);
                                     break;
                                 }
 
@@ -1649,6 +1788,10 @@ public sealed class Orchestrator : IOrchestrator
                                                 ["text"] = action.Text ?? string.Empty
                                             }
                                         };
+                                        if (action.Replace)
+                                        {
+                                            typeIntent.Parameters["replace"] = "true";
+                                        }
                                         var typeResult = await RunLiveIntentAsync(typeIntent)
                                             .ConfigureAwait(false);
                                         if (typeResult.Terminal is not null)
@@ -1713,6 +1856,10 @@ public sealed class Orchestrator : IOrchestrator
                                             ["y"] = y.ToString("R", CultureInfo.InvariantCulture)
                                         }
                                     };
+                                    if (action.Replace)
+                                    {
+                                        typeIntent.Parameters["replace"] = "true";
+                                    }
                                     var typeResult = await RunLiveIntentAsync(typeIntent)
                                         .ConfigureAwait(false);
                                     if (typeResult.Terminal is not null)
@@ -1875,11 +2022,73 @@ public sealed class Orchestrator : IOrchestrator
                reason.Contains("WebSocket", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Compact "ProcessName: Title" rows for the model so it can decide which
+    /// already-open window to focus instead of launching a duplicate.
+    /// </summary>
+    private string[] BuildOpenWindowsSummary()
+    {
+        try
+        {
+            return _windowProvider.Enumerate()
+                .Where(window =>
+                    window is not null &&
+                    !_exclusion.IsExcluded(window) &&
+                    window.Width >= MinUsableTargetWidth &&
+                    window.Height >= MinUsableTargetHeight)
+                .Take(MaxOpenWindows)
+                .Select(window =>
+                {
+                    var title = (window.Title ?? string.Empty).Trim();
+                    if (title.Length > MaxOpenWindowEntryLength)
+                    {
+                        title = title[..MaxOpenWindowEntryLength];
+                    }
+
+                    return $"{window.ProcessName}: {title}";
+                })
+                .ToArray();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private CapturedWindow? FindOpenWindow(string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        var needle = query.Trim();
+        try
+        {
+            return _windowProvider.Enumerate()
+                .Where(window =>
+                    window is not null &&
+                    !_exclusion.IsExcluded(window) &&
+                    window.Width >= MinUsableTargetWidth &&
+                    window.Height >= MinUsableTargetHeight)
+                .FirstOrDefault(window =>
+                    (window.ProcessName ?? string.Empty)
+                        .Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                    (window.Title ?? string.Empty)
+                        .Contains(needle, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static string BuildLiveContext(
         string goal,
         CapturedFrame frame,
         IReadOnlyList<UIElement>? groundings,
-        IReadOnlyList<TaggedElement>? tags = null)
+        IReadOnlyList<TaggedElement>? tags,
+        IReadOnlyList<string>? openWindows)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null)
@@ -1896,9 +2105,14 @@ public sealed class Orchestrator : IOrchestrator
             });
 
         var tagLines = BuildLiveTagTable(tags);
+        var windowLines = openWindows is { Count: > 0 }
+            ? string.Join('\n', openWindows.Select(window => $"- {window}"))
+            : "- none";
 
         return $"Goal: {goal}\n" +
                $"Window process: {frame.ProcessName} size={frame.Width}x{frame.Height}\n" +
+               $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
+               $"{windowLines}\n" +
                $"Numbered visual tags on the screenshot ([tag] id|name|controlType):\n" +
                $"{string.Join('\n', tagLines)}\n" +
                $"Top UI elements:\n{string.Join('\n', elements)}";
@@ -1924,6 +2138,57 @@ public sealed class Orchestrator : IOrchestrator
                 return $"[{tagged.Tag}] {tagged.Element.Id}|{name}|{tagged.Element.ControlType}";
             })
             .ToArray();
+    }
+
+    private static readonly string[] ContinuationCues =
+    [
+        "now ",
+        "next",
+        "let me",
+        "i'll ",
+        "i will ",
+        "opening",
+        "switching",
+        "going to",
+        "then ",
+        "moving to",
+        "working on"
+    ];
+
+    private static readonly string[] CompletionIndicators =
+    [
+        "done",
+        "finished",
+        "completed",
+        "all set",
+        "i've written",
+        "i have written",
+        "i've typed",
+        "i have typed",
+        "stopped",
+        "complete"
+    ];
+
+    /// <summary>
+    /// True only when spoken/transcribed text is a completion claim. A
+    /// continuation cue always wins: "I finished my search, now let me open
+    /// Word" announces the next step, so the Judge must not be asked yet.
+    /// </summary>
+    private static bool LooksLikeCompletionSpeech(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var trimmed = text.Trim().ToLowerInvariant();
+        if (ContinuationCues.Any(cue => trimmed.Contains(cue, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        return CompletionIndicators.Any(indicator =>
+            trimmed.Contains(indicator, StringComparison.Ordinal));
     }
 
     private static bool TryResolveTaggedCenter(
@@ -2584,7 +2849,12 @@ public sealed class Orchestrator : IOrchestrator
                 var afterBatch = batchFrame;
                 if (_judge is not null)
                 {
-                    var (freshAfter, _) = CaptureTargetWindow(targetHwnd);
+                    var (freshAfter, freshHwnd) = CaptureTargetWindow(targetHwnd);
+                    if (freshHwnd != IntPtr.Zero)
+                    {
+                        targetHwnd = freshHwnd;
+                    }
+
                     if (freshAfter is not null)
                     {
                         afterBatch = freshAfter;
@@ -2638,6 +2908,11 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var (fresh, hwnd) = CaptureTargetWindow(targetHwnd);
+        if (hwnd != IntPtr.Zero)
+        {
+            targetHwnd = hwnd;
+        }
+
         var rescueFrame = fresh ?? frame;
         var rescueGrounding = await _grounding.GroundAsync(ct).ConfigureAwait(false);
         var annotated = await SetOfMarksAnnotator
@@ -2989,7 +3264,15 @@ public sealed class Orchestrator : IOrchestrator
             }
         }
 
-        after ??= CaptureTargetWindow(targetHwnd).Frame;
+        if (after is null)
+        {
+            var (fallbackAfter, fallbackHwnd) = CaptureTargetWindow(targetHwnd);
+            after = fallbackAfter;
+            if (fallbackHwnd != IntPtr.Zero)
+            {
+                targetHwnd = fallbackHwnd;
+            }
+        }
 
         // Local commands may not have a capturable target window; still run the
         // verification step against the same baseline instead of skipping it.
@@ -3468,6 +3751,15 @@ public sealed class Orchestrator : IOrchestrator
     {
         if (preferredHwnd != IntPtr.Zero)
         {
+            // Keep capture in sync with the real foreground app: a slow app
+            // (Word can take >700ms to load) may come to the front after the
+            // target was locked, and photographing the stale target would make
+            // the screenshot disagree with the UIA grounding.
+            if (TryCaptureForegroundSwitch(preferredHwnd) is { } switched)
+            {
+                return switched;
+            }
+
             var exact = _windowProvider.CaptureTarget(window =>
                 window.Hwnd == preferredHwnd && !_exclusion.IsExcluded(window));
             return (exact, preferredHwnd);
@@ -3521,6 +3813,60 @@ public sealed class Orchestrator : IOrchestrator
         return IsUsableTargetFrame(frame)
             ? (frame, IntPtr.Zero)
             : (null, IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// When a different non-excluded window is now in the foreground, capture
+    /// it so the screenshot and the grounding always describe the same window.
+    /// Returns null (keep the current target) when the foreground window is
+    /// excluded, unchanged, or yields an unusable frame.
+    /// </summary>
+    private (CapturedFrame? Frame, IntPtr Hwnd)? TryCaptureForegroundSwitch(IntPtr currentTarget)
+    {
+        if (_windowProvider is not IForegroundWindowSource foregroundSource)
+        {
+            return null;
+        }
+
+        IntPtr foreground;
+        IReadOnlyList<CapturedWindow> windows;
+        try
+        {
+            foreground = foregroundSource.GetForegroundHwnd();
+            if (foreground == IntPtr.Zero || foreground == currentTarget)
+            {
+                return null;
+            }
+
+            windows = _windowProvider.Enumerate() ?? Array.Empty<CapturedWindow>();
+        }
+        catch
+        {
+            return null;
+        }
+
+        var candidate = windows.FirstOrDefault(window =>
+            window is not null &&
+            window.Hwnd == foreground &&
+            window.Width >= MinUsableTargetWidth &&
+            window.Height >= MinUsableTargetHeight &&
+            !_exclusion.IsExcluded(window));
+        if (candidate is null)
+        {
+            return null;
+        }
+
+        var frame = _windowProvider.CaptureTarget(window =>
+            window.Hwnd == foreground && !_exclusion.IsExcluded(window));
+        if (!IsUsableTargetFrame(frame))
+        {
+            return null;
+        }
+
+        _runLog?.Log(
+            "window",
+            $"sync-foreground from=0x{currentTarget.ToInt64():X} to=0x{foreground.ToInt64():X}");
+        return (frame, foreground);
     }
 
     private static bool IsUsableTargetFrame(CapturedFrame? frame)

@@ -37,6 +37,9 @@ public sealed record SafeCommand
     // DocInsert / UiType
     public string Text { get; init; } = string.Empty;
 
+    /// <summary>UiType only: select-all before pasting (search/address bars).</summary>
+    public bool ReplaceExisting { get; init; }
+
     // FileOp
     public string FileOperation { get; init; } = string.Empty;
     public string FilePath { get; init; } = string.Empty;
@@ -382,10 +385,19 @@ public sealed class SafeCatalog
             hasCoords = true;
         }
 
+        var replaceExisting = false;
+        var rawReplace = GetParam(intent, "replace");
+        if (!string.IsNullOrWhiteSpace(rawReplace) &&
+            !bool.TryParse(rawReplace.Trim(), out replaceExisting))
+        {
+            return false;
+        }
+
         command = new SafeCommand
         {
             Kind = SafeCommandKind.UiType,
             Text = text,
+            ReplaceExisting = replaceExisting,
             ElementId = (intent.Target ?? string.Empty).Trim(),
             HasCanvasCoords = hasCoords,
             X = hasCoords ? x : 0,

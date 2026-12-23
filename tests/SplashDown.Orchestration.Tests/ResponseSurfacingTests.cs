@@ -280,9 +280,9 @@ public class ResponseSurfacingTests
     }
 
     [Fact]
-    public void PerAttemptTimeout_Is45Seconds()
+    public void PerAttemptTimeout_Is60Seconds()
     {
-        Assert.Equal(TimeSpan.FromSeconds(45), Orchestrator.PlannerAttemptTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(60), Orchestrator.PlannerAttemptTimeout);
     }
 
     [Fact]
