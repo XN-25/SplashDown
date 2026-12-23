@@ -286,10 +286,10 @@ public class VerificationTests
     }
 
     [Fact]
-    public async Task Verify_ClickAction_FocusOutsidePoint_FailsWithReason()
+    public async Task Verify_ClickAction_FocusOutsidePoint_NoVisibleChange_FailsWithReason()
     {
         var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
-        var after = Frame(Enumerable.Repeat((byte)1, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
         var intent = new ActionIntent
         {
             ActionType = "click_element",
@@ -309,6 +309,36 @@ public class VerificationTests
         var result = await service.VerifyAsync(before, after, intent);
 
         Assert.False(result.Success);
+        Assert.Contains("did not match click point", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_ClickAction_FocusOutsidePoint_VisibleScreenChange_Succeeds()
+    {
+        // Ribbon tabs (ControlType.TabItem) change the screen without keeping
+        // keyboard focus, so a visible pixel change must still verify.
+        var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var after = Frame(Enumerable.Repeat((byte)9, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "TabHome",
+            Parameters = new Dictionary<string, string>
+            {
+                ["clickedX"] = "84",
+                ["clickedY"] = "63"
+            }
+        };
+        var service = new SettleVerificationService(
+            diffThreshold: 0.01,
+            uiaTextReader: new FakeUiaTextReader(
+                "ignored",
+                new BoundingBox { X = 10, Y = 200, Width = 100, Height = 30 }));
+
+        var result = await service.VerifyAsync(before, after, intent);
+
+        Assert.True(result.Success);
+        Assert.Contains("Screen changed", result.Reason, StringComparison.Ordinal);
         Assert.Contains("did not match click point", result.Reason, StringComparison.Ordinal);
     }
 

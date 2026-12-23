@@ -103,6 +103,22 @@ public sealed class SettleVerificationService : IVerificationService
                     $"UIA focus matches click point {clickedX},{clickedY}."));
             }
 
+            // Ribbon tabs and similar controls change the screen without
+            // retaining keyboard focus. A visible change still proves the
+            // click landed, so only fail when pixels did not change either.
+            if (AreComparable(before, after))
+            {
+                var clickRatio = ComputeDifferenceRatio(
+                    before.PngBytes ?? Array.Empty<byte>(),
+                    after.PngBytes ?? Array.Empty<byte>());
+                if (clickRatio > _minChange)
+                {
+                    return Task.FromResult(new VerificationResult(
+                        true,
+                        $"Screen changed ({clickRatio:P1} > floor {_minChange:P1}) even though UIA focus did not match click point {clickedX},{clickedY}."));
+                }
+            }
+
             return Task.FromResult(new VerificationResult(
                 false,
                 $"UIA focus did not match click point {clickedX},{clickedY}."));

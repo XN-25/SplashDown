@@ -8,6 +8,8 @@ using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using SplashDown.Orchestration;
 using SplashDown.Screen;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 
 namespace SplashDown.Orchestration.Tests;
 
@@ -208,8 +210,15 @@ public class HybridLiveOrchestratorTests
     {
         public const int EdgeHwnd = 0x100;
         public const int NotepadHwnd = 0x200;
-        public static readonly byte[] EdgeMarker = [(byte)'E', (byte)'D'];
-        public static readonly byte[] NotepadMarker = [(byte)'N', (byte)'P'];
+        public static readonly byte[] EdgeMarker = Pad([(byte)'E', (byte)'D']);
+        public static readonly byte[] NotepadMarker = Pad([(byte)'N', (byte)'P']);
+
+        private static byte[] Pad(byte[] marker)
+        {
+            var payload = new byte[1024];
+            marker.CopyTo(payload, 0);
+            return payload;
+        }
 
         public List<CapturedWindow> Windows { get; } =
         [
@@ -355,6 +364,44 @@ public class HybridLiveOrchestratorTests
     private static LiveToolCall Tool(string name, string args)
     {
         return new LiveToolCall("call-" + name, name, Args(args));
+    }
+
+    /// <summary>
+    /// Encodes a real decodable PNG at a usable window size so capture
+    /// validation and Set-of-Marks annotation both exercise their real paths.
+    /// </summary>
+    private static async Task<byte[]> CreatePngAsync(int width, int height)
+    {
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        var pixels = new byte[width * height * 4];
+        var seed = 12345u;
+        for (var offset = 0; offset < pixels.Length; offset += 4)
+        {
+            // Deterministic noise resists deflate so the PNG stays a
+            // realistically sized capture (> 1024 bytes).
+            seed = (seed * 1664525u) + 1013904223u;
+            pixels[offset] = (byte)(seed >> 24);
+            pixels[offset + 1] = (byte)(seed >> 16);
+            pixels[offset + 2] = (byte)(seed >> 8);
+            pixels[offset + 3] = 255;
+        }
+
+        encoder.SetPixelData(
+            BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Ignore,
+            (uint)width,
+            (uint)height,
+            96,
+            96,
+            pixels);
+        await encoder.FlushAsync();
+
+        var bytes = new byte[stream.Size];
+        using var reader = new DataReader(stream.GetInputStreamAt(0));
+        await reader.LoadAsync((uint)stream.Size);
+        reader.ReadBytes(bytes);
+        return bytes;
     }
 
     [Fact]
@@ -672,10 +719,8 @@ public class HybridLiveOrchestratorTests
     [Fact]
     public async Task LiveGoal_AnnotatedFramesAreSentSeparately_WhileVerificationUsesOriginalFrames()
     {
-        const string validPng =
-            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAcSURBVDhPY/hPIWBAFyAVjBowagAIjBowGAwAAF14/C6S1TgxAAAAAElFTkSuQmCC";
-        var raw = Convert.FromBase64String(validPng);
-        var frame = new CapturedFrame(raw, 10, 20, 16, 16, "notepad.exe");
+        var raw = await CreatePngAsync(width: 320, height: 200);
+        var frame = new CapturedFrame(raw, 10, 20, 320, 200, "notepad.exe");
         var executor = new FakeCanvasExecutor();
         var harness = new Harness(
             [

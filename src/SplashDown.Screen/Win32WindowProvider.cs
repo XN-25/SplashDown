@@ -18,6 +18,22 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
     private const int DwmwaExtendedFrameBounds = 9;
     private const int DwmwaCloaked = 14;
     private const int SwRestore = 9;
+    private const int GwlExStyle = -20;
+    private const long WsExToolWindow = 0x00000080L;
+
+    /// <summary>Minimum width of a real, usable app window.</summary>
+    public const int MinUsableWindowWidth = 200;
+
+    /// <summary>Minimum height of a real, usable app window.</summary>
+    public const int MinUsableWindowHeight = 150;
+
+    /// <summary>
+    /// Minimum encoded PNG size. Anything smaller (for example an 82-byte
+    /// blank frame from a cloaked helper window) is a ghost capture, not a
+    /// real screenshot.
+    /// </summary>
+    public const int MinUsableCaptureBytes = 1024;
+
 
     private readonly ExclusionList _exclusion;
     private readonly bool _includeMinimized;
@@ -46,7 +62,12 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
 
         foreach (var window in EnumerateRaw())
         {
-            if (window.Width <= 0 || window.Height <= 0)
+            if (window is null)
+            {
+                continue;
+            }
+
+            if (!IsUsableWindow(window))
             {
                 continue;
             }
@@ -85,33 +106,36 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
         }
 
         var foreground = GetForegroundHwnd();
-        CapturedWindow? target = null;
+        IEnumerable<CapturedWindow> ordered = foreground != IntPtr.Zero
+            ? windows.OrderBy(window => window.Hwnd == foreground ? 0 : 1)
+            : windows;
 
-        if (foreground != IntPtr.Zero)
+        // A candidate can match the filter yet capture blank (an 82-byte
+        // empty frame from a cloaked/helper window). Never return that ghost
+        // frame: skip it and try the next usable candidate.
+        foreach (var target in ordered)
         {
-            target = windows.FirstOrDefault(window =>
-                window.Hwnd == foreground && Matches(filter, window));
+            if (_exclusion.IsExcluded(target) || !Matches(filter, target))
+            {
+                continue;
+            }
+
+            var pngBytes = CaptureWindowBytes(target);
+            if (pngBytes is null || pngBytes.Length < MinUsableCaptureBytes)
+            {
+                continue;
+            }
+
+            return new CapturedFrame(
+                pngBytes,
+                target.X,
+                target.Y,
+                target.Width,
+                target.Height,
+                target.ProcessName);
         }
 
-        target ??= windows.FirstOrDefault(window => Matches(filter, window));
-        if (target is null || _exclusion.IsExcluded(target))
-        {
-            return null;
-        }
-
-        var pngBytes = CaptureWindowBytes(target);
-        if (pngBytes is null || pngBytes.Length == 0)
-        {
-            return null;
-        }
-
-        return new CapturedFrame(
-            pngBytes,
-            target.X,
-            target.Y,
-            target.Width,
-            target.Height,
-            target.ProcessName);
+        return null;
     }
 
     public virtual IntPtr GetForegroundHwnd() => GetForegroundWindow();
@@ -229,7 +253,50 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
         }
     }
 
-    private static bool TryDescribeWindow(IntPtr hwnd, out CapturedWindow window)
+    /// <summary>
+    /// A window is usable only when it is big enough to be a real app,
+    /// not DWM-cloaked and not a tool palette.
+    /// </summary>
+    private bool IsUsableWindow(CapturedWindow window)
+    {
+        if (window.Width < MinUsableWindowWidth ||
+            window.Height < MinUsableWindowHeight)
+        {
+            return false;
+        }
+
+        if (IsWindowCloaked(window.Hwnd))
+        {
+            return false;
+        }
+
+        return !IsToolWindow(window.Hwnd);
+    }
+
+    /// <summary>
+    /// Windows 11 keeps hidden UWP/Search/Start hosts "visible" while they are
+    /// cloaked, so IsWindowVisible alone is not enough. Overridden in tests.
+    /// </summary>
+    protected virtual bool IsWindowCloaked(IntPtr hwnd)
+    {
+        return IsCloaked(hwnd);
+    }
+
+    /// <summary>Tooltips and floating helper palettes carry WS_EX_TOOLWINDOW. Overridden in tests.</summary>
+    protected virtual bool IsToolWindow(IntPtr hwnd)
+    {
+        try
+        {
+            var extendedStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+            return (extendedStyle & WsExToolWindow) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool TryDescribeWindow(IntPtr hwnd, out CapturedWindow window)
     {
         window = null!;
 
@@ -251,7 +318,12 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
 
         var width = bounds.Right - bounds.Left;
         var height = bounds.Bottom - bounds.Top;
-        if (width <= 0 || height <= 0)
+        if (width < MinUsableWindowWidth || height < MinUsableWindowHeight)
+        {
+            return false;
+        }
+
+        if (IsWindowCloaked(hwnd) || IsToolWindow(hwnd))
         {
             return false;
         }
@@ -496,6 +568,19 @@ public class Win32WindowProvider : IWindowProvider, IForegroundWindowSource, IWi
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    private static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
+    {
+        return IntPtr.Size == 8
+            ? GetWindowLongPtr64(hWnd, nIndex)
+            : new IntPtr(GetWindowLong32(hWnd, nIndex));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(

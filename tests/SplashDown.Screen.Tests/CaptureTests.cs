@@ -33,7 +33,9 @@ public class CaptureTests
 
         Assert.NotNull(frame);
         Assert.Equal(hwndNotepad, Assert.Single(provider.CapturedHwnds));
-        Assert.Equal(BitConverter.GetBytes(hwndNotepad.ToInt64()), frame!.PngBytes);
+        Assert.Equal(
+            TestableWin32WindowProvider.PayloadFor(hwndNotepad),
+            frame!.PngBytes);
         Assert.Equal(100, frame.X);
         Assert.Equal(150, frame.Y);
         Assert.Equal(640, frame.Width);
@@ -58,7 +60,9 @@ public class CaptureTests
 
         Assert.NotNull(frame);
         Assert.Equal(hwndCalc, Assert.Single(provider.CapturedHwnds));
-        Assert.Equal(BitConverter.GetBytes(hwndCalc.ToInt64()), frame!.PngBytes);
+        Assert.Equal(
+            TestableWin32WindowProvider.PayloadFor(hwndCalc),
+            frame!.PngBytes);
         Assert.Equal(900, frame.X);
         Assert.Equal(300, frame.Y);
         Assert.Equal(320, frame.Width);
@@ -73,13 +77,13 @@ public class CaptureTests
         var hwndCalc = new IntPtr(20);
         var raw = new[]
         {
-            Window(10, "notepad.exe", "Notes", 0, 0, 100, 100),
+            Window(10, "notepad.exe", "Notes", 0, 0, 220, 180),
             Window(20, "Calculator.exe", "Calculator", 50, 60, 320, 500)
         };
 
         var provider = new TestableWin32WindowProvider(raw, foreground: hwndCalc);
 
-        var frame = provider.CaptureTarget(window => window.Width >= 100);
+        var frame = provider.CaptureTarget(window => window.Width >= 200);
 
         Assert.NotNull(frame);
         Assert.Equal(hwndCalc, Assert.Single(provider.CapturedHwnds));
@@ -136,5 +140,69 @@ public class CaptureTests
 
         // The desktop is never an element of the provider's window list.
         Assert.DoesNotContain(provider.Enumerate(), window => window.Hwnd == IntPtr.Zero);
+    }
+
+    [Fact]
+    public void Enumerate_ExcludesCloakedToolAndUndersizedWindows()
+    {
+        var hwndValid = new IntPtr(1);
+        var hwndTooNarrow = new IntPtr(2);
+        var hwndTooShort = new IntPtr(3);
+        var hwndCloaked = new IntPtr(4);
+        var hwndTool = new IntPtr(5);
+        var raw = new[]
+        {
+            Window(1, "notepad.exe", "Notes", 0, 0, 200, 150),
+            Window(2, "narrow.exe", "Narrow", 0, 0, 199, 400),
+            Window(3, "short.exe", "Short", 0, 0, 400, 149),
+            Window(4, "cloaked.exe", "Cloaked", 0, 0, 640, 480),
+            Window(5, "tool.exe", "Tool", 0, 0, 640, 480)
+        };
+        var provider = new TestableWin32WindowProvider(raw, foreground: hwndValid);
+        provider.CloakedHwnds.Add(hwndCloaked);
+        provider.ToolWindowHwnds.Add(hwndTool);
+
+        var visible = provider.Enumerate();
+
+        Assert.Equal(hwndValid, Assert.Single(visible).Hwnd);
+    }
+
+    [Fact]
+    public void CaptureTarget_SkipsBlankCapture_AndUsesNextUsableWindow()
+    {
+        var hwndGhost = new IntPtr(10);
+        var hwndReal = new IntPtr(20);
+        var raw = new[]
+        {
+            Window(10, "ghost.exe", "Ghost", 0, 0, 800, 600),
+            Window(20, "notepad.exe", "Notes", 5, 6, 640, 480)
+        };
+        var provider = new TestableWin32WindowProvider(raw, foreground: hwndGhost);
+        provider.CaptureOverrides[hwndGhost] = new byte[82];
+
+        var frame = provider.CaptureTarget(_ => true);
+
+        Assert.NotNull(frame);
+        Assert.Equal("notepad.exe", frame!.ProcessName);
+        Assert.Equal(new[] { hwndGhost, hwndReal }, provider.CapturedHwnds);
+        Assert.Equal(640, frame.Width);
+        Assert.Equal(480, frame.Height);
+    }
+
+    [Fact]
+    public void CaptureTarget_AllCapturesBlank_ReturnsNull()
+    {
+        var hwndGhost = new IntPtr(10);
+        var raw = new[]
+        {
+            Window(10, "ghost.exe", "Ghost", 0, 0, 800, 600)
+        };
+        var provider = new TestableWin32WindowProvider(raw, foreground: hwndGhost);
+        provider.CaptureOverrides[hwndGhost] = new byte[82];
+
+        var frame = provider.CaptureTarget(_ => true);
+
+        Assert.Null(frame);
+        Assert.Equal(new[] { hwndGhost }, provider.CapturedHwnds);
     }
 }

@@ -53,6 +53,9 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveContextElements = 35;
     private const int MaxLiveContextNameLength = 50;
     private const int MaxRestBatchSteps = 5;
+    private const int MinUsableTargetWidth = 200;
+    private const int MinUsableTargetHeight = 150;
+    private const int MinUsableTargetCaptureBytes = 1024;
     private const int MaxLivePlainTextNudges = 2;
     private const int MaxLiveJudgeRejections = 2;
     private const string LivePlainTextNudge =
@@ -1013,6 +1016,7 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     var (retargetedFrame, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
                     if (newHwnd != IntPtr.Zero &&
+                        IsUsableTargetFrame(retargetedFrame) &&
                         (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
                     {
                         _runLog?.Log(
@@ -2534,8 +2538,9 @@ public sealed class Orchestrator : IOrchestrator
                 restFailures = 0;
                 if (MaySwitchTargetWindow(intent) && receipt.Status == ActionStatus.Success)
                 {
-                    var (_, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                    var (retargetedFrame, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
                     if (newHwnd != IntPtr.Zero &&
+                        IsUsableTargetFrame(retargetedFrame) &&
                         (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
                     {
                         _runLog?.Log(
@@ -2972,6 +2977,7 @@ public sealed class Orchestrator : IOrchestrator
             // foreground window for the verification frame when it changed.
             var (retargeted, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
             if (newHwnd != IntPtr.Zero &&
+                IsUsableTargetFrame(retargeted) &&
                 (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
             {
                 _runLog?.Log(
@@ -3482,38 +3488,47 @@ public sealed class Orchestrator : IOrchestrator
             // Fall back to CaptureTarget's own selection below.
         }
 
-        var hwnd = IntPtr.Zero;
-        if (eligible.Count > 0)
+        var foreground = IntPtr.Zero;
+        if (_windowProvider is IForegroundWindowSource foregroundSource)
         {
-            var foreground = IntPtr.Zero;
-            if (_windowProvider is IForegroundWindowSource foregroundSource)
+            try
             {
-                try
-                {
-                    foreground = foregroundSource.GetForegroundHwnd();
-                }
-                catch
-                {
-                    foreground = IntPtr.Zero;
-                }
+                foreground = foregroundSource.GetForegroundHwnd();
             }
-
-            var target = foreground != IntPtr.Zero
-                ? eligible.FirstOrDefault(window => window.Hwnd == foreground)
-                : null;
-            target ??= eligible[0];
-            hwnd = target.Hwnd;
-
-            var exact = _windowProvider.CaptureTarget(window =>
-                window.Hwnd == hwnd && !_exclusion.IsExcluded(window));
-            if (exact is not null)
+            catch
             {
-                return (exact, hwnd);
+                foreground = IntPtr.Zero;
+            }
+        }
+
+        IEnumerable<CapturedWindow> ordered = foreground != IntPtr.Zero
+            ? eligible.OrderBy(window => window.Hwnd == foreground ? 0 : 1)
+            : eligible;
+
+        // Never lock onto a tiny/blank capture (for example an 82-byte ghost
+        // frame from a cloaked helper window): keep trying the next candidate.
+        foreach (var candidate in ordered)
+        {
+            var exact = _windowProvider.CaptureTarget(window =>
+                window.Hwnd == candidate.Hwnd && !_exclusion.IsExcluded(window));
+            if (IsUsableTargetFrame(exact))
+            {
+                return (exact, candidate.Hwnd);
             }
         }
 
         var frame = _windowProvider.CaptureTarget(window => !_exclusion.IsExcluded(window));
-        return (frame, hwnd);
+        return IsUsableTargetFrame(frame)
+            ? (frame, IntPtr.Zero)
+            : (null, IntPtr.Zero);
+    }
+
+    private static bool IsUsableTargetFrame(CapturedFrame? frame)
+    {
+        return frame is not null &&
+               frame.Width >= MinUsableTargetWidth &&
+               frame.Height >= MinUsableTargetHeight &&
+               frame.PngBytes is { Length: >= MinUsableTargetCaptureBytes };
     }
 
     private void OnPromptSubmitted(string userCommand)

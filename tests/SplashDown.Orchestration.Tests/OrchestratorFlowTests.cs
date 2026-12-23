@@ -70,6 +70,104 @@ public class OrchestratorFlowTests
         return tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    /// <summary>
+    /// Foreground ghost window (82-byte blank capture) in front of a real
+    /// window, mirroring a cloaked helper HWND such as 0x2015A.
+    /// </summary>
+    private sealed class GhostThenRealWindowProvider : IWindowProvider, IForegroundWindowSource
+    {
+        public const int GhostHwndValue = 0x2015A;
+        public const int RealHwndValue = 0x200;
+
+        public static readonly IntPtr GhostHwnd = new(GhostHwndValue);
+        public static readonly IntPtr RealHwnd = new(RealHwndValue);
+        public static readonly byte[] GhostBytes = new byte[82];
+        public static readonly byte[] RealBytes = Enumerable.Repeat((byte)0x42, 1024).ToArray();
+
+        public List<CapturedWindow> Windows { get; } =
+        [
+            new(GhostHwnd, "ghost.exe", "Ghost", 0, 0, 800, 600),
+            new(RealHwnd, "notepad.exe", "Notes", 10, 20, 640, 480)
+        ];
+
+        public IntPtr Foreground { get; set; } = GhostHwnd;
+
+        public List<IntPtr> Requests { get; } = [];
+
+        public IReadOnlyList<CapturedWindow> Enumerate() => Windows;
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var window = Windows.FirstOrDefault(item => filter(item) && item.Hwnd == Foreground) ??
+                         Windows.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            Requests.Add(window.Hwnd);
+            return window.Hwnd == GhostHwnd
+                ? new CapturedFrame(GhostBytes, 0, 0, 800, 600, "ghost.exe")
+                : new CapturedFrame(RealBytes, 10, 20, 640, 480, "notepad.exe");
+        }
+    }
+
+    [Fact]
+    public async Task Prompt_GhostForegroundCapture_IsSkippedForNextUsableWindow()
+    {
+        var provider = new GhostThenRealWindowProvider();
+        var hud = new FakeHud();
+        var verification = new FakeVerificationService();
+        var runLog = new FakeRunLog();
+        var intent = TestData.ClickIntent();
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(
+            [
+                new UIElement
+                {
+                    Id = "btn-save",
+                    Name = "Save",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box()
+                }
+            ]),
+            new FakePlanner(intent),
+            new FakeSafety(),
+            new FakeExecutor(),
+            new FakeSettleWatcher(),
+            verification,
+            provider,
+            runLog: runLog);
+
+        var receipt = new TaskCompletionSource<ExecutionReceipt>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        orchestrator.ReceiptProduced += r => receipt.TrySetResult(r);
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        hud.RaisePrompt("click save");
+        await receipt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await orchestrator.StopAsync();
+
+        // The ghost is tried first but its 82-byte frame is rejected; the real
+        // window supplies the frame that reaches verification.
+        Assert.Equal(
+            new[] { GhostThenRealWindowProvider.GhostHwnd, GhostThenRealWindowProvider.RealHwnd },
+            provider.Requests.Take(2));
+        Assert.Equal(
+            GhostThenRealWindowProvider.RealBytes,
+            Assert.Single(verification.Calls).Before.PngBytes);
+        Assert.DoesNotContain(
+            runLog.Lines,
+            line => line.Contains("hwnd=0x2015A", StringComparison.Ordinal));
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("hwnd=0x200", StringComparison.Ordinal) &&
+                    line.Contains("bytes=1024", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task HappyPath_PlanAllowed_ExecuteSettleVerifySuccess()
     {

@@ -135,14 +135,38 @@ internal sealed class TestableWin32WindowProvider : Win32WindowProvider
 
     public List<IntPtr> CapturedHwnds { get; } = [];
 
+    public HashSet<IntPtr> CloakedHwnds { get; } = [];
+
+    public HashSet<IntPtr> ToolWindowHwnds { get; } = [];
+
+    /// <summary>Per-window capture payload override (null = capture failed).</summary>
+    public Dictionary<IntPtr, byte[]?> CaptureOverrides { get; } = [];
+
     public override IntPtr GetForegroundHwnd() => _foreground;
 
     protected override IEnumerable<CapturedWindow> EnumerateRaw() => _rawWindows;
 
+    protected override bool IsWindowCloaked(IntPtr hwnd) => CloakedHwnds.Contains(hwnd);
+
+    protected override bool IsToolWindow(IntPtr hwnd) => ToolWindowHwnds.Contains(hwnd);
+
+    /// <summary>Payload that encodes the HWND in its first 8 bytes, padded to a usable size.</summary>
+    public static byte[] PayloadFor(IntPtr hwnd)
+    {
+        var payload = new byte[MinUsableCaptureBytes];
+        BitConverter.GetBytes(hwnd.ToInt64()).CopyTo(payload, 0);
+        return payload;
+    }
+
     protected override byte[]? CaptureWindowBytes(CapturedWindow window)
     {
         CapturedHwnds.Add(window.Hwnd);
+        if (CaptureOverrides.TryGetValue(window.Hwnd, out var overridden))
+        {
+            return overridden;
+        }
+
         // Per-window payload encodes the HWND; no desktop frame exists here.
-        return BitConverter.GetBytes(window.Hwnd.ToInt64());
+        return PayloadFor(window.Hwnd);
     }
 }

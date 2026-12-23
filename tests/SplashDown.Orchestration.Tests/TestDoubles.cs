@@ -30,7 +30,17 @@ internal static class TestData
         int width = 640,
         int height = 480)
     {
-        return new CapturedFrame(bytes, 10, 20, width, height, processName);
+        // The orchestrator rejects ghost captures (< 1024 bytes), so test
+        // frames carry a minimum usable payload while keeping the caller's
+        // leading bytes for identity assertions.
+        var payload = bytes;
+        if (payload.Length < 1024)
+        {
+            payload = new byte[1024];
+            bytes.CopyTo(payload, 0);
+        }
+
+        return new CapturedFrame(payload, 10, 20, width, height, processName);
     }
 
     public static ActionIntent ClickIntent(string target = "btn-save")
