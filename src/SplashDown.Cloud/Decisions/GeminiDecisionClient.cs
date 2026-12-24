@@ -135,6 +135,7 @@ public sealed class GeminiDecisionClient : IGoalJudge
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
             "Only score high when the final result is clearly visible, not merely attempted. " +
             "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin. " +
+            "On chat, messaging, or AI-chat sites (such as duck.ai, ChatGPT, Claude, Copilot, Slido, or WhatsApp), pressing Enter or Send clears the input box and moves the user's message into a sent message bubble (often followed by a loading indicator or reply). A cleared input box with the message shown in the thread or in Completed steps IS submitted. " +
             "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window (see EARLIER WINDOW screenshots and Completed steps). Do NOT reject just because an earlier app like Word is now behind the final window. Note: a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused.";
         var questions = new Dictionary<string, object>
         {

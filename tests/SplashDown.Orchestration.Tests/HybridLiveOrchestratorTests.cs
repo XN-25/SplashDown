@@ -1277,6 +1277,9 @@ public class HybridLiveOrchestratorTests
             "Visual Judge confirmed the goal is NOT visibly achieved on screen yet.",
             rejectionJson,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("cannot_do", rejectionJson, StringComparison.Ordinal);
+        Assert.Contains("message thread", rejectionJson, StringComparison.Ordinal);
+        Assert.Contains("done(summary)", rejectionJson, StringComparison.Ordinal);
         Assert.True(harness.Live.SentFrames.Count >= 3);
         Assert.True(harness.Grounding.Calls >= 3);
     }

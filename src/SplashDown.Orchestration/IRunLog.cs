@@ -10,4 +10,11 @@ namespace SplashDown.Orchestration;
 /// </summary>
 public interface IRunLog : IRunLogSink
 {
+    /// <summary>
+    /// Clears the sticky last-error summary at the start of a new prompt
+    /// without erasing the append-only run log.
+    /// </summary>
+    void ClearLastError()
+    {
+    }
 }

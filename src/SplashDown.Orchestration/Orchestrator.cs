@@ -72,6 +72,8 @@ public sealed class Orchestrator : IOrchestrator
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
     private const string LiveJudgeRejectionError =
         "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Check the updated tags and finish the remaining step(s) or call cannot_do(reason).";
+    private const string LiveJudgeRejectionErrorFirst =
+        "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Inspect the latest screenshot and message thread: complete any missing step, wait or re-check if a reply was just submitted, or call done(summary) with the full answer.";
     private const string HardGoalGuidance =
         "[Planner Strategy: complex multi-step goal — check tabs systematically and scroll down before switching]";
     private static readonly Regex DesktopStartVerbRegex = new(
@@ -415,6 +417,7 @@ public sealed class Orchestrator : IOrchestrator
         try
         {
             ct.ThrowIfCancellationRequested();
+            _runLog?.ClearLastError();
             _runLog?.Log("prompt", $"command=\"{Truncate(command, 200)}\"");
             var captureCopy = StatusNarrator.For(StatusPhase.Capture);
             _hudAdapter.SetRunning(captureCopy);
@@ -1640,7 +1643,10 @@ public sealed class Orchestrator : IOrchestrator
                                     $"plain-text turn after action nudge={plainTextNudges}");
                                 await session
                                     .SendClientTextAsync(
-                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##}). Inspect the fresh screenshot and take the next tool action to complete the goal, or call cannot_do(reason).",
+                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##}). " +
+                                        (plainTextNudges >= 2
+                                            ? "Check the updated tags and finish the remaining step(s) or call cannot_do(reason)."
+                                            : "Inspect the latest screenshot and message thread: complete any missing step, wait or re-check if a reply was just submitted, or call done(summary) with the full answer."),
                                         true,
                                         ct)
                                     .ConfigureAwait(false);
@@ -1846,7 +1852,9 @@ public sealed class Orchestrator : IOrchestrator
                                                             {
                                                                 ok = false,
                                                                 achieved = false,
-                                                                error = LiveJudgeRejectionError
+                                                                error = judgeRejections >= 2
+                                                                    ? LiveJudgeRejectionError
+                                                                    : LiveJudgeRejectionErrorFirst
                                                             })
                                                     ],
                                                     ct)

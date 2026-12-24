@@ -74,6 +74,14 @@ public sealed class FileRunLog : IRunLog
         }
     }
 
+    public void ClearLastError()
+    {
+        lock (_sync)
+        {
+            _lastError = null;
+        }
+    }
+
     public void RegisterSecret(string? secret)
     {
         if (string.IsNullOrWhiteSpace(secret))

@@ -130,35 +130,27 @@ public static class SetOfMarksAnnotator
                 continue;
             }
 
-            var isOcr = string.Equals(
-                element.GetSource(),
-                "ocr",
-                StringComparison.OrdinalIgnoreCase);
-            var priority = 0;
-            if (isOcr)
+            // Passive OCR text and non-interactive UIA panes remain in the
+            // grounding list for lookup, but are never stamped with visual
+            // [N] badges that would cover page text and equations.
+            if (IsOcr(element) || !IsVisualTagControl(element.ControlType))
             {
-                // OCR only fills gaps: a tiny text label must never displace a
-                // real UIA textbox or button from the 80-tag budget.
-                if (!string.IsNullOrWhiteSpace(element.Name))
-                {
-                    priority += 1;
-                }
+                continue;
             }
-            else
-            {
-                if (ContainsAny(element.ControlType, TextInputHints))
-                {
-                    priority += 6;
-                }
-                else if (ContainsAny(element.ControlType, InteractiveControlHints))
-                {
-                    priority += 4;
-                }
 
-                if (!string.IsNullOrWhiteSpace(element.Name))
-                {
-                    priority += 1;
-                }
+            var priority = 0;
+            if (ContainsAny(element.ControlType, TextInputHints))
+            {
+                priority += 6;
+            }
+            else if (ContainsAny(element.ControlType, InteractiveControlHints))
+            {
+                priority += 4;
+            }
+
+            if (!string.IsNullOrWhiteSpace(element.Name))
+            {
+                priority += 1;
             }
 
             candidates.Add(new Candidate(element, localBox, priority, area));
@@ -499,6 +491,8 @@ public static class SetOfMarksAnnotator
         foreach (var tagged in tags)
         {
             if (tagged?.Element is not { } element ||
+                IsOcr(element) ||
+                !IsVisualTagControl(element.ControlType) ||
                 !TryGetLocalBox(element, frame, out var localX, out var localY, out var width, out var height))
             {
                 continue;
@@ -585,7 +579,12 @@ public static class SetOfMarksAnnotator
         var badgeHeight = textHeight + (padding * 2);
 
         var badgeX = Math.Clamp(boxLeft, 0, Math.Max(0, pixelWidth - badgeWidth));
-        var badgeY = Math.Clamp(boxTop, 0, Math.Max(0, pixelHeight - badgeHeight));
+        // Place the pill just above the element's top border so small labels
+        // and links stay readable; clamp to the top edge if there is no room.
+        var badgeY = Math.Clamp(
+            boxTop - badgeHeight - 1,
+            0,
+            Math.Max(0, pixelHeight - badgeHeight));
 
         // Solid dark pill background for high contrast.
         FillRoundedRect(
@@ -725,6 +724,20 @@ public static class SetOfMarksAnnotator
         rgba[offset + 1] = green;
         rgba[offset + 2] = blue;
         rgba[offset + 3] = alpha;
+    }
+
+    private static bool IsOcr(UIElement element)
+    {
+        return string.Equals(
+            element.GetSource(),
+            "ocr",
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsVisualTagControl(string? controlType)
+    {
+        return ContainsAny(controlType, TextInputHints) ||
+               ContainsAny(controlType, InteractiveControlHints);
     }
 
     private static bool ContainsAny(string? value, string[] hints)

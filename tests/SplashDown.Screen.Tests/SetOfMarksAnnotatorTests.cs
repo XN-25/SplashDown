@@ -60,9 +60,9 @@ public class SetOfMarksAnnotatorTests
         Assert.DoesNotContain(tags, tag => tag.Element.Id == "nan");
         Assert.Contains(tags, tag => tag.Element.Id == "editor");
         Assert.Contains(tags, tag => tag.Element.Id == "save");
-        Assert.Contains(tags, tag => tag.Element.Id == "label");
+        Assert.DoesNotContain(tags, tag => tag.Element.Id == "label");
         Assert.Equal(Enumerable.Range(1, tags.Count), tags.Select(tag => tag.Tag));
-        // A real UIA text input outranks a named button, which outranks plain text.
+        // A real UIA text input outranks a named button; passive text is not tagged.
         Assert.Equal("editor", tags[0].Element.Id);
         Assert.Equal("save", tags[1].Element.Id);
     }
@@ -111,7 +111,30 @@ public class SetOfMarksAnnotatorTests
     }
 
     [Fact]
-    public void SelectTags_PrioritizesUiaTextInputAndButton_OverTinyOcrLabels()
+    public void SelectTags_ExcludesPassiveOcrAndNonInteractiveUia_ButTagsInteractiveUiaControls()
+    {
+        var frame = Frame();
+        var elements = new List<UIElement>
+        {
+            Element("ocr-text", "E = mc^2", "ControlType.Text", 10, 10, 120, 20, "ocr"),
+            Element("ocr-button", "Send", "ControlType.Button", 10, 50, 80, 30, "ocr"),
+            Element("uia-text", "Label", "ControlType.Text", 200, 10, 100, 20),
+            Element("edit", "Answer", "ControlType.Edit", 10, 100, 200, 30),
+            Element("button", "Submit", "ControlType.Button", 10, 150, 80, 30),
+            Element("link", "Help", "ControlType.Hyperlink", 10, 200, 80, 20)
+        };
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        Assert.DoesNotContain(tags, tag => tag.Element.Id.Contains("ocr", StringComparison.Ordinal));
+        Assert.DoesNotContain(tags, tag => tag.Element.Id == "uia-text");
+        Assert.Contains(tags, tag => tag.Element.Id == "edit");
+        Assert.Contains(tags, tag => tag.Element.Id == "button");
+        Assert.Contains(tags, tag => tag.Element.Id == "link");
+    }
+
+    [Fact]
+    public void SelectTags_SkipsOcrLabels_AndPrioritizesUiaControls()
     {
         var frame = Frame(0, 0, 1200, 1200);
         var elements = new List<UIElement>
@@ -136,15 +159,12 @@ public class SetOfMarksAnnotatorTests
 
         var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
 
-        Assert.Equal(72, tags.Count);
+        Assert.Equal(2, tags.Count);
         Assert.Equal("editor", tags[0].Element.Id);
         Assert.Equal("send", tags[1].Element.Id);
-        var firstOcrIndex = tags.ToList().FindIndex(tag =>
-            tag.Element.Id.StartsWith("ocr-", StringComparison.Ordinal));
-        Assert.True(firstOcrIndex >= 2);
-        Assert.All(
-            tags.Skip(firstOcrIndex),
-            tag => Assert.StartsWith("ocr-", tag.Element.Id));
+        Assert.DoesNotContain(
+            tags,
+            tag => tag.Element.Id.StartsWith("ocr-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -165,12 +185,13 @@ public class SetOfMarksAnnotatorTests
         AssertPixel(rgba, width, 119, 20, 0, 229, 255, 255);
         AssertPixel(rgba, width, 20, 59, 0, 229, 255, 255);
 
-        // The badge is dark with white bitmap digits drawn inside the box.
+        // The badge sits above the element's top border with dark fill and
+        // white bitmap digits, leaving the element's content uncovered.
         var hasDarkBadgePixel = false;
         var hasWhiteGlyphPixel = false;
-        for (var y = 20; y < 60; y++)
+        for (var y = 0; y < 20; y++)
         {
-            for (var x = 20; x < 120; x++)
+            for (var x = 0; x < 140; x++)
             {
                 var offset = ((y * width) + x) * 4;
                 var red = rgba[offset];
@@ -190,6 +211,16 @@ public class SetOfMarksAnnotatorTests
 
         Assert.True(hasDarkBadgePixel);
         Assert.True(hasWhiteGlyphPixel);
+        for (var y = 22; y < 58; y++)
+        {
+            for (var x = 22; x < 118; x++)
+            {
+                var offset = ((y * width) + x) * 4;
+                Assert.False(
+                    rgba[offset] == 18 && rgba[offset + 1] == 22 && rgba[offset + 2] == 30,
+                    $"Badge overlapped element content at ({x},{y}).");
+            }
+        }
 
         var encoded = PngEncoder.EncodeRgba(rgba, width, height);
         Assert.NotEmpty(encoded);
@@ -197,7 +228,7 @@ public class SetOfMarksAnnotatorTests
     }
 
     [Fact]
-    public void DrawTags_UsesScreenBoundsForUia_AndFrameLocalBoundsForOcr()
+    public void DrawTags_UsesScreenBoundsForUia_AndSkipsPassiveOcrTags()
     {
         const int width = 640;
         const int height = 480;
@@ -209,7 +240,7 @@ public class SetOfMarksAnnotatorTests
         var uia = new TaggedElement(
             1,
             Element("uia", "UIA", "ControlType.Button", 250, 330, 60, 30, "uia"));
-        // OCR: already frame-local at (400, 300).
+        // OCR: already frame-local at (400, 300) but passive, so not drawn.
         var ocr = new TaggedElement(
             2,
             Element("ocr", "OCR", "ControlType.Button", 400, 300, 60, 30, "ocr"));
@@ -217,9 +248,10 @@ public class SetOfMarksAnnotatorTests
         SetOfMarksAnnotator.DrawTags(rgba, width, height, frame, [uia, ocr]);
 
         AssertPixel(rgba, width, 150, 130, 0, 229, 255, 255);
-        AssertPixel(rgba, width, 400, 300, 0, 229, 255, 255);
-        // OCR box must not have frame origin subtracted a second time.
-        AssertPixel(rgba, width, 300, 100, 255, 255, 255, 255);
+        // Passive OCR tags must not get a border or badge overlay.
+        AssertPixel(rgba, width, 400, 300, 255, 255, 255, 255);
+        AssertPixel(rgba, width, 459, 329, 255, 255, 255, 255);
+        AssertPixel(rgba, width, 400, 288, 255, 255, 255, 255);
     }
 
     [Fact]

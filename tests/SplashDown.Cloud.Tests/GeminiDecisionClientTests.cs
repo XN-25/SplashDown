@@ -219,6 +219,31 @@ public class GeminiDecisionClientTests
     }
 
     [Fact]
+    public async Task VerifyGoalAsync_PromptHasChatSubmissionGuidance()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "send the message in chat and tell me the reply",
+            [1],
+            [2],
+            null,
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var prompt = document.RootElement
+            .GetProperty("input")[0]
+            .GetProperty("text")
+            .GetString();
+        Assert.Contains(
+            "On chat, messaging, or AI-chat sites (such as duck.ai, ChatGPT, Claude, Copilot, Slido, or WhatsApp), pressing Enter or Send clears the input box and moves the user's message into a sent message bubble (often followed by a loading indicator or reply). A cleared input box with the message shown in the thread or in Completed steps IS submitted.",
+            prompt!,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task VerifyGoalAsync_WithAssistantAnswer_IncludesDeliveredAnswerAndReadTellGuidance()
     {
         var transport = new RecordingTransport(
