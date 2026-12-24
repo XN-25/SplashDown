@@ -327,6 +327,128 @@ public class OrchestratorFlowTests
     }
 
     [Fact]
+    public async Task LocalPower_SleepAfterConfirmation_SucceedsImmediately_WithoutJudgeOrFallback()
+    {
+        var hud = new FakeHud();
+        var runLog = new FakeRunLog();
+        var planner = new FakePlanner(TestData.ClickIntent());
+        var executor = new FakeExecutor();
+        var settle = new FakeSettleWatcher();
+        var verification = new FakeVerificationService();
+        var judge = new FakeGoalJudge();
+        var rescue = new FakeRescuePlanner();
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            Enumerable.Range(0, 4)
+                .Select(index => TestData.Frame([(byte)(index + 1)]))
+                .ToList());
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(
+            [
+                new UIElement
+                {
+                    Id = "btn-save",
+                    Name = "Save",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box()
+                }
+            ]),
+            planner,
+            new SafetyPolicy(),
+            executor,
+            settle,
+            verification,
+            provider,
+            runLog: runLog,
+            judge: judge,
+            rescuePlanner: rescue);
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(orchestrator);
+        hud.RaisePrompt("sleep my laptop");
+
+        var description = await hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Confirm Windows action: sleep?", description);
+        Assert.Empty(executor.Executed);
+
+        hud.RaiseConfirmation(true);
+        var receipt = await receiptTask;
+        await orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.True(receipt.Verified);
+        Assert.Null(receipt.Error);
+        var executed = Assert.Single(executor.Executed);
+        Assert.Equal("system_power", executed.ActionType);
+        Assert.Equal("sleep", executed.Target);
+        Assert.Equal("sleep", executed.Parameters["action"]);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(verification.Calls);
+        Assert.Equal(0, planner.Calls);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Empty(rescue.Requests);
+        Assert.Contains("Done.", hud.Results);
+        Assert.Contains(hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("reason=system-power", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            runLog.Lines,
+            line => line.StartsWith("[settle]", StringComparison.Ordinal) ||
+                    line.StartsWith("[verify]", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SystemPower_ConfirmationDenied_DoesNotExecute_AndStopsCleanly()
+    {
+        var hud = new FakeHud();
+        var runLog = new FakeRunLog();
+        var planner = new FakePlanner(TestData.ClickIntent());
+        var executor = new FakeExecutor();
+        var settle = new FakeSettleWatcher();
+        var verification = new FakeVerificationService();
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            Enumerable.Range(0, 4)
+                .Select(index => TestData.Frame([(byte)(index + 1)]))
+                .ToList());
+        var orchestrator = new Orchestrator(
+            hud,
+            new FakeGrounding(),
+            planner,
+            new SafetyPolicy(),
+            executor,
+            settle,
+            verification,
+            provider,
+            runLog: runLog);
+
+        await orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(orchestrator);
+        hud.RaisePrompt("shutdown my laptop");
+
+        var description = await hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Confirm Windows action: shutdown?", description);
+        Assert.Empty(executor.Executed);
+
+        hud.RaiseConfirmation(false);
+        var receipt = await receiptTask;
+        await orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.False(receipt.Verified);
+        Assert.Contains("Cancelled by user.", receipt.Error, StringComparison.Ordinal);
+        Assert.Empty(executor.Executed);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(verification.Calls);
+        Assert.Equal(0, planner.Calls);
+        Assert.Empty(hud.Results);
+        Assert.Contains(hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Stopped));
+        Assert.DoesNotContain(hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+    }
+
+    [Fact]
     public async Task Safety_ResolvedTargetNameLeave_AsksConfirmationBeforeExecuting()
     {
         var intent = new ActionIntent

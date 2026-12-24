@@ -60,6 +60,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const long WsThickFrame = 0x00040000L;
     private const long WsExWindowEdge = 0x00000100L;
     private const long WsExToolWindow = 0x00000080L;
+    private const long WsExAppWindow = 0x00040000L;
     private const long WsExNoActivate = 0x08000000L;
 
     private const int DwmwaNcRenderingPolicy = 2;
@@ -698,6 +699,15 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         try
         {
+            AppWindow.IsShownInSwitchers = true;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"SplashDown taskbar visibility failed: {ex.GetType().Name}");
+        }
+
+        try
+        {
             var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "rocket.ico");
             if (System.IO.File.Exists(iconPath))
             {
@@ -960,6 +970,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             PlaceholderSettingClicked?.Invoke(key);
         }
+    }
+
+    private void QuitSetting_Click(object sender, RoutedEventArgs e)
+    {
+        Close();
     }
 
     private void QuickStartGuide_Click(object sender, RoutedEventArgs e)
@@ -1938,7 +1953,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void ApplyStylesForState(HudState state)
     {
         var extendedStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
-        extendedStyle |= WsExToolWindow;
+        extendedStyle &= ~WsExToolWindow;
+        extendedStyle |= WsExAppWindow;
         extendedStyle &= ~WsExWindowEdge;
 
         if (state == HudState.Collapsed)
@@ -1983,6 +1999,14 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void ConfigureWindow()
     {
+        // Give the HUD a real Windows taskbar button (no tray icon): remove
+        // the tool-window exclusion and mark it as a normal app window while
+        // leaving the topmost flag untouched.
+        var extendedStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
+        extendedStyle &= ~WsExToolWindow;
+        extendedStyle |= WsExAppWindow;
+        SetWindowLongPtr(_hwnd, GwlExStyle, new IntPtr(extendedStyle));
+
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.SetBorderAndTitleBar(false, false);

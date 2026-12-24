@@ -520,6 +520,17 @@ public sealed class Orchestrator : IOrchestrator
                     _hudAdapter.SetIdle(friendly);
                     return;
                 }
+
+                if (IsSystemPower(intent))
+                {
+                    terminalHandled = true;
+                    _hudAdapter.ShowResult("Done.");
+                    _runLog?.Log("result", "status=success reason=system-power");
+                    var powerDone = StatusNarrator.For(StatusPhase.Success);
+                    RaiseStatus(powerDone);
+                    _hudAdapter.SetIdle(powerDone);
+                    return;
+                }
             }
 
             terminalHandled = true;
@@ -1171,6 +1182,21 @@ public sealed class Orchestrator : IOrchestrator
                     if (receipt.Verified)
                     {
                         anyActionVerified = true;
+                    }
+
+                    if (IsSystemPower(intent))
+                    {
+                        _hudAdapter.ShowResult("Done.");
+                        _runLog?.Log("result", "status=live-done reason=system-power");
+                        var powerDone = StatusNarrator.For(StatusPhase.Success);
+                        RaiseStatus(powerDone);
+                        _hudAdapter.SetIdle(powerDone);
+                        return new LiveIntentResult(
+                            receipt,
+                            new LiveGoalOutcome(
+                                LiveGoalResult.Completed,
+                                history,
+                                targetHwnd));
                     }
                 }
                 else
@@ -3045,6 +3071,16 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
+                if (IsSystemPower(intent))
+                {
+                    _hudAdapter.ShowResult("Done.");
+                    _runLog?.Log("result", "status=success reason=system-power");
+                    var powerDone = StatusNarrator.For(StatusPhase.Success);
+                    RaiseStatus(powerDone);
+                    _hudAdapter.SetIdle(powerDone);
+                    return;
+                }
+
                 restFailures = 0;
                 if (MaySwitchTargetWindow(intent) && receipt.Status == ActionStatus.Success)
                 {
@@ -3482,6 +3518,22 @@ public sealed class Orchestrator : IOrchestrator
                     ? "Execution failed."
                     : actionReceipt.Message,
                 false);
+        }
+
+        if (IsSystemPower(intent))
+        {
+            // A confirmed OS power action is a terminal success: there is no
+            // useful settle/recapture/verification pass once the executor
+            // reports the vetted call succeeded (lock/sleep/restart/shutdown).
+            _runLog?.Log(
+                "power",
+                $"action={intent.Target} status=success terminal=true");
+            return new ExecutionReceipt(
+                intent,
+                ActionStatus.Success,
+                mechanism,
+                null,
+                Verified: true);
         }
 
         ScreenObservation? observation = null;
@@ -4401,6 +4453,14 @@ public sealed class Orchestrator : IOrchestrator
     private static bool IsCancellation(ExecutionReceipt receipt)
     {
         return receipt.Error?.Contains("Cancelled", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    private static bool IsSystemPower(ActionIntent intent)
+    {
+        return string.Equals(
+            intent.ActionType?.Trim(),
+            "system_power",
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnStopRequested()

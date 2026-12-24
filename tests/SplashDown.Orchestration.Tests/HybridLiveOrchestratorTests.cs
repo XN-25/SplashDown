@@ -366,6 +366,16 @@ public class HybridLiveOrchestratorTests
         return new LiveToolCall("call-" + name, name, Args(args));
     }
 
+    private static ActionIntent SystemPowerIntent(string action)
+    {
+        return new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = action,
+            Parameters = new Dictionary<string, string> { ["action"] = action }
+        };
+    }
+
     /// <summary>
     /// Encodes a real decodable PNG at a usable window size so capture
     /// validation and Set-of-Marks annotation both exercise their real paths.
@@ -402,6 +412,119 @@ public class HybridLiveOrchestratorTests
         await reader.LoadAsync((uint)stream.Size);
         reader.ReadBytes(bytes);
         return bytes;
+    }
+
+    [Fact]
+    public async Task LiveGoal_SystemPowerAfterConfirmation_CompletesImmediately_WithoutJudgeOrFurtherTurns()
+    {
+        var executor = new FakeCanvasExecutor();
+        var settle = new FakeSettleWatcher();
+        var judge = new FakeGoalJudge();
+        var policy = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Confirm Windows action: lock?"
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("system_power", """{"action":"lock"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Should not run."}""")])
+            ],
+            policy: policy,
+            executor: executor,
+            judge: judge,
+            settleWatcher: settle);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("lock my pc");
+
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(policy.Reason, description);
+        Assert.Empty(executor.Intents);
+
+        harness.Hud.RaiseConfirmation(true);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("system_power", intent.ActionType);
+        Assert.Equal("lock", intent.Target);
+        Assert.Equal("lock", intent.Parameters["action"]);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Empty(harness.Live.ToolResponses);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=system-power", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("escalate=doer", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("phase=live-verify-goal", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_SystemPowerAfterConfirmation_CompletesImmediately_WithoutJudgeOrFallback()
+    {
+        var executor = new FakeCanvasExecutor();
+        var settle = new FakeSettleWatcher();
+        var judge = new FakeGoalJudge();
+        var rescue = new FakeRescuePlanner();
+        var policy = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Confirm Windows action: lock?"
+        };
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: SystemPowerIntent("lock"),
+            policy: policy,
+            isLivePreferred: false,
+            executor: executor,
+            judge: judge,
+            rescuePlanner: rescue,
+            settleWatcher: settle);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("lock my pc");
+
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(policy.Reason, description);
+        Assert.Empty(executor.Intents);
+
+        harness.Hud.RaiseConfirmation(true);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("system_power", intent.ActionType);
+        Assert.Equal("lock", intent.Target);
+        Assert.Equal("lock", intent.Parameters["action"]);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Empty(rescue.Requests);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=system-power", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("fallback=rest", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("escalate=doer", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("invoking gemini-4-hydrogen", StringComparison.Ordinal));
     }
 
     [Fact]

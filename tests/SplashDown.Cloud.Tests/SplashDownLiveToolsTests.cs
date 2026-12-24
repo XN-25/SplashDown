@@ -313,5 +313,8 @@ public class SplashDownLiveToolsTests
         Assert.Contains("use focus_window(app) for open windows", instruction, StringComparison.Ordinal);
         Assert.Contains("system_power(action)", instruction, StringComparison.Ordinal);
         Assert.Contains("Win+X", instruction, StringComparison.Ordinal);
+        Assert.Contains("ALWAYS call open_url with the direct search URL", instruction, StringComparison.Ordinal);
+        Assert.Contains("https://www.bing.com/search?q=greenwashing", instruction, StringComparison.Ordinal);
+        Assert.Contains("Only type into an on-page search box", instruction, StringComparison.Ordinal);
     }
 }

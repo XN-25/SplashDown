@@ -807,6 +807,25 @@
                                         </StackPanel>
                                     </Grid>
                                 </Button>
+                                <Border Style="{StaticResource SettingsRowSeparatorStyle}" />
+                                <Button
+                                    x:Name="QuitSplashDownSettingButton"
+                                    AutomationProperties.Name="Quit SplashDown"
+                                    Click="QuitSetting_Click"
+                                    Style="{StaticResource SettingsRowButtonStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock
+                                            Grid.Column="0"
+                                            Opacity="0.9"
+                                            Foreground="{ThemeResource HudRed}"
+                                            Style="{StaticResource SettingsRowLabelStyle}"
+                                            Text="Quit SplashDown" />
+                                    </Grid>
+                                </Button>
                                 </StackPanel>
 
                                 <!-- Inline "Your AI" sub-form inside the settings panel. -->
