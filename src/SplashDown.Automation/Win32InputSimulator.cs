@@ -20,21 +20,76 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
     private static readonly IReadOnlyDictionary<string, ushort> VirtualKeys = BuildVirtualKeyMap();
 
+    private readonly Action<Point> _movePointer;
+    private readonly Action _mouseButtonDown;
+    private readonly Action _mouseButtonUp;
+    private readonly Action<uint, uint> _sendMouseInput;
+
     public Win32InputSimulator()
         : base(new Win32Clipboard())
     {
+        _movePointer = point => SetCursorPos(point.X, point.Y);
+        _mouseButtonDown = () => SendMouseInput(MouseEventLeftDown, 0);
+        _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
+        _sendMouseInput = SendMouseInput;
     }
 
     public Win32InputSimulator(IClipboard clipboard)
         : base(clipboard)
     {
+        _movePointer = point => SetCursorPos(point.X, point.Y);
+        _mouseButtonDown = () => SendMouseInput(MouseEventLeftDown, 0);
+        _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
+        _sendMouseInput = SendMouseInput;
     }
+
+    internal Win32InputSimulator(
+        IClipboard clipboard,
+        Action<Point> movePointer,
+        Action mouseButtonDown,
+        Action mouseButtonUp,
+        Action<uint, uint> sendMouseInput)
+        : base(clipboard)
+    {
+        _movePointer = movePointer ?? throw new ArgumentNullException(nameof(movePointer));
+        _mouseButtonDown = mouseButtonDown ?? throw new ArgumentNullException(nameof(mouseButtonDown));
+        _mouseButtonUp = mouseButtonUp ?? throw new ArgumentNullException(nameof(mouseButtonUp));
+        _sendMouseInput = sendMouseInput ?? throw new ArgumentNullException(nameof(sendMouseInput));
+    }
+
+    /// <summary>
+    /// Optional overlay hook invoked with physical screen pixels and the
+    /// pointer gesture kind ("click", "drag", or "scroll"). Never allowed to
+    /// block or break synthesized input.
+    /// </summary>
+    public Action<int, int, string>? OnPointerAction { get; init; }
 
     public override void Click(Point point)
     {
+        NotifyPointer(point, "click");
         MovePointer(point);
         MouseButtonDown();
         MouseButtonUp();
+    }
+
+    public override void Drag(Point from, Point to, int steps)
+    {
+        var path = DragPath.Build(from, to, steps);
+        NotifyPointer(path[0], "drag");
+        MovePointer(path[0]);
+        MouseButtonDown();
+        try
+        {
+            for (var i = 1; i < path.Count; i++)
+            {
+                NotifyPointer(path[i], "drag");
+                MovePointer(path[i]);
+            }
+        }
+        finally
+        {
+            MouseButtonUp();
+        }
     }
 
     /// <summary>
@@ -82,12 +137,13 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
     public override void Wheel(int delta, Point? at)
     {
-        if (at is not null)
+        if (at is { } point)
         {
-            MovePointer(at.Value);
+            NotifyPointer(point, "scroll");
+            MovePointer(point);
         }
 
-        SendMouseInput(MouseEventWheel, unchecked((uint)delta));
+        _sendMouseInput(MouseEventWheel, unchecked((uint)delta));
     }
 
     public override void SendKeys(string keys)
@@ -125,17 +181,35 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
     protected override void MovePointer(Point point)
     {
-        SetCursorPos(point.X, point.Y);
+        _movePointer(point);
     }
 
     protected override void MouseButtonDown()
     {
-        SendMouseInput(MouseEventLeftDown, 0);
+        _mouseButtonDown();
     }
 
     protected override void MouseButtonUp()
     {
-        SendMouseInput(MouseEventLeftUp, 0);
+        _mouseButtonUp();
+    }
+
+    private void NotifyPointer(Point point, string kind)
+    {
+        var callback = OnPointerAction;
+        if (callback is null)
+        {
+            return;
+        }
+
+        try
+        {
+            callback(point.X, point.Y, kind);
+        }
+        catch
+        {
+            // Overlay feedback is best-effort and must never break input.
+        }
     }
 
     private static void SendMouseInput(uint flags, uint mouseData)

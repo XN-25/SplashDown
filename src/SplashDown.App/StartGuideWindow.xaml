@@ -1087,7 +1087,7 @@
         <!-- Sticky footer -->
         <Border
             Grid.Row="2"
-            Padding="24,12"
+            Padding="24,14,24,16"
             Background="{ThemeResource HudSurface}"
             BorderBrush="{ThemeResource HudHairline}"
             BorderThickness="0,1,0,0">
@@ -1130,7 +1130,7 @@
                     Click="NextButton_Click"
                     Content="Next &#x203A;"
                     CornerRadius="18"
-                    Style="{StaticResource HudGhostButtonStyle}" />
+                    Style="{StaticResource HudAccentButtonStyle}" />
 
                 <Button
                     x:Name="FinishSetupButton"
@@ -1142,7 +1142,7 @@
                     Click="FinishSetupButton_Click"
                     Content="Finish &amp; Launch"
                     CornerRadius="18"
-                    Style="{StaticResource HudAccentButtonStyle}" />
+                    Style="{StaticResource HudGhostButtonStyle}" />
             </Grid>
         </Border>
     </Grid>

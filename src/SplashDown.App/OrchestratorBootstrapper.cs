@@ -199,6 +199,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     private readonly ICloudTransport? _transportOverride;
     private readonly HttpClient _httpClient;
     private readonly IRunLog _runLog;
+    private readonly AiCursorOverlay? _overlay;
 
     private OrchestratorBootstrapper(
         IOrchestrator? inner,
@@ -208,7 +209,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         string? explicitApiKey,
         ICloudTransport? transportOverride,
         HttpClient httpClient,
-        IRunLog runLog)
+        IRunLog runLog,
+        AiCursorOverlay? overlay = null)
     {
         _inner = inner;
         _planner = planner;
@@ -218,6 +220,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         _transportOverride = transportOverride;
         _httpClient = httpClient;
         _runLog = runLog;
+        _overlay = overlay;
     }
 
     public event Action<string>? StatusChanged
@@ -324,9 +327,13 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         var safetyPolicy = new SafetyPolicy();
 
+        // Click-through AI cursor feedback for synthesized pointer actions;
+        // capture-excluded so SplashDown's own screenshots never see it.
+        var overlay = new AiCursorOverlay();
+
         // TODO(S-008b follow-up): Inject production bridge implementations as
         // they become available; the default executor remains safe-fail closed.
-        var executor = new ActionExecutor(new DefaultProcessLauncher());
+        var executor = new ActionExecutor(new DefaultProcessLauncher(), overlay.ShowAction);
 
         // TODO(S-004 follow-up): Replace the placeholder frame source with real
         // target-window sampling when available.
@@ -412,7 +419,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             apiKey,
             transport,
             httpClient,
-            diagnostics);
+            diagnostics,
+            overlay);
     }
 
     /// <summary>
@@ -460,9 +468,24 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         return _inner is null ? Task.CompletedTask : _inner.StartAsync(ct);
     }
 
-    public Task StopAsync()
+    public async Task StopAsync()
     {
-        return _inner is null ? Task.CompletedTask : _inner.StopAsync();
+        try
+        {
+            if (_inner is not null)
+            {
+                await _inner.StopAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            var overlay = _overlay;
+            if (overlay is not null)
+            {
+                overlay.Hide();
+                overlay.Dispose();
+            }
+        }
     }
 
     /// <summary>

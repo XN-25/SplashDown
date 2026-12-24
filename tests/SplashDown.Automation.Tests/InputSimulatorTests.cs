@@ -202,6 +202,84 @@ public class InputSimulatorTests
         Assert.Equal(new Point(800, 600), Assert.Single(simulator.Clicks));
     }
 
+    [Fact]
+    public void Win32InputSimulator_Click_InvokesPointerCallbackWithExactPhysicalPixels()
+    {
+        var events = new List<(int X, int Y, string Kind)>();
+        var moves = new List<Point>();
+        var downs = 0;
+        var ups = 0;
+        var simulator = new Win32InputSimulator(
+            new InMemoryClipboard(),
+            point => moves.Add(point),
+            () => downs++,
+            () => ups++,
+            (_, _) => { })
+        {
+            OnPointerAction = (x, y, kind) => events.Add((x, y, kind))
+        };
+
+        simulator.Click(new Point(641, 482));
+
+        var pointerEvent = Assert.Single(events);
+        Assert.Equal((641, 482, "click"), pointerEvent);
+        Assert.Equal(new Point(641, 482), Assert.Single(moves));
+        Assert.Equal(1, downs);
+        Assert.Equal(1, ups);
+    }
+
+    [Fact]
+    public void Win32InputSimulator_Wheel_InvokesPointerCallbackOnlyWhenPositionPresent()
+    {
+        var events = new List<(int X, int Y, string Kind)>();
+        var moves = new List<Point>();
+        var wheelFlags = new List<uint>();
+        var simulator = new Win32InputSimulator(
+            new InMemoryClipboard(),
+            point => moves.Add(point),
+            () => { },
+            () => { },
+            (_, data) => wheelFlags.Add(data))
+        {
+            OnPointerAction = (x, y, kind) => events.Add((x, y, kind))
+        };
+
+        simulator.Wheel(-120, new Point(300, 420));
+        simulator.Wheel(120, null);
+
+        var pointerEvent = Assert.Single(events);
+        Assert.Equal((300, 420, "scroll"), pointerEvent);
+        Assert.Equal(new Point(300, 420), Assert.Single(moves));
+        Assert.Equal(2, wheelFlags.Count);
+    }
+
+    [Fact]
+    public void Win32InputSimulator_Drag_InvokesPointerCallbackWithExactPixelsAndKind()
+    {
+        var events = new List<(int X, int Y, string Kind)>();
+        var downs = 0;
+        var ups = 0;
+        var simulator = new Win32InputSimulator(
+            new InMemoryClipboard(),
+            _ => { },
+            () => downs++,
+            () => ups++,
+            (_, _) => { })
+        {
+            OnPointerAction = (x, y, kind) => events.Add((x, y, kind))
+        };
+
+        simulator.Drag(new Point(10, 20), new Point(50, 60), steps: 4);
+
+        Assert.NotEmpty(events);
+        Assert.All(events, item => Assert.Equal("drag", item.Kind));
+        Assert.Equal((10, 20, "drag"), events[0]);
+        Assert.Equal((50, 60, "drag"), events[^1]);
+        Assert.Equal(5, events.Count);
+        Assert.Equal(1, downs);
+        Assert.Equal(1, ups);
+    }
+
     private sealed class UnwritableClipboard : IClipboard
     {
         private string? _text;

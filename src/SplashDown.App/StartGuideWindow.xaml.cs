@@ -595,6 +595,31 @@ public sealed partial class StartGuideWindow : Window
                 SectionSubtitleText.Text = "A quick tour before you dive in.";
                 break;
         }
+
+        ApplyFooterHierarchy(section);
+    }
+
+    private void ApplyFooterHierarchy(string section)
+    {
+        var footer = StartGuideFooterStateMachine.ForSection(section);
+        if (NextButton is not null)
+        {
+            NextButton.Visibility = footer.ShowNext ? Visibility.Visible : Visibility.Collapsed;
+            if (RootGrid.Resources[footer.NextIsPrimary
+                    ? "HudAccentButtonStyle"
+                    : "HudGhostButtonStyle"] is Style nextStyle)
+            {
+                NextButton.Style = nextStyle;
+            }
+        }
+
+        if (FinishSetupButton is not null &&
+            RootGrid.Resources[footer.FinishIsPrimary
+                ? "HudAccentButtonStyle"
+                : "HudGhostButtonStyle"] is Style finishStyle)
+        {
+            FinishSetupButton.Style = finishStyle;
+        }
     }
 
     private void NextButton_Click(object sender, RoutedEventArgs e)
@@ -845,4 +870,36 @@ public sealed partial class StartGuideWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+}
+
+/// <summary>
+/// Pure footer button hierarchy for the setup guide. Tabs 1-3 make Next the
+/// single primary accent action while Finish &amp; Launch stays a subtle
+/// secondary button; the final Shortcuts &amp; Startup tab hides Next and
+/// promotes Finish &amp; Launch to primary.
+/// </summary>
+public readonly record struct StartGuideFooterState(
+    bool IsLastTab,
+    bool ShowNext,
+    bool NextIsPrimary,
+    bool FinishIsPrimary);
+
+public static class StartGuideFooterStateMachine
+{
+    public const string FinalSection = "shortcuts";
+
+    public static bool IsLastTab(string? section)
+    {
+        return string.Equals(section?.Trim(), FinalSection, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static StartGuideFooterState ForSection(string? section)
+    {
+        var isLast = IsLastTab(section);
+        return new StartGuideFooterState(
+            IsLastTab: isLast,
+            ShowNext: !isLast,
+            NextIsPrimary: !isLast,
+            FinishIsPrimary: isLast);
+    }
 }

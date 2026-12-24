@@ -46,12 +46,16 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
     private readonly IElementLookup _elementLookup;
     private readonly Func<CanvasRect, MechanismResolver>? _resolverFactory;
 
-    public ActionExecutor(IProcessLauncher processLauncher)
+    public ActionExecutor(
+        IProcessLauncher processLauncher,
+        Action<int, int, string>? onPointerAction = null)
         : this(CreateDefaultResolver(
-            processLauncher ?? throw new ArgumentNullException(nameof(processLauncher))))
+            processLauncher ?? throw new ArgumentNullException(nameof(processLauncher)),
+            onPointerAction: onPointerAction))
     {
         var launcher = processLauncher;
-        _resolverFactory = canvasRect => CreateDefaultResolver(launcher, canvasRect);
+        _resolverFactory = canvasRect =>
+            CreateDefaultResolver(launcher, canvasRect, onPointerAction);
     }
 
     public ActionExecutor(
@@ -288,9 +292,13 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
 
     private static MechanismResolver CreateDefaultResolver(
         IProcessLauncher processLauncher,
-        CanvasRect? canvasRect = null)
+        CanvasRect? canvasRect = null,
+        Action<int, int, string>? onPointerAction = null)
     {
-        var input = new Win32InputSimulator();
+        var input = new Win32InputSimulator
+        {
+            OnPointerAction = onPointerAction
+        };
 
         // Captured frame bounds are physical pixels, so the DPI scale is 1.0.
         var canvas = canvasRect ?? new CanvasRect(0, 0, 1920, 1080);
