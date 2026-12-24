@@ -356,4 +356,111 @@ public class SafetyPolicyTests
 
         Assert.Equal(PolicyDecision.Allowed, result.Decision);
     }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public void Evaluate_VettedSystemPowerAction_ReturnsNeedsConfirmation_NeverAllowed(string action)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = action,
+            Parameters = new Dictionary<string, string> { ["action"] = action }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.NotEqual(PolicyDecision.Allowed, result.Decision);
+        Assert.Equal($"Confirm Windows action: {action}?", result.Reason);
+    }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public void Evaluate_SystemPowerTargetOnly_ReturnsNeedsConfirmation(string action)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = action
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Equal($"Confirm Windows action: {action}?", result.Reason);
+    }
+
+    [Theory]
+    [InlineData("run_shell", "shutdown")]
+    [InlineData("launch_app", "shutdown")]
+    [InlineData("launch_app", "shutdown /s /t 5")]
+    public void Evaluate_ShutdownKeywordOutsideSystemPower_RemainsBlocked(
+        string actionType,
+        string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = actionType,
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_SystemPowerUnknownAction_ReturnsBlocked()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = "hibernate"
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_SystemPowerExtraBlockedParameter_ReturnsBlocked()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = "shutdown",
+            Parameters = new Dictionary<string, string>
+            {
+                ["action"] = "shutdown",
+                ["cmd"] = "format c:"
+            }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_SystemPowerDisagreeingTargetAndParameter_ReturnsBlocked()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "system_power",
+            Target = "shutdown",
+            Parameters = new Dictionary<string, string> { ["action"] = "lock" }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+    }
 }

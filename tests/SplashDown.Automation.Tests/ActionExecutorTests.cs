@@ -278,6 +278,120 @@ public class ActionExecutorTests
         Assert.Contains("Failed to launch", receipt.Message);
     }
 
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public async Task ExecuteAsync_SystemPower_UsesDedicatedInvokerAndRecordsMechanism(string action)
+    {
+        var power = new FakeSystemPowerExecutor();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new SystemPowerInvoker(power) });
+        var executor = new ActionExecutor(resolver);
+        var intent = TestData.Intent(
+            "system_power",
+            action,
+            new Dictionary<string, string> { ["action"] = action });
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=SystemPower", receipt.Message);
+        Assert.Equal(action, Assert.Single(power.Actions));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SystemPowerExecutorFailure_ReturnsFailedReceipt()
+    {
+        var power = new FakeSystemPowerExecutor(shouldSucceed: false);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new SystemPowerInvoker(power) });
+        var executor = new ActionExecutor(resolver);
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("system_power", "lock"));
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Mechanism=SystemPower", receipt.Message);
+        Assert.Equal("lock", Assert.Single(power.Actions));
+    }
+
+    [Fact]
+    public async Task DefaultSystemPowerExecutor_LockAndSleep_UseWin32DelegatesWithoutLauncher()
+    {
+        var launcher = new FakeProcessLauncher();
+        var lockCalls = 0;
+        var sleepCalls = 0;
+        var executor = new DefaultSystemPowerExecutor(
+            launcher,
+            lockWorkstation: () =>
+            {
+                lockCalls++;
+                return true;
+            },
+            suspend: () =>
+            {
+                sleepCalls++;
+                return true;
+            });
+
+        Assert.True(await executor.ExecuteAsync("lock", CancellationToken.None));
+        Assert.True(await executor.ExecuteAsync("sleep", CancellationToken.None));
+
+        Assert.Equal(1, lockCalls);
+        Assert.Equal(1, sleepCalls);
+        Assert.Equal(0, launcher.CallCount);
+    }
+
+    [Theory]
+    [InlineData("restart", "/r")]
+    [InlineData("shutdown", "/s")]
+    public async Task DefaultSystemPowerExecutor_RestartAndShutdown_UseFixedShutdownArgs(
+        string action,
+        string flag)
+    {
+        var launcher = new FakeProcessLauncher();
+        var executor = new DefaultSystemPowerExecutor(
+            launcher,
+            lockWorkstation: () => true,
+            suspend: () => true);
+
+        Assert.True(await executor.ExecuteAsync(action, CancellationToken.None));
+
+        Assert.Equal("shutdown.exe", launcher.LastLaunchedApp);
+        Assert.Equal(new[] { flag, "/t", "5" }, launcher.LaunchedArgLists[^1]);
+    }
+
+    [Fact]
+    public async Task DefaultSystemPowerExecutor_UnknownAction_ReturnsFalseWithoutSideEffects()
+    {
+        var launcher = new FakeProcessLauncher();
+        var lockCalls = 0;
+        var sleepCalls = 0;
+        var executor = new DefaultSystemPowerExecutor(
+            launcher,
+            lockWorkstation: () =>
+            {
+                lockCalls++;
+                return true;
+            },
+            suspend: () =>
+            {
+                sleepCalls++;
+                return true;
+            });
+
+        Assert.False(await executor.ExecuteAsync("hibernate", CancellationToken.None));
+
+        Assert.Equal(0, lockCalls);
+        Assert.Equal(0, sleepCalls);
+        Assert.Equal(0, launcher.CallCount);
+    }
+
     [Fact]
     public async Task ExecuteAsync_InvokerFailure_ReturnsFailedReceiptNotException()
     {

@@ -9,7 +9,8 @@ public enum Mechanism
     Uia,
     Win32Message,
     SynthesizedInput,
-    VisionCoords
+    VisionCoords,
+    SystemPower
 }
 
 /// <summary>
@@ -97,6 +98,12 @@ public sealed class MechanismResolver
     public Mechanism SelectMechanism(SafeCommand command, UIElement? target)
     {
         ArgumentNullException.ThrowIfNull(command);
+
+        // 0. Vetted Windows power actions always use the dedicated invoker.
+        if (command.Kind == SafeCommandKind.SystemPower)
+        {
+            return Mechanism.SystemPower;
+        }
 
         // 1. Direct API / COM path.
         if (_capabilities.ApiOrComAvailable)

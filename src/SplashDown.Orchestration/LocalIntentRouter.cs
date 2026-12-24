@@ -61,6 +61,17 @@ public sealed class LocalIntentRouter : ILocalIntentRouter
         @"^bold\s+the\s+selection$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly IReadOnlyDictionary<string, string> SystemPowerCommands =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["lock my pc"] = "lock",
+            ["lock screen"] = "lock",
+            ["sleep my laptop"] = "sleep",
+            ["restart my pc"] = "restart",
+            ["shutdown my laptop"] = "shutdown",
+            ["shut down my pc"] = "shutdown"
+        };
+
     public bool TryRoute(string command, out IReadOnlyList<ActionIntent> intents)
     {
         intents = Array.Empty<ActionIntent>();
@@ -74,6 +85,23 @@ public sealed class LocalIntentRouter : ILocalIntentRouter
         if (trimmed.Length == 0 || ClauseSeparator.IsMatch(trimmed))
         {
             return false;
+        }
+
+        if (SystemPowerCommands.TryGetValue(trimmed, out var powerAction))
+        {
+            intents = new[]
+            {
+                new ActionIntent
+                {
+                    ActionType = "system_power",
+                    Target = powerAction,
+                    Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["action"] = powerAction
+                    }
+                }
+            };
+            return true;
         }
 
         var match = OpenAppPattern.Match(trimmed);

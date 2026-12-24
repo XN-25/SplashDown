@@ -23,6 +23,12 @@ public class LocalIntentRouterTests
     [InlineData("previous tab", "key_combo", "ctrl+shift+tab")]
     [InlineData("double click", "click_element", "")]
     [InlineData("bold the selection", "key_combo", "ctrl+b")]
+    [InlineData("lock my pc", "system_power", "lock")]
+    [InlineData("lock screen", "system_power", "lock")]
+    [InlineData("sleep my laptop", "system_power", "sleep")]
+    [InlineData("restart my pc", "system_power", "restart")]
+    [InlineData("shutdown my laptop", "system_power", "shutdown")]
+    [InlineData("shut down my pc", "system_power", "shutdown")]
     public void Accepts_CompleteSimpleDirective(
         string command,
         string expectedAction,
@@ -47,6 +53,17 @@ public class LocalIntentRouterTests
         Assert.Equal("12", intent.Parameters["amount"]);
     }
 
+    [Fact]
+    public void SystemPower_RecordsVettedActionParameter()
+    {
+        Assert.True(Router.TryRoute("shutdown my laptop", out var intents));
+
+        var intent = Assert.Single(intents);
+        Assert.Equal("system_power", intent.ActionType);
+        Assert.Equal("shutdown", intent.Target);
+        Assert.Equal("shutdown", intent.Parameters["action"]);
+    }
+
     [Theory]
     [InlineData("open the site and buy tickets")]
     [InlineData("please open notepad then type hi")]
@@ -65,6 +82,9 @@ public class LocalIntentRouterTests
     [InlineData("double click and type")]
     [InlineData("bold the selection then save")]
     [InlineData("type hello")]
+    [InlineData("shutdown now")]
+    [InlineData("lock my pc and open notepad")]
+    [InlineData("restart the computer")]
     [InlineData("")]
     [InlineData("   ")]
     public void Rejects_ClausesUnknownAppsAndBareVerbs(string command)

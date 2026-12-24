@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using SplashDown.Core.Models;
 
 namespace SplashDown.Automation;
@@ -183,6 +184,93 @@ public sealed class VettedLaunchInvoker : IMechanismInvoker
                     false,
                     $"Vetted launch cannot execute '{command.Kind}'.");
         }
+    }
+}
+
+/// <summary>
+/// Mockable Windows power executor. Implementations must never build raw shell
+/// command strings; the default uses Win32 APIs for lock/sleep and fixed
+/// argument arrays for shutdown.exe.
+/// </summary>
+public interface ISystemPowerExecutor
+{
+    Task<bool> ExecuteAsync(string action, CancellationToken ct);
+}
+
+public sealed class DefaultSystemPowerExecutor : ISystemPowerExecutor
+{
+    private readonly IProcessLauncher _launcher;
+    private readonly Func<bool> _lockWorkstation;
+    private readonly Func<bool> _suspend;
+
+    public DefaultSystemPowerExecutor(
+        IProcessLauncher launcher,
+        Func<bool>? lockWorkstation = null,
+        Func<bool>? suspend = null)
+    {
+        _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        _lockWorkstation = lockWorkstation ?? (() => LockWorkStation());
+        _suspend = suspend ?? (() => SetSuspendState(false, false, false));
+    }
+
+    public Task<bool> ExecuteAsync(string action, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return action?.Trim().ToLowerInvariant() switch
+        {
+            "lock" => Task.FromResult(_lockWorkstation()),
+            "sleep" => Task.FromResult(_suspend()),
+            "restart" => _launcher.LaunchAsync("shutdown.exe", new[] { "/r", "/t", "5" }),
+            "shutdown" => _launcher.LaunchAsync("shutdown.exe", new[] { "/s", "/t", "5" }),
+            _ => Task.FromResult(false)
+        };
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool LockWorkStation();
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern bool SetSuspendState(
+        bool hibernate,
+        bool forceCritical,
+        bool disableWakeEvent);
+}
+
+public sealed class SystemPowerInvoker : IMechanismInvoker
+{
+    private readonly ISystemPowerExecutor _executor;
+
+    public SystemPowerInvoker(ISystemPowerExecutor executor)
+    {
+        _executor = executor ?? throw new ArgumentNullException(nameof(executor));
+    }
+
+    public Mechanism Mechanism => Mechanism.SystemPower;
+
+    public async Task<InvocationResult> InvokeAsync(
+        SafeCommand command,
+        UIElement? target,
+        CancellationToken ct)
+    {
+        if (command.Kind != SafeCommandKind.SystemPower)
+        {
+            return new InvocationResult(
+                false,
+                $"System power cannot execute '{command.Kind}'.");
+        }
+
+        var action = command.SystemPowerAction?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (action is not ("lock" or "sleep" or "restart" or "shutdown"))
+        {
+            return new InvocationResult(
+                false,
+                $"Unsupported system power action '{action}'.");
+        }
+
+        var success = await _executor.ExecuteAsync(action, ct).ConfigureAwait(false);
+        return success
+            ? new InvocationResult(true, $"Executed Windows {action}.")
+            : new InvocationResult(false, $"Failed to execute Windows {action}.");
     }
 }
 

@@ -14,12 +14,18 @@ public class OrchestratorFlowTests
             PolicyResult? policy = null,
             FakeExecutor? executor = null,
             FakeWindowProvider? provider = null,
+            IWindowProvider? customProvider = null,
             FakeSettleWatcher? settle = null,
             FakeVerificationService? verification = null,
-            FakeGrounding? grounding = null)
+            FakeGrounding? grounding = null,
+            TimeSpan? minPostActionSettle = null,
+            TimeSpan? launchPollInterval = null,
+            TimeSpan? launchWindowTimeout = null,
+            TimeSpan? launchPaintSettleDelay = null)
         {
             Log = [];
             Hud = new FakeHud();
+            RunLog = new FakeRunLog();
             Provider = provider ?? new FakeWindowProvider(
                 [TestData.Window()],
                 [TestData.Frame([1, 2, 3]), TestData.Frame([4, 5, 6])],
@@ -48,11 +54,17 @@ public class OrchestratorFlowTests
                 Executor,
                 Settle,
                 Verification,
-                Provider);
+                customProvider ?? Provider,
+                runLog: RunLog,
+                minPostActionSettle: minPostActionSettle,
+                launchPollInterval: launchPollInterval,
+                launchWindowTimeout: launchWindowTimeout,
+                launchPaintSettleDelay: launchPaintSettleDelay);
         }
 
         public List<string> Log { get; }
         public FakeHud Hud { get; }
+        public FakeRunLog RunLog { get; }
         public FakeWindowProvider Provider { get; }
         public FakeGrounding Grounding { get; }
         public FakePlanner Planner { get; }
@@ -554,6 +566,172 @@ public class OrchestratorFlowTests
         Assert.False(receipt.Verified);
         Assert.Contains("Pixel diff exceeded", receipt.Error, StringComparison.Ordinal);
         Assert.Single(harness.Verification.Calls);
+    }
+
+    /// <summary>
+    /// Simulates a launch that opens a second window after a configured number
+    /// of settle polls. Before the action only the old window exists.
+    /// </summary>
+    private sealed class LaunchWindowProvider : IWindowProvider, IForegroundWindowSource
+    {
+        public const int OldHwndValue = 0x100;
+        public const int NewHwndValue = 0x200;
+
+        public static readonly IntPtr OldHwnd = new(OldHwndValue);
+        public static readonly IntPtr NewHwnd = new(NewHwndValue);
+        public static readonly byte[] OldBytes = Enumerable.Repeat((byte)0x41, 1024).ToArray();
+        public static readonly byte[] NewBytes = Enumerable.Repeat((byte)0x42, 2048).ToArray();
+
+        public bool ActionStarted { get; set; }
+        public int PollsUntilNewWindow { get; set; } = 1;
+        public int PollsAfterAction { get; private set; }
+        public IntPtr Foreground { get; set; } = OldHwnd;
+
+        public CapturedWindow OldWindow { get; } =
+            new(OldHwnd, "explorer.exe", "Old Window", 0, 0, 640, 480);
+
+        public CapturedWindow NewWindow { get; } =
+            new(NewHwnd, "notepad.exe", "New Window", 0, 0, 640, 480);
+
+        private bool NewWindowVisible =>
+            ActionStarted && PollsAfterAction >= PollsUntilNewWindow;
+
+        public IReadOnlyList<CapturedWindow> Enumerate()
+        {
+            if (!ActionStarted)
+            {
+                return new[] { OldWindow };
+            }
+
+            PollsAfterAction++;
+            if (NewWindowVisible)
+            {
+                Foreground = NewHwnd;
+                return new[] { OldWindow, NewWindow };
+            }
+
+            return new[] { OldWindow };
+        }
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var visible = NewWindowVisible
+                ? new[] { OldWindow, NewWindow }
+                : new[] { OldWindow };
+            var window = visible.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            var bytes = window.Hwnd == NewHwnd ? NewBytes : OldBytes;
+            return new CapturedFrame(
+                bytes,
+                window.X,
+                window.Y,
+                window.Width,
+                window.Height,
+                window.ProcessName);
+        }
+    }
+
+    private static ActionIntent LaunchIntent(string app = "notepad.exe")
+    {
+        return new ActionIntent
+        {
+            ActionType = "launch_app",
+            Target = app,
+            Parameters = new Dictionary<string, string> { ["app"] = app }
+        };
+    }
+
+    [Fact]
+    public async Task LaunchApp_WindowPresence_StopsOnSecondPollWhenPaintedWindowAppears()
+    {
+        var provider = new LaunchWindowProvider { PollsUntilNewWindow = 2 };
+        var executor = new FakeExecutor(
+            handler: (intent, ct) =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.ActionStarted = true;
+                }
+
+                return Task.FromResult(new ActionReceipt
+                {
+                    Status = ActionStatus.Success,
+                    Message = "Mechanism=Test; ok"
+                });
+            });
+        var harness = new Harness(
+            LaunchIntent(),
+            executor: executor,
+            customProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(1),
+            launchPollInterval: TimeSpan.FromMilliseconds(1),
+            launchWindowTimeout: TimeSpan.FromMilliseconds(200),
+            launchPaintSettleDelay: TimeSpan.Zero);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("start notepad");
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.True(receipt.Verified);
+        Assert.Null(receipt.Error);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[settle] launch-window detected", StringComparison.Ordinal) &&
+                    line.Contains("waited=2ms", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("launch-window timeout", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LaunchApp_WindowPresence_TimesOutAndMarksVerificationFailed()
+    {
+        var provider = new LaunchWindowProvider { PollsUntilNewWindow = int.MaxValue };
+        var executor = new FakeExecutor(
+            handler: (intent, ct) =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.ActionStarted = true;
+                }
+
+                return Task.FromResult(new ActionReceipt
+                {
+                    Status = ActionStatus.Success,
+                    Message = "Mechanism=Test; ok"
+                });
+            });
+        var harness = new Harness(
+            LaunchIntent(),
+            executor: executor,
+            customProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(1),
+            launchPollInterval: TimeSpan.FromMilliseconds(1),
+            launchWindowTimeout: TimeSpan.FromMilliseconds(5),
+            launchPaintSettleDelay: TimeSpan.Zero);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("start notepad");
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.False(receipt.Verified);
+        Assert.Equal("Launched app, but no window appeared within 5s.", receipt.Error);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[settle] launch-window timeout", StringComparison.Ordinal) &&
+                    line.Contains("waited=5ms", StringComparison.Ordinal));
     }
 
     [Fact]

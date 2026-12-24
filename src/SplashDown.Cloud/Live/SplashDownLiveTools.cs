@@ -50,6 +50,7 @@ public static class SplashDownLiveTools
             "If the user only says a greeting or asks a pure knowledge/factual question (e.g., \"hi\", \"what is a blackbody\", \"who is Ada Lovelace\", \"explain photosynthesis\", \"define entropy\", \"how does a compass work\") without asking you to open/search/click/type on screen, reply directly in text/voice and call done(answer) — NEVER click a browser search bar or navigate away from the current app/meeting to look something up unless the user explicitly asked you to \"search\" or \"google\" it, and NEVER click or type greetings into an open chat/Copilot/message box on screen. " +
             "For browser or video fullscreen, click the fullscreen button's [tag] or press the f shortcut; F11 only toggles browser chrome and does not fullscreen embedded video players. Do NOT rapidly alternate F11, Escape, and titlebar clicks; after one toggle changes the window size, check the screenshot before pressing another toggle. " +
             "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. " +
+            "For OS power requests (lock, sleep, restart, shutdown), call system_power(action) directly instead of pressing Win+X or navigating the Start menu; the user must still confirm the action. " +
             "The context and every tool reply include openWindows (ProcessName: Title). Check it first: if the app you need is already open, call focus_window(app) to switch to it (for example from Word back to a Stopwatch tab in the browser) instead of calling launch_app again. " +
             "NEVER call launch_app(\"cmd.exe\"), \"powershell.exe\", or \"explorer.exe\" to switch windows/tabs or open URLs — use focus_window(app) for open windows (check openWindows) or open_url(url) for websites. " +
             "NEVER click top-right titlebar profile/account/minimize/close icons to switch apps. To switch to another open app, call focus_window using its title or process name from openWindows (note: a stopwatch/timer is often titled \"Clock\", and tabs may live inside \"msedge\"/\"chrome\"). " +
@@ -222,6 +223,18 @@ public static class SplashDownLiveTools
                     type = "object",
                     properties = new { url = new { type = "string" } },
                     required = new[] { "url" }
+                }),
+            new LiveFunctionDeclaration(
+                "system_power",
+                "Request a Windows power action (lock, sleep, restart, or shutdown). The user must confirm before it runs.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        action = new { type = "string", @enum = new[] { "lock", "sleep", "restart", "shutdown" } }
+                    },
+                    required = new[] { "action" }
                 }),
             new LiveFunctionDeclaration(
                 "consult_planner",
@@ -496,6 +509,23 @@ public static class SplashDownLiveTools
                 }
 
                 return Intent("open_url", url, parameters);
+            }
+
+            case "system_power":
+            {
+                if (!TryString(args, "action", out var action))
+                {
+                    return Invalid("system_power requires action (lock, sleep, restart, or shutdown).");
+                }
+
+                var normalized = action.ToLowerInvariant();
+                if (normalized is not ("lock" or "sleep" or "restart" or "shutdown"))
+                {
+                    return Invalid("system_power action must be lock, sleep, restart, or shutdown.");
+                }
+
+                parameters["action"] = normalized;
+                return Intent("system_power", normalized, parameters);
             }
 
             case "focus_window":

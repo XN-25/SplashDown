@@ -298,6 +298,7 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
         {
             new ApiOrComInvoker(new SystemApiBridge()),
             new VettedLaunchInvoker(processLauncher),
+            new SystemPowerInvoker(new DefaultSystemPowerExecutor(processLauncher)),
             new UiaInvoker(new NoopUiaBridge()),
             new Win32MessageInvoker(new NoopWin32MessageSender()),
             new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas),

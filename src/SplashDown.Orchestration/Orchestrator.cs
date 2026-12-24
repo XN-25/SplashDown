@@ -43,6 +43,9 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _liveCooldown;
     private readonly TimeSpan _minPostActionSettle;
+    private readonly TimeSpan _launchPollInterval;
+    private readonly TimeSpan _launchWindowTimeout;
+    private readonly TimeSpan _launchPaintSettleDelay;
 
     private const int MaxPlannerAttempts = 3;
     private const int MaxSteps = 25;
@@ -59,6 +62,9 @@ public sealed class Orchestrator : IOrchestrator
     private const int MinUsableTargetWidth = 200;
     private const int MinUsableTargetHeight = 150;
     private const int MinUsableTargetCaptureBytes = 1024;
+    private const int MinLaunchedWindowPaintBytes = 2048;
+    private const string LaunchWindowTimeoutMessage =
+        "Launched app, but no window appeared within 5s.";
     private const int MaxLivePlainTextNudges = 2;
     private const int MaxLiveJudgeRejections = 2;
     private const string LivePlainTextNudge =
@@ -71,6 +77,9 @@ public sealed class Orchestrator : IOrchestrator
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan WindowSwitchDelay = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan DefaultLaunchPollInterval = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan DefaultLaunchWindowTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultLaunchPaintSettleDelay = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
@@ -87,6 +96,7 @@ public sealed class Orchestrator : IOrchestrator
     private Task? _loopTask;
     private bool _started;
     private DateTimeOffset _liveCooldownUntil = DateTimeOffset.MinValue;
+    private bool _lastWasShellHotkey;
 
     public Orchestrator(
         IHud hud,
@@ -108,7 +118,10 @@ public sealed class Orchestrator : IOrchestrator
         IGoalJudge? judge = null,
         IRescuePlanner? rescuePlanner = null,
         IAudioPlayer? audioPlayer = null,
-        Func<string>? getSpeakRepliesMode = null)
+        Func<string>? getSpeakRepliesMode = null,
+        TimeSpan? launchPollInterval = null,
+        TimeSpan? launchWindowTimeout = null,
+        TimeSpan? launchPaintSettleDelay = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -141,6 +154,30 @@ public sealed class Orchestrator : IOrchestrator
             throw new ArgumentOutOfRangeException(
                 nameof(minPostActionSettle),
                 "Post-action settle delay must not be negative.");
+        }
+
+        _launchPollInterval = launchPollInterval ?? DefaultLaunchPollInterval;
+        if (_launchPollInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(launchPollInterval),
+                "Launch poll interval must be positive.");
+        }
+
+        _launchWindowTimeout = launchWindowTimeout ?? DefaultLaunchWindowTimeout;
+        if (_launchWindowTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(launchWindowTimeout),
+                "Launch window timeout must be positive.");
+        }
+
+        _launchPaintSettleDelay = launchPaintSettleDelay ?? DefaultLaunchPaintSettleDelay;
+        if (_launchPaintSettleDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(launchPaintSettleDelay),
+                "Launch paint settle delay must not be negative.");
         }
     }
 
@@ -1034,6 +1071,7 @@ public sealed class Orchestrator : IOrchestrator
                             "app") ?? intent.Target)
                     is { } alreadyOpen)
                 {
+                    _lastWasShellHotkey = false;
                     appFocuser.EnsureForeground(alreadyOpen.Hwnd);
                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
                     RetargetTo(alreadyOpen.Hwnd);
@@ -1827,6 +1865,7 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
+                                    _lastWasShellHotkey = false;
                                     if (_windowProvider is IWindowFocuser windowFocuser)
                                     {
                                         windowFocuser.EnsureForeground(matched.Hwnd);
@@ -3366,13 +3405,29 @@ public sealed class Orchestrator : IOrchestrator
             }
         }
 
+        // Snapshot existing windows before a launch-style action so the settle
+        // phase can detect the new (or re-focused) window it opens instead of
+        // sleeping a fixed amount of time.
+        HashSet<IntPtr>? launchSnapshot = null;
+        if (AlwaysRetargetsAfterAction(intent))
+        {
+            launchSnapshot = SnapshotWindowHandles();
+        }
+
+        // A Win-key shell hotkey (Win, Win+X, Win+S, Win+A, Win+I) opens a
+        // shell surface. The immediately following action must not force the
+        // old target window back to the foreground or the shell menu closes.
+        var skipFocusForShellMenu = _lastWasShellHotkey;
+        _lastWasShellHotkey = IsShellHotkey(intent);
+
         ActionReceipt actionReceipt;
         try
         {
             var working = StatusNarrator.For(StatusPhase.Execute);
             _hudAdapter.SetRunning(working);
             RaiseStatus(working);
-            await FocusTargetForInputAsync(intent, targetHwnd, ct).ConfigureAwait(false);
+            await FocusTargetForInputAsync(intent, targetHwnd, ct, skipFocusForShellMenu)
+                .ConfigureAwait(false);
             _runLog?.Log("execute", $"start action={intent.ActionType} target={intent.Target}");
             actionReceipt = await ExecuteAsync(intent, grounding, before, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -3430,6 +3485,7 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         ScreenObservation? observation = null;
+        string? settleFailure = null;
         try
         {
             var checking = StatusNarrator.For(StatusPhase.Settle);
@@ -3440,7 +3496,12 @@ public sealed class Orchestrator : IOrchestrator
                 "settle",
                 $"status={observation?.Status.ToString() ?? "null"} " +
                 $"elapsedMs={observation?.ElapsedMs ?? 0} note=\"{observation?.Note ?? string.Empty}\"");
-            await WaitForPostActionSettleAsync(intent, observation, targetHwnd, ct)
+            settleFailure = await WaitForPostActionSettleAsync(
+                    intent,
+                    observation,
+                    targetHwnd,
+                    launchSnapshot,
+                    ct)
                 .ConfigureAwait(false);
 
             ct.ThrowIfCancellationRequested();
@@ -3542,8 +3603,13 @@ public sealed class Orchestrator : IOrchestrator
             $"action={intent.ActionType} success={verification.Success} " +
             $"reason=\"{verification.Reason ?? string.Empty}\"");
 
+        var verified = verification.Success && settleFailure is null;
         string? error = null;
-        if (!verification.Success)
+        if (settleFailure is not null)
+        {
+            error = settleFailure;
+        }
+        else if (!verification.Success)
         {
             error = string.IsNullOrWhiteSpace(verification.Reason)
                 ? "Verification failed."
@@ -3559,41 +3625,48 @@ public sealed class Orchestrator : IOrchestrator
             ActionStatus.Success,
             mechanism,
             error,
-            verification.Success);
+            verified);
     }
 
-    private async Task WaitForPostActionSettleAsync(
+    private async Task<string?> WaitForPostActionSettleAsync(
         ActionIntent intent,
         ScreenObservation? observation,
         IntPtr targetHwnd,
+        HashSet<IntPtr>? launchSnapshot,
         CancellationToken ct)
     {
-        if (_minPostActionSettle <= TimeSpan.Zero ||
-            (observation?.ElapsedMs ?? 0) >= 150)
+        if (_minPostActionSettle <= TimeSpan.Zero)
         {
-            return;
+            return null;
+        }
+
+        if (AlwaysRetargetsAfterAction(intent))
+        {
+            var appeared = await WaitForLaunchedWindowAsync(
+                    intent,
+                    launchSnapshot ?? new HashSet<IntPtr>(),
+                    ct)
+                .ConfigureAwait(false);
+            return appeared ? null : LaunchWindowTimeoutMessage;
+        }
+
+        if ((observation?.ElapsedMs ?? 0) >= 150)
+        {
+            return null;
         }
 
         // Production's settle watcher has no frame source and returns
         // immediately; give the target app time to repaint before the
-        // re-capture and verification step. Launching an app needs a little
-        // longer before its window exists, so poll for the new foreground
-        // window in ~100ms slices instead of always sleeping the full cap.
-        var launchesApp = AlwaysRetargetsAfterAction(intent);
-        var capMs = launchesApp
-            ? Math.Max(_minPostActionSettle.TotalMilliseconds, 700)
-            : Math.Min(_minPostActionSettle.TotalMilliseconds, 350);
+        // re-capture and verification step. Non-launch actions such as Win+R
+        // poll for the new foreground window in ~100ms slices instead of always
+        // sleeping the full cap.
+        var capMs = Math.Min(_minPostActionSettle.TotalMilliseconds, 350);
         if (capMs <= 0)
         {
-            return;
+            return null;
         }
 
         const double pollMs = 100;
-
-        // A launched app shows a splash window almost immediately, so an
-        // early exit on "new foreground window" would capture a half-loaded
-        // screen. Always give launches at least 500ms to get past the splash.
-        var earlyExitFloorMs = launchesApp ? 500 : 0;
 
         var waitsForNewWindow = MaySwitchTargetWindow(intent);
         var waitedMs = 0d;
@@ -3603,9 +3676,7 @@ public sealed class Orchestrator : IOrchestrator
             var slice = Math.Min(pollMs, capMs - waitedMs);
             await Task.Delay(TimeSpan.FromMilliseconds(slice), ct).ConfigureAwait(false);
             waitedMs += slice;
-            if (waitsForNewWindow &&
-                waitedMs >= earlyExitFloorMs &&
-                HasNewForegroundWindow(targetHwnd))
+            if (waitsForNewWindow && HasNewForegroundWindow(targetHwnd))
             {
                 break;
             }
@@ -3614,6 +3685,182 @@ public sealed class Orchestrator : IOrchestrator
         _runLog?.Log(
             "settle",
             $"post-action wait={waitedMs:0}ms cap={capMs:0}ms action={intent.ActionType}");
+        return null;
+    }
+
+    /// <summary>
+    /// Polls for the window opened by a launch-style action until it produces
+    /// a valid painted frame (at least 2048 bytes), then waits once for the
+    /// initial UI to finish painting. Returns false on timeout.
+    /// </summary>
+    private async Task<bool> WaitForLaunchedWindowAsync(
+        ActionIntent intent,
+        HashSet<IntPtr> snapshot,
+        CancellationToken ct)
+    {
+        var expectedProcess = GetLaunchedProcessName(intent);
+        var pollInterval = _launchPollInterval;
+        var timeout = _launchWindowTimeout;
+        var elapsed = TimeSpan.Zero;
+
+        while (elapsed < timeout)
+        {
+            ct.ThrowIfCancellationRequested();
+            var slice = elapsed + pollInterval > timeout
+                ? timeout - elapsed
+                : pollInterval;
+            await Task.Delay(slice, ct).ConfigureAwait(false);
+            elapsed += slice;
+
+            if (TryFindPaintedLaunchedWindow(snapshot, expectedProcess, out var window))
+            {
+                if (_launchPaintSettleDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(_launchPaintSettleDelay, ct).ConfigureAwait(false);
+                }
+
+                _runLog?.Log(
+                    "settle",
+                    $"launch-window detected hwnd=0x{window!.Hwnd.ToInt64():X} " +
+                    $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
+                return true;
+            }
+        }
+
+        _runLog?.Log(
+            "settle",
+            $"launch-window timeout waited={timeout.TotalMilliseconds:0}ms " +
+            $"action={intent.ActionType}");
+        return false;
+    }
+
+    private bool TryFindPaintedLaunchedWindow(
+        HashSet<IntPtr> snapshot,
+        string? expectedProcess,
+        out CapturedWindow? matched)
+    {
+        matched = null;
+        IReadOnlyList<CapturedWindow> windows;
+        try
+        {
+            windows = _windowProvider.Enumerate() ?? Array.Empty<CapturedWindow>();
+        }
+        catch
+        {
+            return false;
+        }
+
+        foreach (var window in windows)
+        {
+            if (window is null ||
+                _exclusion.IsExcluded(window) ||
+                window.Width < MinUsableTargetWidth ||
+                window.Height < MinUsableTargetHeight)
+            {
+                continue;
+            }
+
+            var isNew = !snapshot.Contains(window.Hwnd);
+            var matchesProcess = expectedProcess is not null &&
+                                 ProcessNamesMatch(window.ProcessName, expectedProcess);
+            if (!isNew && !matchesProcess)
+            {
+                continue;
+            }
+
+            CapturedFrame? frame;
+            try
+            {
+                frame = _windowProvider.CaptureTarget(candidate =>
+                    candidate.Hwnd == window.Hwnd && !_exclusion.IsExcluded(candidate));
+            }
+            catch
+            {
+                frame = null;
+            }
+
+            if (frame is not null &&
+                frame.PngBytes is { Length: >= MinLaunchedWindowPaintBytes })
+            {
+                matched = window;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private HashSet<IntPtr> SnapshotWindowHandles()
+    {
+        var handles = new HashSet<IntPtr>();
+        try
+        {
+            var windows = _windowProvider.Enumerate();
+            if (windows is not null)
+            {
+                foreach (var window in windows)
+                {
+                    if (window is not null)
+                    {
+                        handles.Add(window.Hwnd);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Treat an unreadable window list as empty so detection still
+            // works; a failure here must never break action execution.
+        }
+
+        return handles;
+    }
+
+    private static string? GetLaunchedProcessName(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action != "launch_app")
+        {
+            return null;
+        }
+
+        var app = GetParameter(
+            intent.Parameters ?? new Dictionary<string, string>(),
+            "app") ?? intent.Target;
+        if (string.IsNullOrWhiteSpace(app))
+        {
+            return null;
+        }
+
+        var trimmed = app.Trim();
+        var lastSlash = trimmed.LastIndexOfAny(['\\', '/']);
+        if (lastSlash >= 0)
+        {
+            trimmed = trimmed[(lastSlash + 1)..];
+        }
+
+        if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^4];
+        }
+
+        return trimmed.Length > 0 ? trimmed : null;
+    }
+
+    private static bool ProcessNamesMatch(string? windowProcess, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(windowProcess))
+        {
+            return false;
+        }
+
+        var actual = windowProcess.Trim();
+        if (actual.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            actual = actual[..^4];
+        }
+
+        return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private bool HasNewForegroundWindow(IntPtr previousHwnd)
@@ -3851,9 +4098,11 @@ public sealed class Orchestrator : IOrchestrator
     private async Task FocusTargetForInputAsync(
         ActionIntent intent,
         IntPtr targetHwnd,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool skipFocus = false)
     {
-        if (targetHwnd == IntPtr.Zero ||
+        if (skipFocus ||
+            targetHwnd == IntPtr.Zero ||
             _windowProvider is not IWindowFocuser focuser ||
             !NeedsTargetFocus(intent))
         {
@@ -3900,6 +4149,27 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return string.IsNullOrWhiteSpace(intent.Target);
+    }
+
+    /// <summary>
+    /// Win, Win+X, Win+S, Win+A, Win+I, etc. open a shell surface (Start menu,
+    /// Quick Link menu, Search, Action Center, Settings). A following action
+    /// must leave focus there instead of yanking the old target forward.
+    /// </summary>
+    private static bool IsShellHotkey(ActionIntent intent)
+    {
+        if (!string.Equals(
+                intent.ActionType?.Trim(),
+                "key_combo",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var keys = GetParameter(
+                intent.Parameters ?? new Dictionary<string, string>(),
+                "keys") ?? intent.Target ?? string.Empty;
+        return keys.Trim().StartsWith("win", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

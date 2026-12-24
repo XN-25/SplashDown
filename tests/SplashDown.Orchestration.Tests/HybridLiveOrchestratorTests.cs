@@ -215,7 +215,7 @@ public class HybridLiveOrchestratorTests
 
         private static byte[] Pad(byte[] marker)
         {
-            var payload = new byte[1024];
+            var payload = new byte[2048];
             marker.CopyTo(payload, 0);
             return payload;
         }
@@ -1460,7 +1460,7 @@ public class HybridLiveOrchestratorTests
             new(TerminalHwnd, "WindowsTerminal.exe", "Terminal", 0, 0, 640, 480)
         ];
 
-        public IntPtr Foreground { get; private set; } = MainHwnd;
+        public IntPtr Foreground { get; set; } = MainHwnd;
 
         public List<IntPtr> Focused { get; } = [];
 
@@ -1612,6 +1612,40 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("focus-existing app=notepad.exe", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ShellHotkeyWinX_NextActionDoesNotForceOldTargetForeground()
+    {
+        var provider = new FocusableWindowProvider();
+        var shellHwnd = new IntPtr(0x500);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (string.Equals(intent.ActionType, "key_combo", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The Win+X shell menu took foreground away from the old target.
+                    provider.Foreground = shellHwnd;
+                }
+            });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("key_combo", """{"keys":"win+x"}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.5,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the quick link menu and click shutdown");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.Empty(provider.Focused);
     }
 
     private static LiveServerContentEvent Narration(string text)
@@ -2410,8 +2444,11 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains(
-                "[settle] post-action wait=500ms cap=700ms action=launch_app",
+                "[settle] launch-window detected hwnd=0x200 waited=150ms action=launch_app",
                 StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[settle] launch-window timeout", StringComparison.Ordinal));
     }
 
     [Fact]

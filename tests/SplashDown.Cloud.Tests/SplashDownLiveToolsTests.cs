@@ -20,12 +20,29 @@ public class SplashDownLiveToolsTests
     [InlineData("drag", """{"fromX":0,"fromY":0,"toX":1,"toY":1}""", "drag")]
     [InlineData("launch_app", """{"app":"notepad.exe"}""", "launch_app")]
     [InlineData("open_url", """{"url":"https://example.com"}""", "open_url")]
+    [InlineData("system_power", """{"action":"lock"}""", "system_power")]
     public void MapsAllSafeCatalogTools(string tool, string args, string expectedAction)
     {
         var mapped = SplashDownLiveTools.MapToolCall(Call(tool, args));
 
         Assert.Equal(LiveToolActionKind.ExecuteIntent, mapped.Kind);
         Assert.Equal(expectedAction, mapped.Intent!.ActionType);
+    }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public void MapsSystemPowerAction(string action)
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("system_power", $$"""{"action":"{{action}}"}"""));
+
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, mapped.Kind);
+        Assert.Equal("system_power", mapped.Intent!.ActionType);
+        Assert.Equal(action, mapped.Intent.Target);
+        Assert.Equal(action, mapped.Intent.Parameters["action"]);
     }
 
     [Fact]
@@ -180,6 +197,8 @@ public class SplashDownLiveToolsTests
     [InlineData("drag", """{"fromX":0,"fromY":0}""")]
     [InlineData("launch_app", """{}""")]
     [InlineData("open_url", """{}""")]
+    [InlineData("system_power", """{}""")]
+    [InlineData("system_power", """{"action":"hibernate"}""")]
     [InlineData("click_tag", """{}""")]
     [InlineData("type_into_tag", """{"tag":1}""")]
     [InlineData("type_into_tag", """{"tag":0,"text":"hi"}""")]
@@ -262,7 +281,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(15, tools.Count);
+        Assert.Equal(16, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
@@ -270,6 +289,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "type_at_coords");
         Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
+        Assert.Contains(tools, tool => tool.Name == "system_power");
         Assert.Contains(tools, tool => tool.Name == "done");
         Assert.Contains(tools, tool => tool.Name == "cannot_do");
 
@@ -291,5 +311,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains("replace_text", instruction, StringComparison.Ordinal);
         Assert.Contains("NEVER call launch_app(\"cmd.exe\")", instruction, StringComparison.Ordinal);
         Assert.Contains("use focus_window(app) for open windows", instruction, StringComparison.Ordinal);
+        Assert.Contains("system_power(action)", instruction, StringComparison.Ordinal);
+        Assert.Contains("Win+X", instruction, StringComparison.Ordinal);
     }
 }

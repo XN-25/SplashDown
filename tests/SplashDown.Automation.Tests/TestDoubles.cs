@@ -35,6 +35,24 @@ internal sealed class FakeProcessLauncher : IProcessLauncher
     }
 }
 
+internal sealed class FakeSystemPowerExecutor : ISystemPowerExecutor
+{
+    private readonly bool _shouldSucceed;
+
+    public FakeSystemPowerExecutor(bool shouldSucceed = true)
+    {
+        _shouldSucceed = shouldSucceed;
+    }
+
+    public List<string> Actions { get; } = [];
+
+    public Task<bool> ExecuteAsync(string action, CancellationToken ct)
+    {
+        Actions.Add(action);
+        return Task.FromResult(_shouldSucceed);
+    }
+}
+
 internal sealed class FakeClipboard : IClipboard
 {
     private string? _text;

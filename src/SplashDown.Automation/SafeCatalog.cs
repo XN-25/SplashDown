@@ -15,7 +15,8 @@ public enum SafeCommandKind
     UiType,
     Scroll,
     Drag,
-    KeyCombo
+    KeyCombo,
+    SystemPower
 }
 
 /// <summary>
@@ -64,6 +65,9 @@ public sealed record SafeCommand
 
     // KeyCombo
     public IReadOnlyList<string> Keys { get; init; } = Array.Empty<string>();
+
+    // SystemPower: lock, sleep, restart, or shutdown.
+    public string SystemPowerAction { get; init; } = string.Empty;
 }
 
 /// <summary>
@@ -89,6 +93,14 @@ public sealed class SafeCatalog
         "down",
         "left",
         "right"
+    };
+
+    private static readonly HashSet<string> SystemPowerActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "lock",
+        "sleep",
+        "restart",
+        "shutdown"
     };
 
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -144,6 +156,8 @@ public sealed class SafeCatalog
                 return TryResolveDrag(intent, out command);
             case "key_combo":
                 return TryResolveKeyCombo(intent, out command);
+            case "system_power":
+                return TryResolveSystemPower(intent, out command);
             default:
                 // run_shell / shell / powershell / cmd / terminal / anything
                 // unknown fails closed.
@@ -528,6 +542,49 @@ public sealed class SafeCatalog
         {
             Kind = SafeCommandKind.KeyCombo,
             Keys = keys
+        };
+        return true;
+    }
+
+    private static bool TryResolveSystemPower(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var paramAction = GetParam(intent, "action")?.Trim();
+        var targetAction = intent.Target?.Trim();
+
+        // Both fields are accepted, but if both are present they must agree.
+        if (!string.IsNullOrEmpty(paramAction) &&
+            !string.IsNullOrEmpty(targetAction) &&
+            !string.Equals(paramAction, targetAction, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var action = (string.IsNullOrEmpty(paramAction) ? targetAction : paramAction)
+            ?.ToLowerInvariant() ?? string.Empty;
+        if (!SystemPowerActions.Contains(action))
+        {
+            return false;
+        }
+
+        // Only the single vetted action field is allowed; any extra parameter
+        // fails closed.
+        if (intent.Parameters is not null)
+        {
+            foreach (var key in intent.Parameters.Keys)
+            {
+                if (!string.Equals(key, "action", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.SystemPower,
+            SystemPowerAction = action
         };
         return true;
     }

@@ -86,6 +86,14 @@ public partial class SafetyPolicy : ISafetyPolicy
         "ctrl+shift+w"
     };
 
+    private static readonly HashSet<string> VettedSystemPowerActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "lock",
+        "sleep",
+        "restart",
+        "shutdown"
+    };
+
     public PolicyResult Evaluate(ActionIntent intent)
     {
         return Evaluate(intent, resolvedTargetName: null, visibleTextHints: null);
@@ -102,6 +110,17 @@ public partial class SafetyPolicy : ISafetyPolicy
         IReadOnlyList<string>? visibleTextHints = null)
     {
         ArgumentNullException.ThrowIfNull(intent);
+
+        // 0. Vetted Windows power actions are confirmation-gated, never
+        // allowed outright. "shutdown" stays a blocked keyword for every other
+        // action type and for any non-vetted field.
+        if (string.Equals(
+                intent.ActionType?.Trim(),
+                "system_power",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return EvaluateSystemPower(intent, resolvedTargetName);
+        }
 
         // 1. Blocked keywords. Conservative substring scan across every field,
         // including ActionType: a blocked action must fail closed.
@@ -234,6 +253,106 @@ public partial class SafetyPolicy : ISafetyPolicy
             Decision = PolicyDecision.Allowed,
             Reason = "Action passed safety policy."
         };
+    }
+
+    private static PolicyResult EvaluateSystemPower(ActionIntent intent, string? resolvedTargetName)
+    {
+        var paramAction = GetParameter(intent.Parameters, "action")?.Trim();
+        var targetAction = intent.Target?.Trim();
+        if (!string.IsNullOrEmpty(paramAction) &&
+            !string.IsNullOrEmpty(targetAction) &&
+            !string.Equals(paramAction, targetAction, StringComparison.OrdinalIgnoreCase))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.Blocked,
+                Reason = "Blocked: system power target and action parameter disagree."
+            };
+        }
+
+        var action = (string.IsNullOrEmpty(paramAction) ? targetAction : paramAction)
+            ?.ToLowerInvariant() ?? string.Empty;
+        if (!VettedSystemPowerActions.Contains(action))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.Blocked,
+                Reason = $"Blocked: unsupported system power action '{action}'."
+            };
+        }
+
+        // Scan every field except the single vetted action value itself.
+        if (TryFindBlockedKeyword(intent.ActionType, out var keyword))
+        {
+            return BlockedKeyword(keyword);
+        }
+
+        if (!string.Equals(targetAction, action, StringComparison.OrdinalIgnoreCase) &&
+            TryFindBlockedKeyword(intent.Target, out keyword))
+        {
+            return BlockedKeyword(keyword);
+        }
+
+        if (intent.Parameters is not null)
+        {
+            foreach (var pair in intent.Parameters)
+            {
+                if (TryFindBlockedKeyword(pair.Key, out keyword))
+                {
+                    return BlockedKeyword(keyword);
+                }
+
+                if (!string.Equals(pair.Key, "action", StringComparison.OrdinalIgnoreCase) &&
+                    TryFindBlockedKeyword(pair.Value, out keyword))
+                {
+                    return BlockedKeyword(keyword);
+                }
+            }
+        }
+
+        if (TryFindBlockedKeyword(resolvedTargetName, out keyword))
+        {
+            return new PolicyResult
+            {
+                Decision = PolicyDecision.Blocked,
+                Reason = $"Blocked due to prohibited keyword '{keyword}' in '{resolvedTargetName}'."
+            };
+        }
+
+        return new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = $"Confirm Windows action: {action}?"
+        };
+    }
+
+    private static PolicyResult BlockedKeyword(string keyword)
+    {
+        return new PolicyResult
+        {
+            Decision = PolicyDecision.Blocked,
+            Reason = $"Blocked due to prohibited keyword '{keyword}'."
+        };
+    }
+
+    private static bool TryFindBlockedKeyword(string? value, out string keyword)
+    {
+        keyword = string.Empty;
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        foreach (var candidate in BlockedKeywords)
+        {
+            if (value.Contains(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                keyword = candidate;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsClickOrActivationPress(ActionIntent intent)

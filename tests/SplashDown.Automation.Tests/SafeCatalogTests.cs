@@ -442,4 +442,75 @@ public class SafeCatalogTests
 
         Assert.False(_catalog.TryResolve(intent, out _));
     }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public void TryResolve_SystemPower_ValidVettedAction_Resolves(string action)
+    {
+        var intent = TestData.Intent(
+            "system_power",
+            action,
+            new Dictionary<string, string> { ["action"] = action });
+
+        var resolved = _catalog.TryResolve(intent, out var command);
+
+        Assert.True(resolved);
+        Assert.Equal(SafeCommandKind.SystemPower, command.Kind);
+        Assert.Equal(action, command.SystemPowerAction);
+    }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("sleep")]
+    [InlineData("restart")]
+    [InlineData("shutdown")]
+    public void TryResolve_SystemPower_TargetOnly_Resolves(string action)
+    {
+        var resolved = _catalog.TryResolve(
+            TestData.Intent("system_power", action),
+            out var command);
+
+        Assert.True(resolved);
+        Assert.Equal(SafeCommandKind.SystemPower, command.Kind);
+        Assert.Equal(action, command.SystemPowerAction);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("hibernate")]
+    [InlineData("shutdown /s")]
+    [InlineData("format c:")]
+    public void TryResolve_SystemPower_UnknownAction_FailsClosed(string action)
+    {
+        var intent = TestData.Intent(
+            "system_power",
+            action,
+            new Dictionary<string, string> { ["action"] = action });
+
+        Assert.False(_catalog.TryResolve(intent, out var command));
+        Assert.Null(command);
+    }
+
+    [Fact]
+    public void TryResolve_SystemPower_RejectsExtraParameterAndDisagreement()
+    {
+        var extra = TestData.Intent(
+            "system_power",
+            "shutdown",
+            new Dictionary<string, string>
+            {
+                ["action"] = "shutdown",
+                ["cmd"] = "shutdown /s /t 0"
+            });
+        Assert.False(_catalog.TryResolve(extra, out _));
+
+        var disagree = TestData.Intent(
+            "system_power",
+            "shutdown",
+            new Dictionary<string, string> { ["action"] = "lock" });
+        Assert.False(_catalog.TryResolve(disagree, out _));
+    }
 }
