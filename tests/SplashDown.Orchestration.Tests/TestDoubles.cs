@@ -408,7 +408,7 @@ internal sealed class FakeGoalJudge : IGoalJudge
         _default = new GoalJudgment(true, 1d, 0.9d, "Achieved.", WasEvaluated: true);
     }
 
-    public List<(string Goal, byte[] Before, byte[] After, IReadOnlyList<string> History)> Calls { get; } = [];
+    public List<(string Goal, byte[] Before, byte[] After, IReadOnlyList<string> History, string? AssistantAnswer)> Calls { get; } = [];
 
     public List<IReadOnlyList<JudgeEvidenceFrame>> MilestoneCalls { get; } = [];
 
@@ -420,11 +420,12 @@ internal sealed class FakeGoalJudge : IGoalJudge
         byte[] afterImage,
         IReadOnlyList<string>? history,
         IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         MilestoneCalls.Add(
             milestoneFrames?.ToList() ?? new List<JudgeEvidenceFrame>());
-        return VerifyGoalAsync(goal, beforeImage, afterImage, history, ct);
+        return VerifyGoalAsync(goal, beforeImage, afterImage, history, ct, assistantAnswer);
     }
 
     public Task<GoalJudgment> VerifyGoalAsync(
@@ -432,10 +433,11 @@ internal sealed class FakeGoalJudge : IGoalJudge
         byte[] beforeImage,
         byte[] afterImage,
         IReadOnlyList<string>? history,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         ct.ThrowIfCancellationRequested();
-        Calls.Add((goal, beforeImage, afterImage, history?.ToArray() ?? Array.Empty<string>()));
+        Calls.Add((goal, beforeImage, afterImage, history?.ToArray() ?? Array.Empty<string>(), assistantAnswer));
 
         if (_responder is not null)
         {

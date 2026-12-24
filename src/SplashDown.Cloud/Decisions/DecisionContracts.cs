@@ -42,14 +42,16 @@ public interface IGoalJudge
         CapturedFrame before,
         CapturedFrame after,
         IReadOnlyList<string>? history,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
             before?.PngBytes ?? Array.Empty<byte>(),
             after?.PngBytes ?? Array.Empty<byte>(),
             history,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     /// <summary>
@@ -62,7 +64,8 @@ public interface IGoalJudge
         CapturedFrame after,
         IReadOnlyList<string>? history,
         IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
@@ -70,7 +73,8 @@ public interface IGoalJudge
             after?.PngBytes ?? Array.Empty<byte>(),
             history,
             milestoneFrames,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     Task<GoalJudgment> VerifyGoalAsync(
@@ -78,14 +82,16 @@ public interface IGoalJudge
         byte[] beforeImage,
         byte[] afterImage,
         IReadOnlyList<string>? history,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
             new CapturedFrame(beforeImage ?? Array.Empty<byte>(), 0, 0, 0, 0, string.Empty),
             new CapturedFrame(afterImage ?? Array.Empty<byte>(), 0, 0, 0, 0, string.Empty),
             history,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     /// <summary>
@@ -98,9 +104,16 @@ public interface IGoalJudge
         byte[] afterImage,
         IReadOnlyList<string>? history,
         IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
-        return VerifyGoalAsync(goal, beforeImage, afterImage, history, ct);
+        return VerifyGoalAsync(
+            goal,
+            beforeImage,
+            afterImage,
+            history,
+            ct,
+            assistantAnswer);
     }
 
     Task<TaskDifficulty> ClassifyDifficultyAsync(

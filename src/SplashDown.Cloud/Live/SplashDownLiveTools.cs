@@ -61,6 +61,7 @@ public static class SplashDownLiveTools
             "If a keyboard shortcut did not change the screen, look at the screenshot and click the actual on-screen UI control instead. " +
             "If the target control is not visible on the current view, scroll down before bouncing between tabs, and avoid repeating failed actions. " +
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +
+            "For read/tell/summarize goals (for example read the page, tell me what it says, or summarize this document), put the FULL actual answer inside done(summary) — never just \"Done.\" — and make sure the summary states the real content that is visibly shown on the latest screenshot. " +
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands.";
     }

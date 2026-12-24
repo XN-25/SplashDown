@@ -65,6 +65,7 @@ public sealed class Orchestrator : IOrchestrator
     private const int MinLaunchedWindowPaintBytes = 2048;
     private const string LaunchWindowTimeoutMessage =
         "Launched app, but no window appeared within 5s.";
+    private const string TargetWindowClosedMessage = "Target window closed.";
     private const int MaxLivePlainTextNudges = 2;
     private const int MaxLiveJudgeRejections = 2;
     private const string LivePlainTextNudge =
@@ -73,6 +74,15 @@ public sealed class Orchestrator : IOrchestrator
         "Visual Judge confirmed the goal is NOT visibly achieved on screen yet. Check the updated tags and finish the remaining step(s) or call cannot_do(reason).";
     private const string HardGoalGuidance =
         "[Planner Strategy: complex multi-step goal — check tabs systematically and scroll down before switching]";
+    private static readonly Regex DesktopStartVerbRegex = new(
+        @"\b(?:open|launch|start|run|search|google|bing|browse|visit|lock|sleep|restart|shutdown|shut\s+down|go\s+to)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex KnownDesktopAppRegex = new(
+        @"\b(?:word|notepad|calc|calculator|edge|chrome|paint|explorer|settings|clock)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex ScreenInteractionVerbRegex = new(
+        @"\b(?:click|tap|double-click|right-click|press|type|drag|scroll|select)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
@@ -761,6 +771,15 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     LogCapture("live", initialFrame, initialHwnd);
                 }
+
+                if (liveActive && initialFrame is null && CanStartWithoutWindow(goal))
+                {
+                    initialFrame = EmptyFrame();
+                    initialHwnd = IntPtr.Zero;
+                    _runLog?.Log(
+                        "capture",
+                        $"source=desktop startable=true goal=\"{Truncate(goal, 120)}\"");
+                }
             }
 
             if (liveActive && initialFrame is not null)
@@ -769,7 +788,7 @@ public sealed class Orchestrator : IOrchestrator
                 // classification all overlap, so startup waits for the slowest
                 // leg instead of the sum. The session is per-prompt (never
                 // reused), so audio/context cannot leak into the next prompt.
-                groundingTask = _grounding.GroundAsync(ct);
+                groundingTask = GroundOrEmptyAsync(initialFrame, ct);
                 sessionTask = ConnectLiveSessionAsync(CreateLiveOptions(), ct);
             }
 
@@ -865,11 +884,20 @@ public sealed class Orchestrator : IOrchestrator
 
         if (captured is null)
         {
-            var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
-            _runLog?.Log("result", "status=cannot-see-window");
-            RaiseStatus(cannotSee);
-            _hudAdapter.SetIdle(cannotSee);
-            return new LiveGoalOutcome(LiveGoalResult.TerminalHandled);
+            if (!CanStartWithoutWindow(goal))
+            {
+                var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                _runLog?.Log("result", "status=cannot-see-window");
+                RaiseStatus(cannotSee);
+                _hudAdapter.SetIdle(cannotSee);
+                return new LiveGoalOutcome(LiveGoalResult.TerminalHandled);
+            }
+
+            captured = EmptyFrame();
+            targetHwnd = IntPtr.Zero;
+            _runLog?.Log(
+                "capture",
+                $"source=live-desktop startable=true goal=\"{Truncate(goal, 120)}\"");
         }
 
         var initialFrame = captured;
@@ -878,7 +906,7 @@ public sealed class Orchestrator : IOrchestrator
         {
             var groundings = groundingTask is not null
                 ? await groundingTask.ConfigureAwait(false)
-                : await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                : await GroundOrEmptyAsync(initialFrame, ct).ConfigureAwait(false);
             var initialAnnotated = await SetOfMarksAnnotator
                 .AnnotateToJpegAsync(initialFrame, groundings, ct)
                 .ConfigureAwait(false);
@@ -1087,7 +1115,7 @@ public sealed class Orchestrator : IOrchestrator
                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
                     RetargetTo(alreadyOpen.Hwnd);
 
-                    groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                    groundings = await GroundOrEmptyAsync(latestFrame, ct).ConfigureAwait(false);
                     var (focusedFrame, _) = CaptureTargetWindow(targetHwnd);
                     var focusedUpdated = false;
                     if (focusedFrame is not null)
@@ -1198,6 +1226,28 @@ public sealed class Orchestrator : IOrchestrator
                                 history,
                                 targetHwnd));
                     }
+
+                    var closeLabel = ResolveTargetName(intent, groundings);
+                    var closeIntent =
+                        IsCloseWindowIntent(intent, closeLabel, policy: null) ||
+                        IsTopRightCloseClick(intent, latestFrame) ||
+                        string.Equals(receipt.Error, TargetWindowClosedMessage, StringComparison.Ordinal);
+                    if (closeIntent &&
+                        IsTargetWindowGone(targetHwnd) &&
+                        (!HasOtherUsableWindow(targetHwnd) || !IsMultiStepGoal(goal, difficulty)))
+                    {
+                        _hudAdapter.ShowResult("Done.");
+                        _runLog?.Log("result", "status=live-done reason=window-closed");
+                        var closedDone = StatusNarrator.For(StatusPhase.Success);
+                        RaiseStatus(closedDone);
+                        _hudAdapter.SetIdle(closedDone);
+                        return new LiveIntentResult(
+                            receipt,
+                            new LiveGoalOutcome(
+                                LiveGoalResult.Completed,
+                                history,
+                                targetHwnd));
+                    }
                 }
                 else
                 {
@@ -1237,7 +1287,7 @@ public sealed class Orchestrator : IOrchestrator
                 var (after, afterHwnd) = CaptureTargetWindow(targetHwnd);
                 RetargetTo(afterHwnd);
 
-                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                groundings = await GroundOrEmptyAsync(after ?? latestFrame, ct).ConfigureAwait(false);
                 _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
                 if (after is not null)
                 {
@@ -1405,7 +1455,7 @@ public sealed class Orchestrator : IOrchestrator
 
             async Task<bool> RefreshSpeechJudgeFrameAsync()
             {
-                groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                groundings = await GroundOrEmptyAsync(latestFrame, ct).ConfigureAwait(false);
                 var (freshFrame, freshHwnd) = CaptureTargetWindow(targetHwnd);
                 RetargetTo(freshHwnd);
                 if (freshFrame is not null)
@@ -1521,7 +1571,8 @@ public sealed class Orchestrator : IOrchestrator
                                             latestFrame,
                                             history,
                                             milestoneFrames,
-                                            ct)
+                                            ct,
+                                            turnText)
                                         .ConfigureAwait(false);
                                 }
                                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1704,7 +1755,8 @@ public sealed class Orchestrator : IOrchestrator
                                                     judgeAfter,
                                                     history,
                                                     milestoneFrames,
-                                                    ct)
+                                                    ct,
+                                                    action.Text)
                                                 .ConfigureAwait(false);
                                         }
                                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1760,8 +1812,7 @@ public sealed class Orchestrator : IOrchestrator
                                             // Re-ground and send a fresh annotated
                                             // frame so the model can see the
                                             // missing step(s) before retrying.
-                                            groundings = await _grounding
-                                                .GroundAsync(ct)
+                                            groundings = await GroundOrEmptyAsync(judgeFrame ?? latestFrame, ct)
                                                 .ConfigureAwait(false);
                                             if (judgeFrame is not null)
                                             {
@@ -1830,7 +1881,8 @@ public sealed class Orchestrator : IOrchestrator
                                     var (consultFrame, consultHwnd) = CaptureTargetWindow(targetHwnd);
                                     RetargetTo(consultHwnd);
                                     var consultGrounding =
-                                        await _grounding.GroundAsync(ct).ConfigureAwait(false);
+                                        await GroundOrEmptyAsync(consultFrame ?? latestFrame, ct)
+                                            .ConfigureAwait(false);
                                     var planned = await PlanWithBoundedRetryAsync(
                                             $"{goal}\nLive assistant question: {action.Text}",
                                             consultGrounding,
@@ -2315,9 +2367,14 @@ public sealed class Orchestrator : IOrchestrator
         var windowLines = openWindows is { Count: > 0 }
             ? string.Join('\n', openWindows.Select(window => $"- {window}"))
             : "- none";
+        var isDesktop = frame.PngBytes is null or { Length: 0 };
+        var windowContext = isDesktop
+            ? "Desktop state: no target window is open or capturable (empty desktop). " +
+              "Launch or open the needed app to start; no window screenshot is attached yet."
+            : $"{frame.ProcessName} size={frame.Width}x{frame.Height}";
 
         return $"Goal: {goal}\n" +
-               $"Window process: {frame.ProcessName} size={frame.Width}x{frame.Height}\n" +
+               $"Window context: {windowContext}\n" +
                $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
                $"{windowLines}\n" +
                $"Numbered visual tags on the screenshot ([tag] id|name|controlType):\n" +
@@ -2754,11 +2811,20 @@ public sealed class Orchestrator : IOrchestrator
             LogCapture("plan", captured, hwnd);
             if (captured is null)
             {
-                var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
-                _runLog?.Log("result", "status=cannot-see-window");
-                RaiseStatus(cannotSee);
-                _hudAdapter.SetIdle(cannotSee);
-                return;
+                if (!CanStartWithoutWindow(goal))
+                {
+                    var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                    _runLog?.Log("result", "status=cannot-see-window");
+                    RaiseStatus(cannotSee);
+                    _hudAdapter.SetIdle(cannotSee);
+                    return;
+                }
+
+                captured = EmptyFrame();
+                hwnd = IntPtr.Zero;
+                _runLog?.Log(
+                    "capture",
+                    $"source=rest-desktop startable=true goal=\"{Truncate(goal, 120)}\"");
             }
 
             initialFrame ??= captured;
@@ -2766,7 +2832,7 @@ public sealed class Orchestrator : IOrchestrator
             var groundCopy = StatusNarrator.For(StatusPhase.Ground);
             _hudAdapter.SetRunning(groundCopy);
             RaiseStatus(groundCopy);
-            var groundings = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+            var groundings = await GroundOrEmptyAsync(captured, ct).ConfigureAwait(false);
             _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
             ct.ThrowIfCancellationRequested();
 
@@ -2895,18 +2961,23 @@ public sealed class Orchestrator : IOrchestrator
                     LogCapture("step", nextFrame, nextHwnd);
                     if (nextFrame is null)
                     {
-                        var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
-                        _runLog?.Log("result", "status=cannot-see-window mid-batch");
-                        RaiseStatus(cannotSee);
-                        _hudAdapter.SetIdle(cannotSee);
-                        return;
+                        if (!CanStartWithoutWindow(goal))
+                        {
+                            var cannotSee = StatusNarrator.For(StatusPhase.CannotSeeWindow);
+                            _runLog?.Log("result", "status=cannot-see-window mid-batch");
+                            RaiseStatus(cannotSee);
+                            _hudAdapter.SetIdle(cannotSee);
+                            return;
+                        }
+
+                        nextFrame = EmptyFrame();
+                        nextHwnd = IntPtr.Zero;
                     }
 
                     RememberRestMilestone(targetHwnd, nextHwnd, batchFrame);
                     targetHwnd = nextHwnd;
                     batchFrame = nextFrame;
-                    batchGroundings = await _grounding
-                        .GroundAsync(ct)
+                    batchGroundings = await GroundOrEmptyAsync(batchFrame, ct)
                         .ConfigureAwait(false);
                     _runLog?.Log(
                         "ground",
@@ -3081,6 +3152,23 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
+                var closeLabel = ResolveTargetName(intent, batchGroundings);
+                var closeIntent =
+                    IsCloseWindowIntent(intent, closeLabel, policy: null) ||
+                    IsTopRightCloseClick(intent, batchFrame) ||
+                    string.Equals(receipt.Error, TargetWindowClosedMessage, StringComparison.Ordinal);
+                if (closeIntent &&
+                    IsTargetWindowGone(targetHwnd) &&
+                    (!HasOtherUsableWindow(targetHwnd) || !IsMultiStepGoal(goal)))
+                {
+                    _hudAdapter.ShowResult("Done.");
+                    _runLog?.Log("result", "status=success reason=window-closed");
+                    var closedDone = StatusNarrator.For(StatusPhase.Success);
+                    RaiseStatus(closedDone);
+                    _hudAdapter.SetIdle(closedDone);
+                    return;
+                }
+
                 restFailures = 0;
                 if (MaySwitchTargetWindow(intent) && receipt.Status == ActionStatus.Success)
                 {
@@ -3198,7 +3286,7 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var rescueFrame = fresh ?? frame;
-        var rescueGrounding = await _grounding.GroundAsync(ct).ConfigureAwait(false);
+        var rescueGrounding = await GroundOrEmptyAsync(rescueFrame, ct).ConfigureAwait(false);
         var annotated = await SetOfMarksAnnotator
             .AnnotateToJpegAsync(rescueFrame, rescueGrounding, ct)
             .ConfigureAwait(false);
@@ -3534,6 +3622,36 @@ public sealed class Orchestrator : IOrchestrator
                 mechanism,
                 null,
                 Verified: true);
+        }
+
+        if (IsCloseWindowIntent(intent, ResolveTargetName(intent, grounding), policy))
+        {
+            if (_minPostActionSettle > TimeSpan.Zero)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    _runLog?.Log("window", "close-settle cancelled");
+                    return CancelledReceipt(intent);
+                }
+            }
+
+            if (CaptureTargetWindow(targetHwnd).Frame is null)
+            {
+                _runLog?.Log(
+                    "window",
+                    $"closed action={intent.ActionType} target={intent.Target} " +
+                    $"hwnd=0x{targetHwnd.ToInt64():X}");
+                return new ExecutionReceipt(
+                    intent,
+                    ActionStatus.Success,
+                    mechanism,
+                    TargetWindowClosedMessage,
+                    Verified: true);
+            }
         }
 
         ScreenObservation? observation = null;
@@ -4643,6 +4761,205 @@ public sealed class Orchestrator : IOrchestrator
             "capture",
             $"source={source} success={frame is not null} hwnd=0x{hwnd.ToInt64():X} " +
             $"bytes={frame?.PngBytes?.Length ?? 0}");
+    }
+
+    private Task<IReadOnlyList<UIElement>> GroundOrEmptyAsync(
+        CapturedFrame frame,
+        CancellationToken ct)
+    {
+        if (frame.PngBytes is null or { Length: 0 })
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyList<UIElement>>(Array.Empty<UIElement>());
+        }
+
+        return _grounding.GroundAsync(ct);
+    }
+
+    private static string? ResolveTargetName(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        if (grounding is null || string.IsNullOrWhiteSpace(intent.Target))
+        {
+            return null;
+        }
+
+        return grounding
+            .Where(element => element is not null)
+            .FirstOrDefault(element =>
+                (!string.IsNullOrWhiteSpace(element.Id) &&
+                 string.Equals(element.Id, intent.Target, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(element.Name) &&
+                 string.Equals(element.Name, intent.Target, StringComparison.OrdinalIgnoreCase)))
+            ?.Name;
+    }
+
+    /// <summary>
+    /// True when an intent closes the current window/tab: Alt+F4, Ctrl+W,
+    /// Ctrl+Shift+W, a resolved Close/Exit/Quit target, or a confirmation
+    /// policy reason about closing a window/tab.
+    /// </summary>
+    public static bool IsCloseWindowIntent(
+        ActionIntent intent,
+        string? resolvedTargetName,
+        PolicyResult? policy)
+    {
+        if (intent is null)
+        {
+            return false;
+        }
+
+        if (IsCloseShortcut(intent))
+        {
+            return true;
+        }
+
+        var label = resolvedTargetName?.Trim();
+        if (!string.IsNullOrWhiteSpace(label) &&
+            (label.Equals("close", StringComparison.OrdinalIgnoreCase) ||
+             label.Equals("close window", StringComparison.OrdinalIgnoreCase) ||
+             label.Equals("close tab", StringComparison.OrdinalIgnoreCase) ||
+             label.Equals("exit", StringComparison.OrdinalIgnoreCase) ||
+             label.Equals("quit", StringComparison.OrdinalIgnoreCase) ||
+             Regex.IsMatch(
+                 label,
+                 @"(?<![A-Za-z0-9_])close\s+(?:window|tab)(?![A-Za-z0-9_])",
+                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
+        {
+            return true;
+        }
+
+        if (policy is { Decision: PolicyDecision.NeedsConfirmation } &&
+            !string.IsNullOrWhiteSpace(policy.Reason))
+        {
+            var reason = policy.Reason;
+            var mentionsClose =
+                reason.Contains("closing", StringComparison.OrdinalIgnoreCase) ||
+                reason.Contains("close", StringComparison.OrdinalIgnoreCase);
+            var mentionsWindowOrTab =
+                reason.Contains("window", StringComparison.OrdinalIgnoreCase) ||
+                reason.Contains("tab", StringComparison.OrdinalIgnoreCase);
+            if (mentionsClose && mentionsWindowOrTab)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCloseShortcut(ActionIntent intent)
+    {
+        if (!string.Equals(
+                intent.ActionType?.Trim(),
+                "key_combo",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var rawKeys = GetParameter(
+                intent.Parameters ?? new Dictionary<string, string>(),
+                "keys") ??
+            intent.Target ??
+            string.Empty;
+        var tokens = rawKeys
+            .ToLowerInvariant()
+            .Split(
+                ['+', ',', ' '],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(token => token == "control" ? "ctrl" : token)
+            .OrderBy(token => token, StringComparer.Ordinal)
+            .ToArray();
+        return string.Join('+', tokens) is "alt+f4" or "ctrl+w" or "ctrl+shift+w";
+    }
+
+    private bool IsTargetWindowGone(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var windows = _windowProvider.Enumerate();
+            return windows is null ||
+                   !windows.Any(window =>
+                       window is not null &&
+                       window.Hwnd == targetHwnd &&
+                       !_exclusion.IsExcluded(window));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool HasOtherUsableWindow(IntPtr excludedHwnd)
+    {
+        try
+        {
+            var windows = _windowProvider.Enumerate();
+            return windows is not null &&
+                   windows.Any(window =>
+                       window is not null &&
+                       window.Hwnd != excludedHwnd &&
+                       !_exclusion.IsExcluded(window) &&
+                       window.Width >= MinUsableTargetWidth &&
+                       window.Height >= MinUsableTargetHeight);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsMultiStepGoal(string? goal, TaskDifficulty? difficulty = null)
+    {
+        if (difficulty == TaskDifficulty.Hard)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        return goal.Contains("multi-step", StringComparison.OrdinalIgnoreCase) ||
+               goal.Contains(HardGoalGuidance, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// True when a goal can begin from an empty desktop with no capturable
+    /// window: pure greetings/questions, or requests that clearly launch/open
+    /// an app or shell action. Clicking/typing on an existing screen still
+    /// requires a window.
+    /// </summary>
+    public static bool CanStartWithoutWindow(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        var text = goal.Trim();
+        if (IsPureGreetingOrQuestion(text))
+        {
+            return true;
+        }
+
+        var hasLaunchVerb = DesktopStartVerbRegex.IsMatch(text);
+        var mentionsKnownApp = KnownDesktopAppRegex.IsMatch(text);
+        var hasScreenInteraction = ScreenInteractionVerbRegex.IsMatch(text);
+        if (hasScreenInteraction)
+        {
+            return hasLaunchVerb;
+        }
+
+        return hasLaunchVerb || mentionsKnownApp;
     }
 
     /// <summary>

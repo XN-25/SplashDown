@@ -376,6 +376,16 @@ public class HybridLiveOrchestratorTests
         };
     }
 
+    private static ActionIntent CloseShortcutIntent(string keys = "alt+f4")
+    {
+        return new ActionIntent
+        {
+            ActionType = "key_combo",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string> { ["keys"] = keys }
+        };
+    }
+
     /// <summary>
     /// Encodes a real decodable PNG at a usable window size so capture
     /// validation and Set-of-Marks annotation both exercise their real paths.
@@ -1982,6 +1992,8 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(1, judge.CallsCount);
+        var call = Assert.Single(judge.Calls);
+        Assert.Equal("All done, I typed it", call.AssistantAnswer);
         Assert.Contains("All done, I typed it", harness.Hud.Results);
         Assert.DoesNotContain(
             harness.Live.SentTexts,
@@ -2650,5 +2662,273 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("[settle] post-action wait=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_DoneAfterAction_PassesAssistantAnswerToJudge()
+    {
+        const string answer = "The heading says: Welcome to SplashDown.";
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", $$"""{"summary":"{{answer}}"}""")])
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("read the page heading and tell me what it says");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var call = Assert.Single(judge.Calls);
+        Assert.Equal(answer, call.AssistantAnswer);
+        Assert.Contains(answer, harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ConfirmedClose_TargetGone_CompletesSuccessWithoutJudge()
+    {
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [TestData.Frame([1, 2, 3]), null]);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "key_combo")
+                {
+                    provider.Windows.Clear();
+                }
+            });
+        var settle = new FakeSettleWatcher();
+        var judge = new FakeGoalJudge();
+        var policy = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Requires confirmation before closing a window or tab."
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("key_combo", """{"keys":"alt+f4"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Should not run."}""")])
+            ],
+            policy: policy,
+            executor: executor,
+            judge: judge,
+            windowProvider: provider,
+            settleWatcher: settle);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("close this window");
+
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(policy.Reason, description);
+        Assert.Empty(executor.Intents);
+
+        harness.Hud.RaiseConfirmation(true);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.DoesNotContain("Should not run.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=window-closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RestGoal_ConfirmedClose_TargetGone_CompletesSuccessWithoutJudge()
+    {
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [TestData.Frame([1, 2, 3]), null]);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "key_combo")
+                {
+                    provider.Windows.Clear();
+                }
+            });
+        var settle = new FakeSettleWatcher();
+        var judge = new FakeGoalJudge();
+        var policy = new PolicyResult
+        {
+            Decision = PolicyDecision.NeedsConfirmation,
+            Reason = "Requires confirmation before closing a window or tab."
+        };
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: CloseShortcutIntent("alt+f4"),
+            policy: policy,
+            isLivePreferred: false,
+            executor: executor,
+            judge: judge,
+            windowProvider: provider,
+            settleWatcher: settle);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("close this window");
+
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(policy.Reason, description);
+        Assert.Empty(executor.Intents);
+
+        harness.Hud.RaiseConfirmation(true);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.Equal(0, judge.CallsCount);
+        Assert.Equal(0, settle.Calls);
+        Assert.Empty(harness.Verification.Calls);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=window-closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_EmptyDesktop_OpenWord_StartsWithoutCannotSeeWindow()
+    {
+        var provider = new FakeWindowProvider(
+            Array.Empty<CapturedWindow>(),
+            Array.Empty<CapturedFrame?>());
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Opened Word."}""")])],
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open word");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.DoesNotContain(
+            harness.Hud.IdleStatuses,
+            status => status == StatusNarrator.For(StatusPhase.CannotSeeWindow));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("cannot-see-window", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains("Desktop state", StringComparison.Ordinal));
+        Assert.Empty(harness.Live.SentFrames);
+        Assert.Contains("Opened Word.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_EmptyDesktop_KnowledgeQuestion_StartsWithoutCannotSeeWindow()
+    {
+        const string answer = "A blackbody absorbs all incoming radiation.";
+        var provider = new FakeWindowProvider(
+            Array.Empty<CapturedWindow>(),
+            Array.Empty<CapturedFrame?>());
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", $$"""{"summary":"{{answer}}"}""")])],
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("what is a blackbody");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.DoesNotContain(
+            harness.Hud.IdleStatuses,
+            status => status == StatusNarrator.For(StatusPhase.CannotSeeWindow));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("cannot-see-window", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains("Desktop state", StringComparison.Ordinal));
+        Assert.Empty(harness.Live.SentFrames);
+        Assert.Empty(judge.ClassifiedGoals);
+        var call = Assert.Single(judge.Calls);
+        Assert.Equal(answer, call.AssistantAnswer);
+        Assert.Contains(answer, harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task RestGoal_ClickSave_WithNoWindow_StillReportsCannotSeeWindow()
+    {
+        var provider = new FakeWindowProvider(
+            Array.Empty<CapturedWindow>(),
+            Array.Empty<CapturedFrame?>());
+        var executor = new FakeExecutor();
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            isLivePreferred: false,
+            executor: executor,
+            windowProvider: provider);
+        var cannotSee = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.CannotSeeWindow));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click Save");
+        await cannotSee;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(0, harness.Planner.Calls);
+        Assert.Empty(executor.Executed);
+        Assert.DoesNotContain("Done.", harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("status=cannot-see-window", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CloseWindowIntent_MatchesShortcutsLabelsAndReasons()
+    {
+        Assert.True(Orchestrator.IsCloseWindowIntent(CloseShortcutIntent("alt+f4"), null, null));
+        Assert.True(Orchestrator.IsCloseWindowIntent(CloseShortcutIntent("ctrl+w"), null, null));
+        Assert.True(Orchestrator.IsCloseWindowIntent(CloseShortcutIntent("ctrl+shift+w"), null, null));
+        Assert.True(Orchestrator.IsCloseWindowIntent(CloseShortcutIntent("control+w"), null, null));
+        Assert.True(
+            Orchestrator.IsCloseWindowIntent(
+                new ActionIntent { ActionType = "click", Target = "uia-12" },
+                "Close window",
+                null));
+        Assert.True(
+            Orchestrator.IsCloseWindowIntent(
+                new ActionIntent { ActionType = "click", Target = "btn-quit" },
+                "Quit",
+                null));
+        Assert.True(
+            Orchestrator.IsCloseWindowIntent(
+                new ActionIntent { ActionType = "click_coords", Target = string.Empty },
+                null,
+                new PolicyResult
+                {
+                    Decision = PolicyDecision.NeedsConfirmation,
+                    Reason = "This click targets the window Close (×) button. Confirm before proceeding."
+                }));
+        Assert.False(
+            Orchestrator.IsCloseWindowIntent(TestData.ClickIntent(), "Save", null));
+    }
+
+    [Fact]
+    public void CanStartWithoutWindow_AllowsDesktopStartsAndRejectsExistingScreenClicks()
+    {
+        Assert.True(Orchestrator.CanStartWithoutWindow("open word"));
+        Assert.True(Orchestrator.CanStartWithoutWindow("launch notepad"));
+        Assert.True(Orchestrator.CanStartWithoutWindow("shut down the computer"));
+        Assert.True(Orchestrator.CanStartWithoutWindow("what is a blackbody"));
+        Assert.True(Orchestrator.CanStartWithoutWindow("hi"));
+        Assert.False(Orchestrator.CanStartWithoutWindow("click Save"));
+        Assert.False(Orchestrator.CanStartWithoutWindow("click the save button"));
+        Assert.False(Orchestrator.CanStartWithoutWindow("type hello"));
+        Assert.False(Orchestrator.CanStartWithoutWindow(null));
     }
 }

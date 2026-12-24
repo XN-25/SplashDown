@@ -61,14 +61,16 @@ public sealed class GeminiDecisionClient : IGoalJudge
         CapturedFrame before,
         CapturedFrame after,
         IReadOnlyList<string>? history,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
             before?.PngBytes ?? Array.Empty<byte>(),
             after?.PngBytes ?? Array.Empty<byte>(),
             history,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     public Task<GoalJudgment> VerifyGoalAsync(
@@ -77,7 +79,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
         CapturedFrame after,
         IReadOnlyList<string>? history,
         IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
@@ -85,7 +88,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
             after?.PngBytes ?? Array.Empty<byte>(),
             history,
             milestoneFrames,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     public Task<GoalJudgment> VerifyGoalAsync(
@@ -93,7 +97,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
         byte[] beforeImage,
         byte[] afterImage,
         IReadOnlyList<string>? history,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         return VerifyGoalAsync(
             goal,
@@ -101,7 +106,8 @@ public sealed class GeminiDecisionClient : IGoalJudge
             afterImage,
             history,
             milestoneFrames: null,
-            ct);
+            ct,
+            assistantAnswer);
     }
 
     public async Task<GoalJudgment> VerifyGoalAsync(
@@ -110,15 +116,21 @@ public sealed class GeminiDecisionClient : IGoalJudge
         byte[] afterImage,
         IReadOnlyList<string>? history,
         IReadOnlyList<JudgeEvidenceFrame>? milestoneFrames,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? assistantAnswer = null)
     {
         var historyText = history is { Count: > 0 }
             ? string.Join("; ", history)
             : "(none)";
+        var answerContext = string.IsNullOrWhiteSpace(assistantAnswer)
+            ? string.Empty
+            : $"Assistant answer delivered to user: \"{assistantAnswer.Trim()}\"\n" +
+              "For read, tell, or summarize goals, verify that the assistant answer matches the content visibly shown on the AFTER screenshot; reject answers that contradict or are not supported by the AFTER screenshot.\n";
         var prompt =
             "You are a visual goal judge for a Windows desktop assistant.\n" +
             $"User goal: {goal ?? string.Empty}\n" +
             $"Completed steps: {historyText}\n" +
+            answerContext +
             "Compare the BEFORE screenshot with the AFTER screenshot. " +
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
             "Only score high when the final result is clearly visible, not merely attempted. " +

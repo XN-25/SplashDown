@@ -219,6 +219,61 @@ public class GeminiDecisionClientTests
     }
 
     [Fact]
+    public async Task VerifyGoalAsync_WithAssistantAnswer_IncludesDeliveredAnswerAndReadTellGuidance()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "read the page and tell me the heading",
+            [1, 2],
+            [3, 4],
+            ["click_element btn-heading"],
+            CancellationToken.None,
+            "The heading says: Welcome to SplashDown.");
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var prompt = document.RootElement
+            .GetProperty("input")[0]
+            .GetProperty("text")
+            .GetString();
+        Assert.Contains(
+            "Assistant answer delivered to user: \"The heading says: Welcome to SplashDown.\"",
+            prompt!,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "For read, tell, or summarize goals, verify that the assistant answer matches the content visibly shown on the AFTER screenshot",
+            prompt!,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_WithoutAssistantAnswer_OmitsDeliveredAnswerLine()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "read the page and tell me the heading",
+            [1, 2],
+            [3, 4],
+            null,
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var prompt = document.RootElement
+            .GetProperty("input")[0]
+            .GetProperty("text")
+            .GetString();
+        Assert.DoesNotContain(
+            "Assistant answer delivered to user:",
+            prompt!,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task VerifyGoalAsync_WithMilestoneFrames_IncludesEarlierWindowEvidenceAndMultiAppGuidance()
     {
         var transport = new RecordingTransport(
