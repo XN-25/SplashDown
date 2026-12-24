@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using SplashDown.Cloud;
 using SplashDown.Orchestration;
@@ -34,6 +35,10 @@ public partial class App : Application
 
         _window = new HudWindow(startupRegistration);
         _window.InitializeRunLog(runLog);
+        var hudHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+        runLog.Log(
+            "start",
+            $"screen={GetSystemMetrics(SmCxScreen)}x{GetSystemMetrics(SmCyScreen)} hwndDpi={GetDpiForWindow(hudHwnd)}");
         _window.InitializeSettings(settingsStore);
         _window.InitializeKeyPresence(provider =>
             secrets.TryRead(provider, out var key) && !string.IsNullOrWhiteSpace(key));
@@ -287,4 +292,13 @@ public partial class App : Application
         _secrets = null;
         _startupRegistration = null;
     }
+
+    private const int SmCxScreen = 0;
+    private const int SmCyScreen = 1;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 }

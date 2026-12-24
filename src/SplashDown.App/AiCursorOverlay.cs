@@ -58,9 +58,11 @@ public sealed class AiCursorOverlay : IDisposable
     private readonly AutoResetEvent _suppressAck = new(false);
     private readonly byte[] _pixels = new byte[OverlaySize * OverlaySize * 4];
     private readonly bool _enableNativeWindow;
+    private readonly Action<string>? _diagLog;
 
     private Thread? _thread;
     private bool _disposed;
+    private bool _updateFailureLogged;
     private EffectMode _mode = EffectMode.None;
     private int _x;
     private int _y;
@@ -69,14 +71,17 @@ public sealed class AiCursorOverlay : IDisposable
     private long _lastDragUpdateMs;
 
     public AiCursorOverlay()
-        : this(enableNativeWindow: true)
+        : this(enableNativeWindow: true, diagLog: null)
     {
     }
 
-    internal AiCursorOverlay(bool enableNativeWindow)
+    internal AiCursorOverlay(bool enableNativeWindow, Action<string>? diagLog = null)
     {
         _enableNativeWindow = enableNativeWindow;
+        _diagLog = diagLog;
     }
+
+    internal static int WndClassExStructSize => Marshal.SizeOf<WNDCLASSEX>();
 
     internal int SuppressionDepth
     {
@@ -302,6 +307,29 @@ public sealed class AiCursorOverlay : IDisposable
         }
     }
 
+    private void Log(string message)
+    {
+        try
+        {
+            _diagLog?.Invoke(message);
+        }
+        catch
+        {
+            // Diagnostics must never break overlay rendering.
+        }
+    }
+
+    private void LogUpdateFailureOnce()
+    {
+        if (_updateFailureLogged)
+        {
+            return;
+        }
+
+        _updateFailureLogged = true;
+        Log($"UpdateLayeredWindow failed err={Marshal.GetLastWin32Error()}");
+    }
+
     private void RunLoop()
     {
         OverlayResources? resources = null;
@@ -396,6 +424,7 @@ public sealed class AiCursorOverlay : IDisposable
         catch (Exception ex)
         {
             Debug.WriteLine($"SplashDown overlay loop failed: {ex.GetType().Name}");
+            Log($"loop failed {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -566,8 +595,11 @@ public sealed class AiCursorOverlay : IDisposable
 
         if (!updated)
         {
+            LogUpdateFailureOnce();
             return;
         }
+
+        _updateFailureLogged = false;
 
         // Re-assert topmost z-order and show without activation every frame so
         // newly focused target apps never cover the ripple.
@@ -623,7 +655,7 @@ public sealed class AiCursorOverlay : IDisposable
         }
     }
 
-    private static OverlayResources? CreateResources()
+    private OverlayResources? CreateResources()
     {
         if (!EnsureWindowClass())
         {
@@ -646,6 +678,8 @@ public sealed class AiCursorOverlay : IDisposable
             IntPtr.Zero);
         if (hwnd == IntPtr.Zero)
         {
+            var error = Marshal.GetLastWin32Error();
+            Log($"CreateWindowExW failed err={error}");
             return null;
         }
 
@@ -658,6 +692,8 @@ public sealed class AiCursorOverlay : IDisposable
 
         if (memoryDc == IntPtr.Zero)
         {
+            var error = Marshal.GetLastWin32Error();
+            Log($"CreateCompatibleDC failed err={error}");
             DestroyWindow(hwnd);
             return null;
         }
@@ -685,16 +721,20 @@ public sealed class AiCursorOverlay : IDisposable
             0);
         if (dib == IntPtr.Zero || bits == IntPtr.Zero)
         {
+            var error = Marshal.GetLastWin32Error();
+            Log($"CreateDIBSection failed err={error}");
             DeleteDC(memoryDc);
             DestroyWindow(hwnd);
             return null;
         }
 
         var previous = SelectObject(memoryDc, dib);
+        _updateFailureLogged = false;
+        Log($"created hwnd=0x{hwnd.ToInt64():X} size={OverlaySize}");
         return new OverlayResources(hwnd, memoryDc, dib, previous, bits);
     }
 
-    private static bool EnsureWindowClass()
+    private bool EnsureWindowClass()
     {
         lock (ClassGate)
         {
@@ -706,7 +746,7 @@ public sealed class AiCursorOverlay : IDisposable
             var hInstance = GetModuleHandleW(null);
             var wndClass = new WNDCLASSEX
             {
-                CbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
+                CbSize = (uint)WndClassExStructSize,
                 Style = 0,
                 LpfnWndProc = Marshal.GetFunctionPointerForDelegate(WindowProc),
                 CbClsExtra = 0,
@@ -716,7 +756,8 @@ public sealed class AiCursorOverlay : IDisposable
                 HCursor = IntPtr.Zero,
                 HbrBackground = IntPtr.Zero,
                 LpszMenuName = null,
-                LpszClassName = WindowClassName
+                LpszClassName = WindowClassName,
+                HIconSm = IntPtr.Zero
             };
 
             var atom = RegisterClassExW(ref wndClass);
@@ -725,6 +766,8 @@ public sealed class AiCursorOverlay : IDisposable
                 var error = Marshal.GetLastWin32Error();
                 if (error != ErrorClassAlreadyExists)
                 {
+                    Log(
+                        $"RegisterClassExW failed err={error} cbSize={WndClassExStructSize}");
                     return false;
                 }
             }
@@ -869,6 +912,7 @@ public sealed class AiCursorOverlay : IDisposable
         public string? LpszMenuName;
         [MarshalAs(UnmanagedType.LPWStr)]
         public string LpszClassName;
+        public IntPtr HIconSm;
     }
 
     [StructLayout(LayoutKind.Sequential)]

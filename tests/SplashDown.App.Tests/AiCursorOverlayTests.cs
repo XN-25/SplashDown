@@ -3,6 +3,12 @@ namespace SplashDown.App.Tests;
 public class AiCursorOverlayTests
 {
     [Fact]
+    public void WndClassExStructSize_MatchesNativeLayout()
+    {
+        Assert.Equal(IntPtr.Size == 8 ? 80 : 48, AiCursorOverlay.WndClassExStructSize);
+    }
+
+    [Fact]
     public void SuppressForCapture_IsRefCountedAndIdempotent()
     {
         using var overlay = new AiCursorOverlay(enableNativeWindow: false);

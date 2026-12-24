@@ -315,7 +315,9 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             : null);
 
         // Click-through AI cursor feedback for synthesized pointer actions.
-        var overlay = new AiCursorOverlay();
+        var overlay = new AiCursorOverlay(
+            enableNativeWindow: true,
+            diagLog: message => diagnostics.Log("overlay", message));
 
         var exclusion = new ExclusionList();
         var baseWindowProvider = new Win32WindowProvider(exclusion);
