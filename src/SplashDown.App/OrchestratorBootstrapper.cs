@@ -117,13 +117,17 @@ internal sealed class CapturingWindowProvider : IWindowProvider, IForegroundWind
     private readonly IWindowProvider _inner;
     private readonly IForegroundWindowSource? _foreground;
     private readonly IWindowFocuser? _focuser;
+    private readonly Func<IDisposable>? _suppressForCapture;
     private volatile CapturedFrame? _lastCapturedFrame;
 
-    public CapturingWindowProvider(IWindowProvider inner)
+    public CapturingWindowProvider(
+        IWindowProvider inner,
+        Func<IDisposable>? suppressForCapture = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _foreground = inner as IForegroundWindowSource;
         _focuser = inner as IWindowFocuser;
+        _suppressForCapture = suppressForCapture;
     }
 
     public CapturedFrame? LastCapturedFrame => _lastCapturedFrame;
@@ -135,6 +139,7 @@ internal sealed class CapturingWindowProvider : IWindowProvider, IForegroundWind
 
     public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
     {
+        using var suppression = _suppressForCapture?.Invoke();
         var frame = _inner.CaptureTarget(filter);
         if (frame is not null)
         {
@@ -309,9 +314,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 diagnostics)
             : null);
 
+        // Click-through AI cursor feedback for synthesized pointer actions.
+        var overlay = new AiCursorOverlay();
+
         var exclusion = new ExclusionList();
         var baseWindowProvider = new Win32WindowProvider(exclusion);
-        var windowProvider = new CapturingWindowProvider(baseWindowProvider);
+        var windowProvider = new CapturingWindowProvider(
+            baseWindowProvider,
+            overlay.SuppressForCapture);
 
         var planner = new SwitchablePlanner(
             CreatePlanner(secrets, settings.Settings, apiKey, transport, httpClient, diagnostics),
@@ -326,10 +336,6 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var grounding = new ScreenGroundingServiceAdapter(groundingService);
 
         var safetyPolicy = new SafetyPolicy();
-
-        // Click-through AI cursor feedback for synthesized pointer actions;
-        // capture-excluded so SplashDown's own screenshots never see it.
-        var overlay = new AiCursorOverlay();
 
         // TODO(S-008b follow-up): Inject production bridge implementations as
         // they become available; the default executor remains safe-fail closed.

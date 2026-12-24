@@ -4,21 +4,21 @@ using System.Runtime.InteropServices;
 namespace SplashDown.App;
 
 /// <summary>
-/// Click-through, capture-excluded visual cursor feedback for synthesized
-/// pointer actions. Renders a small layered popup window on its own background
-/// thread using pure Win32 APIs (no OS cursor changes and no extra packages).
-/// The window is marked WDA_EXCLUDEFROMCAPTURE so SplashDown's own screenshots
-/// never include the blue ripple.
+/// Click-through visual cursor feedback for synthesized pointer actions.
+/// Renders a layered popup window on its own background thread using pure
+/// Win32 APIs (no OS cursor changes and no extra packages). The overlay is
+/// hidden around SplashDown screenshots via <see cref="SuppressForCapture"/>
+/// instead of WDA_EXCLUDEFROMCAPTURE, which can make layered windows invisible
+/// on some Windows 11/DWM driver combinations.
 /// </summary>
 public sealed class AiCursorOverlay : IDisposable
 {
-    private const int OverlaySize = 56;
-    private const int RippleDurationMs = 380;
-    private const int DragHoldMs = 380;
-    private const int DragFadeMs = 220;
+    private const int OverlaySize = 88;
+    private const int RippleDurationMs = 550;
+    private const int DragHoldMs = 480;
+    private const int DragFadeMs = 260;
     private const int FrameIntervalMs = 16;
-
-    private const uint WdaExcludeFromCapture = 0x00000011;
+    private const int SuppressAckTimeoutMs = 100;
 
     private const uint WsPopup = 0x80000000;
     private const uint WsExTopmost = 0x00000008;
@@ -27,8 +27,13 @@ public sealed class AiCursorOverlay : IDisposable
     private const uint WsExLayered = 0x00080000;
     private const uint WsExNoActivate = 0x08000000;
 
+    private const uint PmRemove = 0x0001;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpShowWindow = 0x0040;
+
     private const int SwHide = 0;
-    private const int SwShowNoActivate = 4;
     private const uint UlwAlpha = 0x00000002;
     private const byte AcSrcOver = 0x00;
     private const byte AcSrcAlpha = 0x01;
@@ -46,17 +51,43 @@ public sealed class AiCursorOverlay : IDisposable
     private static bool _classRegistered;
     private static readonly WndProcDelegate WindowProc = StaticWindowProc;
 
+    private static readonly IntPtr HwndTopmost = new(-1);
+
     private readonly object _gate = new();
     private readonly AutoResetEvent _wake = new(false);
+    private readonly AutoResetEvent _suppressAck = new(false);
     private readonly byte[] _pixels = new byte[OverlaySize * OverlaySize * 4];
+    private readonly bool _enableNativeWindow;
 
     private Thread? _thread;
     private bool _disposed;
     private EffectMode _mode = EffectMode.None;
     private int _x;
     private int _y;
+    private int _suppressCount;
     private long _effectStartMs;
     private long _lastDragUpdateMs;
+
+    public AiCursorOverlay()
+        : this(enableNativeWindow: true)
+    {
+    }
+
+    internal AiCursorOverlay(bool enableNativeWindow)
+    {
+        _enableNativeWindow = enableNativeWindow;
+    }
+
+    internal int SuppressionDepth
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _suppressCount;
+            }
+        }
+    }
 
     /// <summary>
     /// Shows a pointer gesture at the exact physical screen pixel. Safe to
@@ -113,6 +144,57 @@ public sealed class AiCursorOverlay : IDisposable
         Signal();
     }
 
+    /// <summary>
+    /// Ref-counted capture suppression: hides the overlay window immediately
+    /// for the duration of the returned scope and restores it afterwards.
+    /// Safe and effectively a no-op when no ripple is active.
+    /// </summary>
+    public IDisposable SuppressForCapture()
+    {
+        var waitForHide = false;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return NoOpDisposable.Instance;
+            }
+
+            if (_suppressCount == 0)
+            {
+                try
+                {
+                    _suppressAck.Reset();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Shutting down; suppression is a no-op.
+                }
+            }
+
+            _suppressCount++;
+            waitForHide =
+                _enableNativeWindow &&
+                _mode != EffectMode.None &&
+                _thread is { IsAlive: true };
+        }
+
+        Signal();
+
+        if (waitForHide)
+        {
+            try
+            {
+                _suppressAck.WaitOne(SuppressAckTimeoutMs);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Shutting down; suppression is best-effort.
+            }
+        }
+
+        return new SuppressToken(this);
+    }
+
     public void Dispose()
     {
         Thread? thread;
@@ -143,19 +225,50 @@ public sealed class AiCursorOverlay : IDisposable
 
         if (thread is null || !thread.IsAlive)
         {
-            try
+            DisposeEvent(_wake);
+            DisposeEvent(_suppressAck);
+        }
+    }
+
+    private void ReleaseSuppression()
+    {
+        var signal = false;
+        lock (_gate)
+        {
+            if (_disposed || _suppressCount == 0)
             {
-                _wake.Dispose();
+                return;
             }
-            catch
-            {
-                // Already disposed.
-            }
+
+            _suppressCount--;
+            signal = _suppressCount == 0;
+        }
+
+        if (signal)
+        {
+            Signal();
+        }
+    }
+
+    private static void DisposeEvent(EventWaitHandle handle)
+    {
+        try
+        {
+            handle.Dispose();
+        }
+        catch
+        {
+            // Already disposed.
         }
     }
 
     private void EnsureThreadLocked()
     {
+        if (!_enableNativeWindow)
+        {
+            return;
+        }
+
         if (_thread is not null && _thread.IsAlive)
         {
             return;
@@ -194,6 +307,7 @@ public sealed class AiCursorOverlay : IDisposable
         OverlayResources? resources = null;
         try
         {
+            PumpMessages();
             resources = CreateResources();
             if (resources is null)
             {
@@ -202,9 +316,12 @@ public sealed class AiCursorOverlay : IDisposable
 
             while (true)
             {
+                PumpMessages();
+
                 EffectMode mode;
                 int x;
                 int y;
+                int suppressCount;
                 long startMs;
                 long lastDragMs;
 
@@ -218,14 +335,25 @@ public sealed class AiCursorOverlay : IDisposable
                     mode = _mode;
                     x = _x;
                     y = _y;
+                    suppressCount = _suppressCount;
                     startMs = _effectStartMs;
                     lastDragMs = _lastDragUpdateMs;
+                }
+
+                if (suppressCount > 0)
+                {
+                    HideWindow(resources);
+                    SignalSuppressAck();
+                    PumpMessages();
+                    _wake.WaitOne(FrameIntervalMs);
+                    continue;
                 }
 
                 if (mode == EffectMode.None)
                 {
                     HideWindow(resources);
-                    _wake.WaitOne();
+                    PumpMessages();
+                    _wake.WaitOne(50);
                     continue;
                 }
 
@@ -261,6 +389,7 @@ public sealed class AiCursorOverlay : IDisposable
                     UpdateWindow(resources, x, y);
                 }
 
+                PumpMessages();
                 _wake.WaitOne(FrameIntervalMs);
             }
         }
@@ -308,13 +437,13 @@ public sealed class AiCursorOverlay : IDisposable
     {
         var t = Math.Clamp(elapsedMs / RippleDurationMs, 0d, 1d);
         var ease = 1d - Math.Pow(1d - t, 3d);
-        var radius = 5d + (19d * ease);
-        var thickness = 2.8d - t;
-        var fade = Math.Pow(1d - t, 1.4d) * 0.95d;
-        var dotRadius = 3.4d * (1d - (0.35d * t));
-        var dotFade = 1d - (0.85d * t);
+        var radius = 6d + (32d * ease);
+        var thickness = 4.6d - (1.8d * t);
+        var fade = (1d - (t * t)) * 0.98d;
+        var dotRadius = 5.0d * (1d - (0.25d * t));
+        var dotFade = 1d - (0.55d * t);
 
-        RenderFrame(radius, thickness, fade, dotRadius, dotFade, glowScale: 1d);
+        RenderFrame(radius, thickness, fade, dotRadius, dotFade, glowScale: 1.25d);
     }
 
     private void RenderDrag(double opacity)
@@ -326,12 +455,12 @@ public sealed class AiCursorOverlay : IDisposable
         }
 
         RenderFrame(
-            radius: 14.5d,
-            thickness: 2.4d,
-            fade: opacity * 0.82d,
-            dotRadius: 3.0d,
-            dotFade: opacity * 0.9d,
-            glowScale: 0.75d);
+            radius: 26d,
+            thickness: 3.8d,
+            fade: opacity * 0.95d,
+            dotRadius: 4.5d,
+            dotFade: opacity,
+            glowScale: 1.0d);
     }
 
     private void RenderFrame(
@@ -343,8 +472,8 @@ public sealed class AiCursorOverlay : IDisposable
         double glowScale)
     {
         const double center = OverlaySize / 2d;
-        var haloWidth = 2.1d;
-        var haloStrength = 0.38d * glowScale;
+        var haloWidth = 2.8d;
+        var haloStrength = 0.55d * glowScale;
 
         for (var py = 0; py < OverlaySize; py++)
         {
@@ -435,10 +564,32 @@ public sealed class AiCursorOverlay : IDisposable
             ref blend,
             UlwAlpha);
 
-        if (updated && !resources.Shown)
+        if (!updated)
         {
-            ShowWindow(resources.Hwnd, SwShowNoActivate);
-            resources.Shown = true;
+            return;
+        }
+
+        // Re-assert topmost z-order and show without activation every frame so
+        // newly focused target apps never cover the ripple.
+        SetWindowPos(
+            resources.Hwnd,
+            HwndTopmost,
+            destination.X,
+            destination.Y,
+            OverlaySize,
+            OverlaySize,
+            SwpNoActivate | SwpShowWindow | SwpNoMove | SwpNoSize);
+        resources.Shown = true;
+
+        bool suppressed;
+        lock (_gate)
+        {
+            suppressed = _suppressCount > 0 || _disposed;
+        }
+
+        if (suppressed)
+        {
+            HideWindow(resources);
         }
     }
 
@@ -448,6 +599,27 @@ public sealed class AiCursorOverlay : IDisposable
         {
             ShowWindow(resources.Hwnd, SwHide);
             resources.Shown = false;
+        }
+    }
+
+    private void SignalSuppressAck()
+    {
+        try
+        {
+            _suppressAck.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Shutting down.
+        }
+    }
+
+    private static void PumpMessages()
+    {
+        while (PeekMessageW(out var message, IntPtr.Zero, 0, 0, PmRemove))
+        {
+            TranslateMessage(ref message);
+            DispatchMessageW(ref message);
         }
     }
 
@@ -475,19 +647,6 @@ public sealed class AiCursorOverlay : IDisposable
         if (hwnd == IntPtr.Zero)
         {
             return null;
-        }
-
-        try
-        {
-            if (!SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture))
-            {
-                Debug.WriteLine(
-                    $"SplashDown overlay capture exclusion failed: {Marshal.GetLastWin32Error()}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"SplashDown overlay capture exclusion threw: {ex.GetType().Name}");
         }
 
         var screenDc = GetDC(IntPtr.Zero);
@@ -651,6 +810,41 @@ public sealed class AiCursorOverlay : IDisposable
         }
     }
 
+    private sealed class SuppressToken : IDisposable
+    {
+        private AiCursorOverlay? _owner;
+
+        public SuppressToken(AiCursorOverlay owner)
+        {
+            _owner = owner;
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _owner, null)?.ReleaseSuppression();
+        }
+    }
+
+    private sealed class NoOpDisposable : IDisposable
+    {
+        public static readonly NoOpDisposable Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr Hwnd;
+        public uint Message;
+        public IntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public POINT Point;
+    }
+
     private const string WindowClassName = "SplashDownAiCursorOverlay";
 
     private delegate IntPtr WndProcDelegate(
@@ -757,7 +951,30 @@ public sealed class AiCursorOverlay : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    private static extern bool SetWindowPos(
+        IntPtr hwnd,
+        IntPtr hwndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekMessageW(
+        out MSG message,
+        IntPtr hwnd,
+        uint filterMin,
+        uint filterMax,
+        uint remove);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TranslateMessage(ref MSG message);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref MSG message);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
