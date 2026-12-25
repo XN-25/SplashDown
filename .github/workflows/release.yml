@@ -1,0 +1,128 @@
+name: Release Windows Installer
+
+permissions:
+  contents: write
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (blank uses <Version> from SplashDown.App.csproj)'
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: 'Publish a GitHub Release after building'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore solution
+        run: dotnet restore SplashDown.sln
+
+      - name: Build Release
+        run: dotnet build SplashDown.sln -c Release --no-restore
+
+      - name: Run offline unit tests
+        run: dotnet test SplashDown.sln -c Release --no-build
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+          )
+          $found = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install innosetup failed with exit code $LASTEXITCODE"
+            }
+          } else {
+            Write-Host "Found Inno Setup at $found"
+          }
+
+      - name: Determine release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $ver = "${{ inputs.version }}".Trim().TrimStart('v')
+          } else {
+            [xml]$csproj = Get-Content -Path "src/SplashDown.App/SplashDown.App.csproj" -Raw
+            $ver = ($csproj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1).Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "Could not determine release version."
+          }
+          Write-Host "Resolved release version: $ver"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Package installer, portable zip, checksums, and manifest
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\scripts\publish.ps1 `
+            -Version "${{ steps.ver.outputs.version }}" `
+            -DownloadBaseUrl "https://github.com/${{ github.repository }}/releases/download"
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $expected = @(
+            "dist\SplashDown-Setup-v$ver.exe",
+            "dist\SplashDown-v$ver-win-x64.zip",
+            "dist\SHA256SUMS.txt",
+            "dist\latest.json"
+          )
+          foreach ($path in $expected) {
+            if (-not (Test-Path $path)) {
+              throw "Expected release artifact missing: $path"
+            }
+            $size = (Get-Item $path).Length
+            Write-Host "Verified $path ($size bytes)"
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SplashDown-v${{ steps.ver.outputs.version }}-win-x64
+          path: |
+            dist/SplashDown-Setup-v*.exe
+            dist/SplashDown-v*-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/latest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: SplashDown v${{ steps.ver.outputs.version }}
+          files: |
+            dist/SplashDown-Setup-v*.exe
+            dist/SplashDown-v*-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/latest.json

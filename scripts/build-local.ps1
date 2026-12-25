@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE"
 }
 
-$exePath = Join-Path $outputDir "SplashDown.App.exe"
+$exePath = Join-Path $outputDir "SplashDown.exe"
 if (-not (Test-Path $exePath)) {
     throw "Expected output executable not found: $exePath"
 }

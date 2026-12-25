@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-030 - v0.1.0 Release/Inno Setup packaging, local build script, and SHA-256 auto-updater
+- Phase: S-030b - Rename binary to SplashDown.exe, harden Inno Setup, and add GitHub Actions Release workflow
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 964/964 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
@@ -125,5 +125,7 @@
 
 - S-030: v0.1.0 Release/Inno Setup packaging, local build script, and SHA-256 auto-updater - `SplashDown.App.csproj` sets `<Version>0.1.0</Version>`, `<AssemblyVersion>0.1.0.0</AssemblyVersion>`, and `<FileVersion>0.1.0.0</FileVersion>` (no `PublishSingleFile`). Added per-user `scripts/SplashDown.iss` (`PrivilegesRequired=lowest`, `{localappdata}\Programs\SplashDown`, Start Menu + optional Desktop shortcut, `/DAppVersion` & `/DPublishDir`), `scripts/publish.ps1` (self-contained `win-x64` Release publish, portable `.zip`, optional ISCC `.exe`, `SHA256SUMS.txt`, `latest.json`), `scripts/build-local.ps1` (1-command local publish to `dist\local` with optional `-Launch`), and `docs/INSTALL.md`. Added `AppSettings.DefaultUpdateManifestUrl` / `UpdateManifestUrl`, HTTPS-only `UpdateService` (friendly HTTP 404 copy, normalized version comparison, strict SHA-256 deleting temp file on mismatch, Zip Slip guard, clean `apply-update.ps1` staging), and replaced the pill Settings `More (Version 0.0.1)` row with `Updates` (`v0.1.0`) + `UpdatesPanel` (`Check for updates` + `Download & Install`). Offline tests in `UpdateServiceTests.cs` + `SettingsStoreTests.cs`; build 0 warnings/0 errors; 964/964 tests pass; no new NuGet packages.
 
+- S-030b: Rename binary to `SplashDown.exe`, harden Inno Setup, fix per-user winget ISCC discovery, and add GitHub Actions Release workflow - Added `<AssemblyName>SplashDown</AssemblyName>`, `<Product>SplashDown</Product>`, and `<AssemblyTitle>SplashDown</AssemblyTitle>` to `SplashDown.App.csproj` (keeping `<RootNamespace>SplashDown.App</RootNamespace>`). Updated `UpdateService.cs`, `scripts/SplashDown.iss` (`CloseApplications=yes`, `RestartApplications=yes`, `UninstallDisplayName=SplashDown`, `DefaultGroupName=SplashDown`, `createallsubdirs`, `/DOutputDir`), `scripts/publish.ps1` (also checks `Program Files` and `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe` for per-user winget installs), `scripts/build-local.ps1`, and `docs/INSTALL.md` (`-ExecutionPolicy Bypass` + Actions release guide). Added `.github/workflows/release.yml` (runs Release build + offline tests, ensures Inno Setup 6, packages & verifies all 4 artifacts, uploads workflow artifact, and publishes GitHub Release on `v*` tags or `publish_release=true`). Build 0 warnings/0 errors; 964/964 tests pass; no new NuGet packages.
+
 ## Next Task
-- S-030 complete (v0.1.0 packaging & updater ready).
+- S-030b complete (ready to tag `v0.1.0` when ready to release).

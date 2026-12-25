@@ -7,7 +7,7 @@ SplashDown is a Windows desktop assistant built with WinUI 3 and .NET 8 (self-co
 1. Go to the [SplashDown Releases](https://github.com/XN-25/SplashDown/releases) page.
 2. Download either:
    - **`SplashDown-Setup-v<version>.exe`** (per-user installer; installs to `%LOCALAPPDATA%\Programs\SplashDown`, adds a Start Menu shortcut and optional Desktop shortcut, no admin required), or
-   - **`SplashDown-v<version>-win-x64.zip`** (portable; extract anywhere and run `SplashDown.App.exe`).
+   - **`SplashDown-v<version>-win-x64.zip`** (portable; extract anywhere and run `SplashDown.exe`).
 3. Verify the download against **`SHA256SUMS.txt`** from the same release:
    ```powershell
    Get-FileHash .\SplashDown-Setup-v0.1.0.exe -Algorithm SHA256
@@ -24,15 +24,19 @@ Requires the **.NET 8 SDK** (or newer with .NET 8 targeting) on Windows x64.
 ```powershell
 git clone https://github.com/XN-25/SplashDown.git
 cd SplashDown
-.\scripts\build-local.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
 ```
 
-This publishes a self-contained Release build to `dist\local\SplashDown.App.exe`.
+This publishes a self-contained Release build to `dist\local\SplashDown.exe`.
 Pass `-Launch` to start SplashDown immediately after compiling:
 
 ```powershell
-.\scripts\build-local.ps1 -Launch
+powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Launch
 ```
+
+## Automated GitHub Actions Release
+
+Pushing a `v*` tag (e.g. `v0.1.0`) triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds in Release, runs all offline tests, compiles the Inno Setup installer, verifies all 4 artifacts, uploads them to Actions artifacts, and publishes the GitHub Release (`SplashDown-Setup-vX.Y.Z.exe`, portable `.zip`, `SHA256SUMS.txt`, and `latest.json`). You can also trigger it manually from the Actions tab (`workflow_dispatch`).
 
 ## GitHub Release Checklist
 

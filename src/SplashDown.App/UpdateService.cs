@@ -281,7 +281,7 @@ public sealed class UpdateService
     /// Extracts the verified update into the staging directory, writes
     /// apply-update.ps1, and launches the detached helper that waits for
     /// the current process to exit, copies the staged files over the
-    /// install directory and relaunches SplashDown.App.exe.
+    /// install directory and relaunches SplashDown.exe.
     /// </summary>
     public void StageAndScheduleRestart(string verifiedZipPath, string installDirectory, int currentPid)
     {
@@ -332,7 +332,7 @@ Get-ChildItem -Path $source -Recurse -File | ForEach-Object {
     }
     Copy-Item -Path $_.FullName -Destination $target -Force
 }
-$exe = Join-Path $dest 'SplashDown.App.exe'
+$exe = Join-Path $dest 'SplashDown.exe'
 if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dest }";
         script = script
             .Replace("__PID__", currentPid.ToString(), StringComparison.Ordinal)

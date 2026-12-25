@@ -38,7 +38,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE"
 }
 
-$exePath = Join-Path $publishDir "SplashDown.App.exe"
+$exePath = Join-Path $publishDir "SplashDown.exe"
 $iconInPublish = Join-Path $publishDir "Assets\rocket.ico"
 if (-not (Test-Path $exePath)) {
     throw "Missing published executable: $exePath"
@@ -58,11 +58,17 @@ Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zipPath -Co
 
 $setupExePath = $null
 $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-$isccPath = if ($iscc) { $iscc.Source } elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" } else { $null }
+$isccCandidates = @(
+    $(if ($iscc) { $iscc.Source }),
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+) | Where-Object { $_ -and (Test-Path $_) }
+$isccPath = $isccCandidates | Select-Object -First 1
 
 if ($isccPath) {
     Write-Host "Compiling Inno Setup installer using $isccPath..." -ForegroundColor Cyan
-    & $isccPath "/DAppVersion=$Version" "/DPublishDir=$publishDir" "/DSourceIcon=$iconSource" $issPath
+    & $isccPath "/DAppVersion=$Version" "/DPublishDir=$publishDir" "/DSourceIcon=$iconSource" "/DOutputDir=$distDir" $issPath
     if ($LASTEXITCODE -ne 0) {
         throw "ISCC failed with exit code $LASTEXITCODE"
     }
