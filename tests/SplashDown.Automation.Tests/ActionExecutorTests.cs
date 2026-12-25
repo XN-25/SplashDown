@@ -397,6 +397,7 @@ public class ActionExecutorTests
     {
         var target = TestData.Button();
         var failing = new FakeMechanismInvoker(Mechanism.Uia, success: false);
+        var fallback = new FakeMechanismInvoker(Mechanism.SynthesizedInput, success: false);
         var resolver = new MechanismResolver(
             new FakeUiaProbe(available: true),
             new ExecutionCapabilities(),
@@ -406,7 +407,7 @@ public class ActionExecutorTests
                 new FakeMechanismInvoker(Mechanism.VettedLaunch),
                 failing,
                 new FakeMechanismInvoker(Mechanism.Win32Message),
-                new FakeMechanismInvoker(Mechanism.SynthesizedInput),
+                fallback,
                 new FakeMechanismInvoker(Mechanism.VisionCoords)
             });
         var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
@@ -414,8 +415,114 @@ public class ActionExecutorTests
         var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
 
         Assert.Equal(ActionStatus.Failed, receipt.Status);
-        Assert.Contains("Mechanism=Uia", receipt.Message);
+        Assert.Contains("Mechanism=SynthesizedInput", receipt.Message);
+        Assert.Contains("failed:SynthesizedInput", receipt.Message);
         Assert.Equal(1, failing.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_UiaInvokerFailure_FallsBackToSynthesizedInputAndRecordsMechanism()
+    {
+        var target = TestData.Button();
+        var uia = new FakeMechanismInvoker(Mechanism.Uia, success: false);
+        var fallback = new FakeMechanismInvoker(Mechanism.SynthesizedInput);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                uia,
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                fallback,
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=SynthesizedInput", receipt.Message);
+        Assert.Contains("ok:SynthesizedInput", receipt.Message);
+        Assert.Equal(1, uia.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+        Assert.Same(target, Assert.Single(fallback.Targets));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_Win32MessageFailure_FallsBackToSynthesizedInputAndRecordsMechanism()
+    {
+        var target = TestData.Button();
+        var win32 = new FakeMechanismInvoker(Mechanism.Win32Message, success: false);
+        var fallback = new FakeMechanismInvoker(Mechanism.SynthesizedInput);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(Win32MessageAvailable: true),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                new FakeMechanismInvoker(Mechanism.Uia),
+                win32,
+                fallback,
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("click_element", "btn-submit"));
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=SynthesizedInput", receipt.Message);
+        Assert.Contains("ok:SynthesizedInput", receipt.Message);
+        Assert.Equal(1, win32.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OpenFile_WithVettedPath_OpensThroughVettedLaunch()
+    {
+        var launcher = new FakeProcessLauncher();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new VettedLaunchInvoker(launcher) });
+        var executor = new ActionExecutor(resolver);
+        var path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "nested",
+            "report.pdf");
+        var intent = TestData.Intent(
+            "open_file",
+            path,
+            new Dictionary<string, string> { ["path"] = path });
+
+        var receipt = await executor.ExecuteAsync(intent);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VettedLaunch", receipt.Message);
+        Assert.Equal(path, Assert.Single(launcher.OpenedFiles));
+        Assert.Empty(launcher.LaunchedApps);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OpenFile_OutsideVettedFolders_IsBlockedWithoutLaunching()
+    {
+        var launcher = new FakeProcessLauncher();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[] { new VettedLaunchInvoker(launcher) });
+        var executor = new ActionExecutor(resolver);
+        var path = Path.Combine(Path.GetTempPath(), "report.pdf");
+
+        var receipt = await executor.ExecuteAsync(TestData.Intent("open_file", path));
+
+        Assert.Equal(ActionStatus.Failed, receipt.Status);
+        Assert.Contains("Blocked", receipt.Message);
+        Assert.Empty(launcher.OpenedFiles);
+        Assert.Equal(0, launcher.CallCount);
     }
 
     [Fact]

@@ -42,6 +42,8 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<string>? _getSpeakRepliesMode;
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
+    private readonly IFileLookup _fileLookup;
+    private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
     private readonly TimeSpan _minPostActionSettle;
     private readonly TimeSpan _launchPollInterval;
@@ -138,7 +140,9 @@ public sealed class Orchestrator : IOrchestrator
         TimeSpan? launchPollInterval = null,
         TimeSpan? launchWindowTimeout = null,
         TimeSpan? launchPaintSettleDelay = null,
-        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null)
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null,
+        IFileLookup? fileLookup = null,
+        TimeSpan? turnStallTimeout = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -160,6 +164,15 @@ public sealed class Orchestrator : IOrchestrator
         _getSpeakRepliesMode = getSpeakRepliesMode;
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _fileLookup = fileLookup ?? new LocalFileLookup();
+        _turnStallTimeout = turnStallTimeout ?? TimeSpan.FromSeconds(25);
+        if (_turnStallTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(turnStallTimeout),
+                "Turn stall watchdog timeout must be positive.");
+        }
+
         _liveCooldown = liveCooldown ?? TimeSpan.FromMinutes(5);
         if (_liveCooldown <= TimeSpan.Zero)
         {
@@ -1526,6 +1539,7 @@ public sealed class Orchestrator : IOrchestrator
                 return false;
             }
 
+            var lastTurnProgressUtc = _utcNow();
             while (turns < MaxLiveTurns && events < MaxLiveEvents)
             {
                 events++;
@@ -1583,10 +1597,24 @@ public sealed class Orchestrator : IOrchestrator
                         {
                             // Streaming audio/transcript chunks are partial
                             // pieces of the current turn and must not consume
-                            // the model-turn budget.
+                            // the model-turn budget. If chunks keep arriving
+                            // without any tool call or TurnComplete for longer
+                            // than the turn-stall watchdog, hand off to REST.
+                            var stalledFor = _utcNow() - lastTurnProgressUtc;
+                            if (stalledFor >= _turnStallTimeout)
+                            {
+                                _runLog?.Log(
+                                    "live",
+                                    $"turn stall watchdog elapsed={(int)stalledFor.TotalSeconds}s " +
+                                    $"timeout={(int)_turnStallTimeout.TotalSeconds}s");
+                                return await FinishFallbackAsync("turn stall watchdog")
+                                    .ConfigureAwait(false);
+                            }
+
                             break;
                         }
 
+                        lastTurnProgressUtc = _utcNow();
                         turns++;
                         if (anyActionAttempted)
                         {
@@ -1776,6 +1804,7 @@ public sealed class Orchestrator : IOrchestrator
 
                     case LiveToolCallEvent toolCalls:
                     {
+                        lastTurnProgressUtc = _utcNow();
                         turns++;
                         transcript.Clear();
                         foreach (var call in toolCalls.Calls)
@@ -2014,6 +2043,59 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.FindFiles:
+                                {
+                                    var folder = string.IsNullOrWhiteSpace(action.Folder)
+                                        ? "downloads"
+                                        : action.Folder.Trim().ToLowerInvariant();
+                                    if (folder is not ("downloads" or "documents" or "desktop" or "pictures"))
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "folder must be one of downloads, documents, desktop or pictures."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    IReadOnlyList<FileLookupEntry> entries;
+                                    try
+                                    {
+                                        entries = _fileLookup.Find(folder, action.Text ?? string.Empty) ??
+                                                  Array.Empty<FileLookupEntry>();
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = $"find_files failed: {ex.Message}"
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, new
+                                        {
+                                            ok = true,
+                                            folder,
+                                            query = action.Text ?? string.Empty,
+                                            results = entries.Take(LocalFileLookup.MaxResults).Select(entry => new
+                                            {
+                                                name = entry.Name,
+                                                path = entry.Path,
+                                                sizeKb = entry.SizeKb,
+                                                modifiedUtc = entry.ModifiedUtc
+                                            }).ToArray()
+                                        })],
+                                        ct).ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.FocusWindow:
                                 {
                                     var matched = FindOpenWindow(action.Text);
@@ -2078,7 +2160,7 @@ public sealed class Orchestrator : IOrchestrator
                                     ActionIntent clickIntent;
                                     if (elementId.Length > 0)
                                     {
-                                        clickIntent = BuildClickElementIntent(elementId);
+                                        clickIntent = BuildClickElementIntent(elementId, action.ClickCount);
                                     }
                                     else
                                     {
@@ -2100,7 +2182,10 @@ public sealed class Orchestrator : IOrchestrator
                                             break;
                                         }
 
-                                        clickIntent = BuildClickCoordsIntent(normalizedX, normalizedY);
+                                        clickIntent = BuildClickCoordsIntent(
+                                            normalizedX,
+                                            normalizedY,
+                                            action.ClickCount);
                                     }
 
                                     var result = await RunLiveIntentAsync(clickIntent)
@@ -2823,27 +2908,42 @@ public sealed class Orchestrator : IOrchestrator
         return true;
     }
 
-    private static ActionIntent BuildClickElementIntent(string elementId)
+    private static ActionIntent BuildClickElementIntent(string elementId, int clickCount = 1)
     {
+        var parameters = new Dictionary<string, string>();
+        if (clickCount > 1)
+        {
+            parameters["count"] = clickCount.ToString(CultureInfo.InvariantCulture);
+        }
+
         return new ActionIntent
         {
             ActionType = "click_element",
             Target = elementId,
-            Parameters = new Dictionary<string, string>()
+            Parameters = parameters
         };
     }
 
-    private static ActionIntent BuildClickCoordsIntent(double normalizedX, double normalizedY)
+    private static ActionIntent BuildClickCoordsIntent(
+        double normalizedX,
+        double normalizedY,
+        int clickCount = 1)
     {
+        var parameters = new Dictionary<string, string>
+        {
+            ["x"] = normalizedX.ToString("R", CultureInfo.InvariantCulture),
+            ["y"] = normalizedY.ToString("R", CultureInfo.InvariantCulture)
+        };
+        if (clickCount > 1)
+        {
+            parameters["count"] = clickCount.ToString(CultureInfo.InvariantCulture);
+        }
+
         return new ActionIntent
         {
             ActionType = "click_coords",
             Target = string.Empty,
-            Parameters = new Dictionary<string, string>
-            {
-                ["x"] = normalizedX.ToString("R", CultureInfo.InvariantCulture),
-                ["y"] = normalizedY.ToString("R", CultureInfo.InvariantCulture)
-            }
+            Parameters = parameters
         };
     }
 
@@ -4645,7 +4745,7 @@ public sealed class Orchestrator : IOrchestrator
     private static bool MaySwitchTargetWindow(ActionIntent intent)
     {
         var action = intent.ActionType?.Trim().ToLowerInvariant();
-        if (action is "launch_app" or "open_url" or "web_search")
+        if (action is "launch_app" or "open_url" or "web_search" or "open_file")
         {
             return true;
         }
@@ -4670,7 +4770,7 @@ public sealed class Orchestrator : IOrchestrator
     private static bool AlwaysRetargetsAfterAction(ActionIntent intent)
     {
         var action = intent.ActionType?.Trim().ToLowerInvariant();
-        return action is "launch_app" or "open_url" or "web_search";
+        return action is "launch_app" or "open_url" or "web_search" or "open_file";
     }
 
     private Task<ActionReceipt> ExecuteAsync(

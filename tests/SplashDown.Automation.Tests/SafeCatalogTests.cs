@@ -513,4 +513,131 @@ public class SafeCatalogTests
             new Dictionary<string, string> { ["action"] = "lock" });
         Assert.False(_catalog.TryResolve(disagree, out _));
     }
+
+    [Fact]
+    public void TryResolve_ClickIntents_CarryValidatedClickCount()
+    {
+        var defaultClick = TestData.Intent("click_element", "btn-submit");
+        Assert.True(_catalog.TryResolve(defaultClick, out var defaultCommand));
+        Assert.Equal(1, defaultCommand.ClickCount);
+
+        var singleClick = TestData.Intent(
+            "click_element",
+            "btn-submit",
+            new Dictionary<string, string> { ["count"] = "1" });
+        Assert.True(_catalog.TryResolve(singleClick, out var singleCommand));
+        Assert.Equal(1, singleCommand.ClickCount);
+
+        var doubleClick = TestData.Intent(
+            "click_element",
+            "btn-submit",
+            new Dictionary<string, string> { ["count"] = "2" });
+        Assert.True(_catalog.TryResolve(doubleClick, out var doubleCommand));
+        Assert.Equal(2, doubleCommand.ClickCount);
+
+        var doubleCoords = TestData.Intent(
+            "click_coords",
+            string.Empty,
+            new Dictionary<string, string>
+            {
+                ["x"] = "0.5",
+                ["y"] = "0.25",
+                ["count"] = "2"
+            });
+        Assert.True(_catalog.TryResolve(doubleCoords, out var coordsCommand));
+        Assert.Equal(2, coordsCommand.ClickCount);
+        Assert.True(coordsCommand.HasCanvasCoords);
+        Assert.Equal(0.5, coordsCommand.X, 3);
+        Assert.Equal(0.25, coordsCommand.Y, 3);
+
+        foreach (var invalid in new[] { "0", "3", "double", "-1", "" })
+        {
+            var badClick = TestData.Intent(
+                "click_element",
+                "btn-submit",
+                new Dictionary<string, string> { ["count"] = invalid });
+            Assert.False(_catalog.TryResolve(badClick, out _));
+
+            var badCoords = TestData.Intent(
+                "click_coords",
+                string.Empty,
+                new Dictionary<string, string>
+                {
+                    ["x"] = "0.5",
+                    ["y"] = "0.5",
+                    ["count"] = invalid
+                });
+            Assert.False(_catalog.TryResolve(badCoords, out _));
+        }
+    }
+
+    [Fact]
+    public void TryResolve_OpenFile_InsideVettedUserFolders_Resolves()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roots = new[]
+        {
+            Path.Combine(profile, "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
+        };
+
+        var checkedCount = 0;
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
+            checkedCount++;
+            var path = Path.Combine(root, "nested", "report.pdf");
+
+            var byParameter = TestData.Intent(
+                "open_file",
+                string.Empty,
+                new Dictionary<string, string> { ["path"] = path });
+            Assert.True(_catalog.TryResolve(byParameter, out var parameterCommand));
+            Assert.Equal(SafeCommandKind.OpenFile, parameterCommand.Kind);
+            Assert.Equal(path, parameterCommand.FilePath);
+
+            var byTarget = TestData.Intent("open_file", path);
+            Assert.True(_catalog.TryResolve(byTarget, out var targetCommand));
+            Assert.Equal(SafeCommandKind.OpenFile, targetCommand.Kind);
+            Assert.Equal(path, targetCommand.FilePath);
+        }
+
+        Assert.Equal(4, checkedCount);
+    }
+
+    [Fact]
+    public void TryResolve_OpenFile_RejectsOutsideRelativeTraversalAndInvalidPaths()
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var invalidPaths = new[]
+        {
+            Path.Combine(Path.GetTempPath(), "report.pdf"),
+            "report.pdf",
+            Path.Combine(documents, "..", "private", "report.pdf"),
+            documents.TrimEnd(Path.DirectorySeparatorChar) +
+                "-other" +
+                Path.DirectorySeparatorChar +
+                "report.pdf",
+            Path.Combine(documents, "bad|name.pdf"),
+            string.Empty
+        };
+
+        foreach (var path in invalidPaths)
+        {
+            var byParameter = TestData.Intent(
+                "open_file",
+                string.Empty,
+                new Dictionary<string, string> { ["path"] = path });
+            Assert.False(_catalog.TryResolve(byParameter, out var command));
+            Assert.Null(command);
+
+            Assert.False(_catalog.TryResolve(TestData.Intent("open_file", path), out _));
+        }
+    }
 }

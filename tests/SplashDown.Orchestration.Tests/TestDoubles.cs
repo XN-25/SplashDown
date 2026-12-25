@@ -216,6 +216,24 @@ internal sealed class FakePlanner : ICloudPlanner, IPlannerAvailability
     }
 }
 
+internal sealed class FakeFileLookup : IFileLookup
+{
+    public List<(string Folder, string Query)> Calls { get; } = [];
+    public List<FileLookupEntry> Results { get; set; } = [];
+    public Exception? Exception { get; set; }
+
+    public IReadOnlyList<FileLookupEntry> Find(string folder, string query)
+    {
+        Calls.Add((folder, query));
+        if (Exception is not null)
+        {
+            throw Exception;
+        }
+
+        return Results;
+    }
+}
+
 internal sealed class FakeSafety : ISafetyPolicy
 {
     private readonly List<string>? _log;

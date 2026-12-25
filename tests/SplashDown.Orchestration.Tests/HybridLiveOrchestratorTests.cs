@@ -36,6 +36,7 @@ public class HybridLiveOrchestratorTests
         public TaskCompletionSource<bool>? ConnectStarted { get; set; }
         public int AudioStreamEnds { get; private set; }
         public List<IReadOnlyList<LiveToolResult>> ToolResponses { get; } = [];
+        public Action? BeforeReceive { get; set; }
 
         public void Enqueue(params LiveServerEvent?[] events)
         {
@@ -94,6 +95,8 @@ public class HybridLiveOrchestratorTests
 
         public Task<LiveServerEvent?> ReceiveEventAsync(CancellationToken ct = default)
         {
+            BeforeReceive?.Invoke();
+
             if (_events.Count == 0 && ReceiveExceptionAfterEvents is { } lateException)
             {
                 ReceiveExceptionAfterEvents = null;
@@ -283,7 +286,9 @@ public class HybridLiveOrchestratorTests
             IWindowProvider? windowProvider = null,
             FakeSettleWatcher? settleWatcher = null,
             TimeSpan? minPostActionSettle = null,
-            Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null)
+            Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null,
+            IFileLookup? fileLookup = null,
+            TimeSpan? turnStallTimeout = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -333,7 +338,9 @@ public class HybridLiveOrchestratorTests
                 rescuePlanner: rescuePlanner,
                 audioPlayer: audioPlayer,
                 getSpeakRepliesMode: () => speakReplies,
-                judgeTiebreaker: judgeTiebreaker);
+                judgeTiebreaker: judgeTiebreaker,
+                fileLookup: fileLookup,
+                turnStallTimeout: turnStallTimeout);
         }
 
         public FakeHud Hud { get; }
@@ -3377,5 +3384,270 @@ public class HybridLiveOrchestratorTests
         Assert.False(Orchestrator.CanStartWithoutWindow("click the save button"));
         Assert.False(Orchestrator.CanStartWithoutWindow("type hello"));
         Assert.False(Orchestrator.CanStartWithoutWindow(null));
+    }
+
+    [Fact]
+    public async Task LiveGoal_FindFiles_ReturnsInjectedLocalMatchesToModel()
+    {
+        var modified = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var lookup = new FakeFileLookup
+        {
+            Results =
+            [
+                new FileLookupEntry(
+                    "quarterly-report.pdf",
+                    @"C:\Users\Test\Documents\quarterly-report.pdf",
+                    24.5,
+                    modified)
+            ]
+        };
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("find_files", """{"folder":"documents","query":"quarterly report"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Found it."}""")])
+            ],
+            executor: executor,
+            fileLookup: lookup);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("find the quarterly report");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(("documents", "quarterly report"), Assert.Single(lookup.Calls));
+        Assert.Empty(executor.Intents);
+        var result = Assert.Single(Assert.Single(harness.Live.ToolResponses));
+        Assert.Equal("find_files", result.Name);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("ok").GetBoolean());
+        Assert.Equal("documents", root.GetProperty("folder").GetString());
+        Assert.Equal("quarterly report", root.GetProperty("query").GetString());
+        var item = Assert.Single(root.GetProperty("results").EnumerateArray());
+        Assert.Equal("quarterly-report.pdf", item.GetProperty("name").GetString());
+        Assert.Equal(
+            @"C:\Users\Test\Documents\quarterly-report.pdf",
+            item.GetProperty("path").GetString());
+        Assert.Equal(24.5, item.GetProperty("sizeKb").GetDouble(), 3);
+        Assert.Equal(modified, item.GetProperty("modifiedUtc").GetDateTime().ToUniversalTime());
+    }
+
+    [Fact]
+    public async Task LiveGoal_FindFiles_RejectsDisallowedFolder_WithoutCallingLookup()
+    {
+        var lookup = new FakeFileLookup();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("find_files", """{"folder":"secrets","query":"tax"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"No."}""")])
+            ],
+            fileLookup: lookup);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search secrets");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(lookup.Calls);
+        var result = Assert.Single(Assert.Single(harness.Live.ToolResponses));
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
+        Assert.False(document.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "folder must be one of",
+            document.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_DoubleClickTag_PassesCountTwoToExecutor()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("double_click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "item-report",
+                    Name = "Report",
+                    ControlType = "ControlType.ListItem",
+                    BoundingBox = TestData.Box(170, 140, 80, 40)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the report");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("item-report", intent.Target);
+        Assert.Equal("2", intent.Parameters["count"]);
+        Assert.Contains(harness.Safety.Evaluated, evaluated => evaluated.ActionType == "click_element");
+    }
+
+    [Fact]
+    public async Task LiveGoal_DoubleClickCoords_PassesCountTwoToExecutor()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("double_click_coords", """{"x":0.5,"y":0.25}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the folder");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_coords", intent.ActionType);
+        Assert.Equal("2", intent.Parameters["count"]);
+        Assert.Equal("0.5", intent.Parameters["x"]);
+        Assert.Equal("0.25", intent.Parameters["y"]);
+    }
+
+    [Fact]
+    public async Task LiveGoal_OpenFile_ExecutesAndRetargetsToOpenedWindow()
+    {
+        var provider = new RetargetWindowProvider();
+        var path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "report.pdf");
+        var args = JsonSerializer.Serialize(new { path });
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "open_file")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([new LiveToolCall("call-open", "open_file", Args(args))]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open my report");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("open_file", intent.ActionType);
+        Assert.Equal(path, intent.Target);
+        Assert.Equal(path, intent.Parameters["path"]);
+        Assert.Contains(harness.Safety.Evaluated, evaluated => evaluated.ActionType == "open_file");
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("retarget action=open_file", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Live.SentFrames,
+            frame => frame.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+        var judgment = Assert.Single(judge.Calls);
+        Assert.True(judgment.After.SequenceEqual(RetargetWindowProvider.NotepadMarker));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TurnStallWatchdog_Default25s_FallsBackToRest()
+    {
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent("Hel", null, true, false, false, null),
+                new LiveServerContentEvent("lo", null, true, false, false, null)
+            ]);
+        var receiveCount = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            receiveCount++;
+            if (receiveCount == 2)
+            {
+                harness.Now = harness.Now.AddSeconds(25);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[live] turn stall watchdog elapsed=25s timeout=25s",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "fallback=rest reason=turn stall watchdog",
+                StringComparison.Ordinal));
+        Assert.True(harness.Live.Closed);
+        Assert.Equal(1, harness.Planner.Calls);
+    }
+
+    [Fact]
+    public async Task LiveGoal_CustomTurnStallTimeout_ProgressResetsWatchdogThenFallsBack()
+    {
+        var harness = new Harness(
+            [
+                new LiveServerContentEvent("Hel", null, true, false, false, null),
+                new LiveServerContentEvent(
+                    OutputTranscript: "Hello.",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null),
+                new LiveServerContentEvent("lo", null, true, false, false, null),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveServerContentEvent("lo", null, true, false, false, null),
+                new LiveServerContentEvent(null, null, true, false, false, null)
+            ],
+            turnStallTimeout: TimeSpan.FromSeconds(10));
+        var receiveCount = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            receiveCount++;
+            harness.Now = harness.Now.AddSeconds(receiveCount == 6 ? 3 : 8);
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[live] turn stall watchdog elapsed=11s timeout=10s",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "fallback=rest reason=turn stall watchdog",
+                StringComparison.Ordinal));
+        Assert.Equal(1, harness.Planner.Calls);
     }
 }

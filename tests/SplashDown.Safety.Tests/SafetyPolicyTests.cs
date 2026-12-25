@@ -222,6 +222,61 @@ public class SafetyPolicyTests
         Assert.Equal(PolicyDecision.Allowed, result.Decision);
     }
 
+    [Theory]
+    [InlineData("report.pdf")]
+    [InlineData("notes.docx")]
+    [InlineData("budget.xlsx")]
+    [InlineData("slides.pptx")]
+    [InlineData("readme.txt")]
+    [InlineData("photo.jpg")]
+    [InlineData("diagram.png")]
+    [InlineData("recording.mp4")]
+    [InlineData("sound.mp3")]
+    public void Evaluate_OpenFile_VettedDocumentImageMedia_ReturnsAllowed(string fileName)
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var path = Path.Combine(documents, "nested", fileName);
+        var intent = new ActionIntent
+        {
+            ActionType = "open_file",
+            Target = path,
+            Parameters = new Dictionary<string, string> { ["path"] = path }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("setup.exe")]
+    [InlineData("installer.msi")]
+    [InlineData("run.bat")]
+    [InlineData("helper.cmd")]
+    [InlineData("script.ps1")]
+    [InlineData("macro.vbs")]
+    [InlineData("script.js")]
+    [InlineData("screensaver.scr")]
+    [InlineData("shortcut.lnk")]
+    [InlineData("patch.reg")]
+    [InlineData("SETUP.EXE")]
+    public void Evaluate_OpenFile_ExecutableScriptOrShortcut_ReturnsNeedsConfirmation(string fileName)
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var path = Path.Combine(documents, "nested", fileName);
+        var intent = new ActionIntent
+        {
+            ActionType = "open_file",
+            Target = path,
+            Parameters = new Dictionary<string, string> { ["path"] = path }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+        Assert.Contains("Requires confirmation", result.Reason, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Evaluate_EnterPress_WhileLeaveSiteDialogVisible_ReturnsNeedsConfirmation()
     {

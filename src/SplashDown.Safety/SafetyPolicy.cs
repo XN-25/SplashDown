@@ -68,6 +68,24 @@ public partial class SafetyPolicy : ISafetyPolicy
         ".vbs"
     ];
 
+    /// <summary>
+    /// Executables, installers, scripts and shortcuts opened via open_file
+    /// must always be user-confirmed, never silently launched.
+    /// </summary>
+    private static readonly string[] OpenFileConfirmationExtensions =
+    [
+        ".exe",
+        ".msi",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".vbs",
+        ".js",
+        ".scr",
+        ".lnk",
+        ".reg"
+    ];
+
     // Whole-word matching: "rd" must match "rd c:\temp" but never "coords",
     // "word", "world", "order" or "record". Underscores count as word
     // characters, so identifiers like "click_coords" never match.
@@ -151,6 +169,28 @@ public partial class SafetyPolicy : ISafetyPolicy
                     {
                         Decision = PolicyDecision.Blocked,
                         Reason = $"Blocked due to prohibited keyword '{keyword}' in '{resolvedTargetName}'."
+                    };
+                }
+            }
+        }
+
+        // 1c. Open-file safety: executable/installer/script/shortcut
+        // extensions always require explicit confirmation, even inside the
+        // vetted user folders.
+        if (string.Equals(
+                intent.ActionType?.Trim(),
+                "open_file",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            var openPath = (GetParameter(intent.Parameters, "path") ?? intent.Target ?? string.Empty).Trim();
+            foreach (var extension in OpenFileConfirmationExtensions)
+            {
+                if (openPath.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new PolicyResult
+                    {
+                        Decision = PolicyDecision.NeedsConfirmation,
+                        Reason = $"Requires confirmation before opening '{extension}' files."
                     };
                 }
             }

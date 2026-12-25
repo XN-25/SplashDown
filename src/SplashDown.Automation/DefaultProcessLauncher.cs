@@ -26,6 +26,30 @@ public class DefaultProcessLauncher : IProcessLauncher
         return LaunchCoreAsync(appName, args);
     }
 
+    public Task<bool> OpenFileAsync(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+
+        try
+        {
+            var startInfo = new ProcessStartInfo(filePath.Trim())
+            {
+                UseShellExecute = true,
+                Arguments = string.Empty
+            };
+            var process = _start(startInfo);
+            return Task.FromResult(process is not null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException
+                                       or System.ComponentModel.Win32Exception
+                                       or IOException
+                                       or UnauthorizedAccessException
+                                       or NotSupportedException)
+        {
+            return Task.FromResult(false);
+        }
+    }
+
     private Task<bool> LaunchCoreAsync(string appName, IReadOnlyList<string> args)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(appName);

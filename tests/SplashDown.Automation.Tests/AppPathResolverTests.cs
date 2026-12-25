@@ -202,4 +202,26 @@ public class AppPathResolverTests
 
         Assert.True(await launcher.LaunchAsync("https://example.com", ["arg"]));
     }
+
+    [Fact]
+    public async Task OpenFileAsync_UsesShellExecuteWithNoArguments()
+    {
+        var starts = new List<ProcessStartInfo>();
+        var launcher = new DefaultProcessLauncher(
+            Resolver(new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)),
+            info =>
+            {
+                starts.Add(info);
+                return new Process();
+            });
+        const string path = @"C:\Users\Test\Documents\report.pdf";
+
+        Assert.True(await launcher.OpenFileAsync(path));
+
+        var info = Assert.Single(starts);
+        Assert.Equal(path, info.FileName);
+        Assert.True(info.UseShellExecute);
+        Assert.Equal(string.Empty, info.Arguments);
+        Assert.Empty(info.ArgumentList);
+    }
 }

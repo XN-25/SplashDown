@@ -82,6 +82,11 @@ public sealed class MechanismResolver
 
     public ExecutionCapabilities Capabilities => _capabilities;
 
+    public bool TryGetInvoker(Mechanism mechanism, out IMechanismInvoker invoker)
+    {
+        return _invokers.TryGetValue(mechanism, out invoker!);
+    }
+
     public MechanismDecision Resolve(SafeCommand command, UIElement? target)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -120,12 +125,12 @@ public sealed class MechanismResolver
         // 3-5. Element-targeted interaction.
         if (target is not null)
         {
-            if (SupportsUia(command.Kind) && _uiaProbe.IsUiaAvailable(target))
+            if (SupportsUia(command) && _uiaProbe.IsUiaAvailable(target))
             {
                 return Mechanism.Uia;
             }
 
-            if (_capabilities.Win32MessageAvailable && SupportsWin32Message(command.Kind))
+            if (_capabilities.Win32MessageAvailable && SupportsWin32Message(command))
             {
                 return Mechanism.Win32Message;
             }
@@ -155,21 +160,28 @@ public sealed class MechanismResolver
     {
         return kind is SafeCommandKind.LaunchApp
             or SafeCommandKind.OpenUrl
-            or SafeCommandKind.WebSearch;
+            or SafeCommandKind.WebSearch
+            or SafeCommandKind.OpenFile;
     }
 
-    private static bool SupportsUia(SafeCommandKind kind)
+    /// <summary>
+    /// UIA invokes only single clicks on real clickable patterns; text entry
+    /// (clipboard paste), double-clicks and non-click commands stay on
+    /// synthesized input.
+    /// </summary>
+    private static bool SupportsUia(SafeCommand command)
     {
-        return kind is SafeCommandKind.UiClick
-            or SafeCommandKind.UiType
-            or SafeCommandKind.Scroll
-            or SafeCommandKind.Drag
-            or SafeCommandKind.KeyCombo;
+        return command.Kind == SafeCommandKind.UiClick && command.ClickCount <= 1;
     }
 
-    private static bool SupportsWin32Message(SafeCommandKind kind)
+    private static bool SupportsWin32Message(SafeCommand command)
     {
-        return kind is SafeCommandKind.UiClick
+        if (command.Kind == SafeCommandKind.UiClick && command.ClickCount > 1)
+        {
+            return false;
+        }
+
+        return command.Kind is SafeCommandKind.UiClick
             or SafeCommandKind.UiType
             or SafeCommandKind.Scroll;
     }

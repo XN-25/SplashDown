@@ -48,14 +48,23 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
 
     public ActionExecutor(
         IProcessLauncher processLauncher,
-        Action<int, int, string>? onPointerAction = null)
+        Action<int, int, string>? onPointerAction = null,
+        IUiaProbe? uiaProbe = null,
+        IUiaBridge? uiaBridge = null)
         : this(CreateDefaultResolver(
             processLauncher ?? throw new ArgumentNullException(nameof(processLauncher)),
-            onPointerAction: onPointerAction))
+            onPointerAction: onPointerAction,
+            uiaProbe: uiaProbe,
+            uiaBridge: uiaBridge))
     {
         var launcher = processLauncher;
         _resolverFactory = canvasRect =>
-            CreateDefaultResolver(launcher, canvasRect, onPointerAction);
+            CreateDefaultResolver(
+                launcher,
+                canvasRect,
+                onPointerAction,
+                uiaProbe,
+                uiaBridge);
     }
 
     public ActionExecutor(
@@ -151,6 +160,19 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
             var result = await decision.Invoker
                 .InvokeAsync(command, target, ct)
                 .ConfigureAwait(false);
+
+            // A UIA/Win32-message invoke is best-effort. When the targeted
+            // pattern fails or throws off the UI thread, fall back to
+            // synthesized input and record the mechanism that actually ran.
+            if (!result.Success &&
+                mechanism is Mechanism.Uia or Mechanism.Win32Message &&
+                resolver.TryGetInvoker(Mechanism.SynthesizedInput, out var fallback))
+            {
+                mechanism = Mechanism.SynthesizedInput;
+                result = await fallback
+                    .InvokeAsync(command, target, ct)
+                    .ConfigureAwait(false);
+            }
 
             stopwatch.Stop();
             return new ActionReceipt
@@ -293,7 +315,9 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
     private static MechanismResolver CreateDefaultResolver(
         IProcessLauncher processLauncher,
         CanvasRect? canvasRect = null,
-        Action<int, int, string>? onPointerAction = null)
+        Action<int, int, string>? onPointerAction = null,
+        IUiaProbe? uiaProbe = null,
+        IUiaBridge? uiaBridge = null)
     {
         var input = new Win32InputSimulator
         {
@@ -307,14 +331,14 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
             new ApiOrComInvoker(new SystemApiBridge()),
             new VettedLaunchInvoker(processLauncher),
             new SystemPowerInvoker(new DefaultSystemPowerExecutor(processLauncher)),
-            new UiaInvoker(new NoopUiaBridge()),
+            new UiaInvoker(uiaBridge ?? new NoopUiaBridge()),
             new Win32MessageInvoker(new NoopWin32MessageSender()),
             new SynthesizedInputInvoker(input, dpiScale: 1.0, canvasRect: canvas),
             new VisionCoordsInvoker(input, canvas, dpiScale: 1.0)
         };
 
         return new MechanismResolver(
-            new NoUiaProbe(),
+            uiaProbe ?? new NoUiaProbe(),
             new ExecutionCapabilities(),
             invokers);
     }

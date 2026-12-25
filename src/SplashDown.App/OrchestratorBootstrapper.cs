@@ -339,9 +339,14 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         var safetyPolicy = new SafetyPolicy();
 
-        // TODO(S-008b follow-up): Inject production bridge implementations as
-        // they become available; the default executor remains safe-fail closed.
-        var executor = new ActionExecutor(new DefaultProcessLauncher(), overlay.ShowAction);
+        // Real Win32 UIA bridge for clickable controls, with automatic
+        // synthesized-input fallback inside ActionExecutor when UIA fails.
+        var uiaBridge = new Win32UiaBridge();
+        var executor = new ActionExecutor(
+            new DefaultProcessLauncher(),
+            overlay.ShowAction,
+            uiaProbe: uiaBridge,
+            uiaBridge: uiaBridge);
 
         // TODO(S-004 follow-up): Replace the placeholder frame source with real
         // target-window sampling when available.

@@ -135,4 +135,44 @@ public class MechanismSelectionTests
         Assert.Throws<InvalidOperationException>(
             () => resolver.Resolve(TestData.ClickCommand(), TestData.Button()));
     }
+
+    [Fact]
+    public void Resolve_DoubleClick_SkipsUiaAndWin32Message_PicksSynthesizedInput()
+    {
+        var target = TestData.Button();
+        var probe = new FakeUiaProbe(available: true);
+        var resolver = TestData.Resolver(
+            new ExecutionCapabilities(Win32MessageAvailable: true),
+            probe);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.UiClick,
+            ElementId = "btn-submit",
+            ClickCount = 2
+        };
+
+        var decision = resolver.Resolve(command, target);
+
+        Assert.Equal(Mechanism.SynthesizedInput, decision.Mechanism);
+        Assert.Equal(Mechanism.SynthesizedInput, decision.Invoker.Mechanism);
+        Assert.Empty(probe.Queried);
+    }
+
+    [Fact]
+    public void Resolve_OpenFileCommand_PicksVettedLaunchWithoutUia()
+    {
+        var probe = new FakeUiaProbe(available: true);
+        var resolver = TestData.Resolver(new ExecutionCapabilities(), probe);
+        var command = new SafeCommand
+        {
+            Kind = SafeCommandKind.OpenFile,
+            FilePath = @"C:\Users\Test\Documents\report.pdf"
+        };
+
+        var decision = resolver.Resolve(command, target: null);
+
+        Assert.Equal(Mechanism.VettedLaunch, decision.Mechanism);
+        Assert.Equal(Mechanism.VettedLaunch, decision.Invoker.Mechanism);
+        Assert.Empty(probe.Queried);
+    }
 }

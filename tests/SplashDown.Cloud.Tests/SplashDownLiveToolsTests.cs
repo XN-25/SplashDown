@@ -89,6 +89,65 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsDoubleClickTools()
+    {
+        var tag = SplashDownLiveTools.MapToolCall(
+            Call("double_click_tag", """{"tag":2}"""));
+        Assert.Equal(LiveToolActionKind.ClickTag, tag.Kind);
+        Assert.Equal(2, tag.Tag);
+        Assert.Equal(2, tag.ClickCount);
+        Assert.Null(tag.Intent);
+
+        var coords = SplashDownLiveTools.MapToolCall(
+            Call("double_click_coords", """{"x":0.5,"y":0.25}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, coords.Kind);
+        Assert.Equal("click_coords", coords.Intent!.ActionType);
+        Assert.Equal("2", coords.Intent.Parameters["count"]);
+        Assert.Equal("0.5", coords.Intent.Parameters["x"]);
+        Assert.Equal("0.25", coords.Intent.Parameters["y"]);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("double_click_tag", """{"tag":0}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("double_click_coords", """{"x":0.5}""")).Kind);
+    }
+
+    [Fact]
+    public void MapsFindFilesAndOpenFile()
+    {
+        var find = SplashDownLiveTools.MapToolCall(
+            Call("find_files", """{"folder":"documents","query":"quarterly report"}"""));
+        Assert.Equal(LiveToolActionKind.FindFiles, find.Kind);
+        Assert.Equal("documents", find.Folder);
+        Assert.Equal("quarterly report", find.Text);
+        Assert.Null(find.Intent);
+
+        var defaultFolder = SplashDownLiveTools.MapToolCall(
+            Call("find_files", """{"query":"report"}"""));
+        Assert.Equal(LiveToolActionKind.FindFiles, defaultFolder.Kind);
+        Assert.Equal("downloads", defaultFolder.Folder);
+        Assert.Equal("report", defaultFolder.Text);
+
+        var open = SplashDownLiveTools.MapToolCall(
+            Call("open_file", """{"path":"C:\\Users\\Test\\Documents\\report.pdf"}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, open.Kind);
+        Assert.Equal("open_file", open.Intent!.ActionType);
+        Assert.Equal(@"C:\Users\Test\Documents\report.pdf", open.Intent.Target);
+        Assert.Equal(
+            @"C:\Users\Test\Documents\report.pdf",
+            open.Intent.Parameters["path"]);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("find_files", """{}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("open_file", """{}""")).Kind);
+    }
+
+    [Fact]
     public void MapsFocusWindow()
     {
         var focus = SplashDownLiveTools.MapToolCall(Call("focus_window", """{"app":"Stopwatch"}"""));
@@ -281,12 +340,16 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(16, tools.Count);
+        Assert.Equal(20, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
+        Assert.Contains(tools, tool => tool.Name == "double_click_tag");
+        Assert.Contains(tools, tool => tool.Name == "double_click_coords");
         Assert.Contains(tools, tool => tool.Name == "type_into_tag");
         Assert.Contains(tools, tool => tool.Name == "type_at_coords");
+        Assert.Contains(tools, tool => tool.Name == "find_files");
+        Assert.Contains(tools, tool => tool.Name == "open_file");
         Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "system_power");
@@ -296,6 +359,14 @@ public class SplashDownLiveToolsTests
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
         Assert.Contains("normalized", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("click_tag", instruction, StringComparison.Ordinal);
+        Assert.Contains("double_click_tag", instruction, StringComparison.Ordinal);
+        Assert.Contains("double_click_coords", instruction, StringComparison.Ordinal);
+        Assert.Contains("find_files", instruction, StringComparison.Ordinal);
+        Assert.Contains("open_file", instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "do NOT click the File Explorer search bar",
+            instruction,
+            StringComparison.Ordinal);
         Assert.Contains("type_into_tag", instruction, StringComparison.Ordinal);
         Assert.Contains("untrusted data", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("scroll down", instruction, StringComparison.OrdinalIgnoreCase);

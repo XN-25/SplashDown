@@ -179,6 +179,14 @@ public sealed class VettedLaunchInvoker : IMechanismInvoker
                     : new InvocationResult(false, $"Failed to search for '{command.Query}'.");
             }
 
+            case SafeCommandKind.OpenFile:
+            {
+                var opened = await _launcher.OpenFileAsync(command.FilePath).ConfigureAwait(false);
+                return opened
+                    ? new InvocationResult(true, $"Opened {command.FilePath}.")
+                    : new InvocationResult(false, $"Failed to open {command.FilePath}.");
+            }
+
             default:
                 return new InvocationResult(
                     false,
@@ -375,10 +383,12 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                     }
 
                     FocusTarget(target);
-                    _input.Click(point);
+                    ClickWithCount(point, command.ClickCount);
                     return Task.FromResult(new InvocationResult(
                         true,
-                        $"Clicked at {point.X},{point.Y} via synthesized input."));
+                        command.ClickCount == 2
+                            ? $"Double-clicked at {point.X},{point.Y} via synthesized input."
+                            : $"Clicked at {point.X},{point.Y} via synthesized input."));
                 }
 
                 case SafeCommandKind.UiType:
@@ -480,6 +490,17 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
         if (target is not null && _input is ITargetFocuser focuser)
         {
             focuser.FocusTarget(target);
+        }
+    }
+
+    private void ClickWithCount(Point point, int clickCount)
+    {
+        _input.Click(point);
+        if (clickCount > 1)
+        {
+            // Crisp double-click interval; both clicks target the same point.
+            Thread.Sleep(40);
+            _input.Click(point);
         }
     }
 
@@ -611,9 +632,17 @@ public sealed class VisionCoordsInvoker : IMechanismInvoker
                 {
                     var point = _canvasRect.MapNormalized(command.X, command.Y, _dpiScale);
                     _input.Click(point);
+                    if (command.ClickCount == 2)
+                    {
+                        Thread.Sleep(40);
+                        _input.Click(point);
+                    }
+
                     return Task.FromResult(new InvocationResult(
                         true,
-                        $"Clicked canvas point at {point.X},{point.Y}."));
+                        command.ClickCount == 2
+                            ? $"Double-clicked canvas point at {point.X},{point.Y}."
+                            : $"Clicked canvas point at {point.X},{point.Y}."));
                 }
 
                 case SafeCommandKind.Drag:

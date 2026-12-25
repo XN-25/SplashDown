@@ -16,9 +16,17 @@ internal sealed class FakeProcessLauncher : IProcessLauncher
 
     public List<IReadOnlyList<string>> LaunchedArgLists { get; } = [];
 
+    public List<string> OpenedFiles { get; } = [];
+
     public int CallCount => LaunchedApps.Count;
 
     public string? LastLaunchedApp => LaunchedApps.Count > 0 ? LaunchedApps[^1] : null;
+
+    public Task<bool> OpenFileAsync(string filePath)
+    {
+        OpenedFiles.Add(filePath);
+        return Task.FromResult(_shouldSucceed);
+    }
 
     public Task<bool> LaunchAsync(string appName)
     {

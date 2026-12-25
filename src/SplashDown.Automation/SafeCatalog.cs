@@ -16,7 +16,8 @@ public enum SafeCommandKind
     Scroll,
     Drag,
     KeyCombo,
-    SystemPower
+    SystemPower,
+    OpenFile
 }
 
 /// <summary>
@@ -51,6 +52,7 @@ public sealed record SafeCommand
     public bool HasCanvasCoords { get; init; }
     public double X { get; init; }
     public double Y { get; init; }
+    public int ClickCount { get; init; } = 1;
 
     // Scroll
     public string Direction { get; init; } = string.Empty;
@@ -158,6 +160,8 @@ public sealed class SafeCatalog
                 return TryResolveKeyCombo(intent, out command);
             case "system_power":
                 return TryResolveSystemPower(intent, out command);
+            case "open_file":
+                return TryResolveOpenFile(intent, out command);
             default:
                 // run_shell / shell / powershell / cmd / terminal / anything
                 // unknown fails closed.
@@ -335,13 +339,19 @@ public sealed class SafeCatalog
             return false;
         }
 
+        if (!TryReadClickCount(intent, out var clickCount))
+        {
+            return false;
+        }
+
         command = new SafeCommand
         {
             Kind = SafeCommandKind.UiClick,
             ElementId = elementId,
             HasCanvasCoords = hasCoords,
             X = hasCoords ? x : 0,
-            Y = hasCoords ? y : 0
+            Y = hasCoords ? y : 0,
+            ClickCount = clickCount
         };
         return true;
     }
@@ -355,12 +365,36 @@ public sealed class SafeCatalog
             return false;
         }
 
+        if (!TryReadClickCount(intent, out var clickCount))
+        {
+            return false;
+        }
+
         command = new SafeCommand
         {
             Kind = SafeCommandKind.UiClick,
             HasCanvasCoords = true,
             X = x,
-            Y = y
+            Y = y,
+            ClickCount = clickCount
+        };
+        return true;
+    }
+
+    private static bool TryResolveOpenFile(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var path = (GetParam(intent, "path") ?? intent.Target ?? string.Empty).Trim();
+        if (!IsVettedOpenFilePath(path))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.OpenFile,
+            FilePath = path
         };
         return true;
     }
@@ -641,6 +675,104 @@ public sealed class SafeCatalog
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// OpenFile is stricter than generic FileOp: the file must live strictly
+    /// inside one of the user's Downloads/Documents/Desktop/Pictures folders.
+    /// </summary>
+    private static bool IsVettedOpenFilePath(string path)
+    {
+        if (path.Length == 0 ||
+            path.Length > 260 ||
+            path.Contains("..", StringComparison.Ordinal) ||
+            !IsValidFilePath(path))
+        {
+            return false;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException
+                                       or NotSupportedException
+                                       or PathTooLongException
+                                       or System.Security.SecurityException)
+        {
+            return false;
+        }
+
+        foreach (var root in GetVettedUserFolderRoots())
+        {
+            var normalizedRoot = Path.TrimEndingDirectorySeparator(root);
+            if (normalizedRoot.Length == 0)
+            {
+                continue;
+            }
+
+            var prefix = normalizedRoot + Path.DirectorySeparatorChar;
+            if (fullPath.Length > prefix.Length &&
+                fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> GetVettedUserFolderRoots()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(profile))
+        {
+            yield return Path.Combine(profile, "Downloads");
+        }
+
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrWhiteSpace(documents))
+        {
+            yield return documents;
+        }
+
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!string.IsNullOrWhiteSpace(desktop))
+        {
+            yield return desktop;
+        }
+
+        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (!string.IsNullOrWhiteSpace(pictures))
+        {
+            yield return pictures;
+        }
+    }
+
+    private static bool TryReadClickCount(ActionIntent intent, out int clickCount)
+    {
+        clickCount = 1;
+        var raw = GetParam(intent, "count");
+        if (raw is null)
+        {
+            return true;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed == "1")
+        {
+            clickCount = 1;
+            return true;
+        }
+
+        if (trimmed == "2")
+        {
+            clickCount = 2;
+            return true;
+        }
+
+        return false;
     }
 
     private static bool IsValidElementId(string elementId)
