@@ -70,25 +70,46 @@ public class DefaultProcessLauncher : IProcessLauncher
         else
         {
             // Resolve executable names through App Paths (Office and other
-            // apps not on PATH) and start the executable directly with
-            // discrete arguments, never through a shell.
-            var fileName = _resolver.TryResolve(trimmed, out var resolved)
-                ? resolved
-                : trimmed;
-            startInfo = new ProcessStartInfo
+            // apps not on PATH) and Start Menu .lnk shortcuts for PWAs and
+            // installed apps. Executables start directly with discrete
+            // arguments, never through a shell; matched .lnk shortcuts use
+            // shell activation with no arguments.
+            var resolved = _resolver.TryResolve(trimmed, out var resolvedPath);
+            if (resolved && IsShortcutPath(resolvedPath))
             {
-                FileName = fileName,
-                UseShellExecute = false
-            };
+                startInfo = new ProcessStartInfo
+                {
+                    FileName = resolvedPath,
+                    UseShellExecute = true,
+                    Arguments = string.Empty
+                };
+            }
+            else
+            {
+                var fileName = resolved ? resolvedPath : trimmed;
+                startInfo = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    UseShellExecute = false
+                };
 
-            foreach (var arg in args)
-            {
-                startInfo.ArgumentList.Add(arg);
+                foreach (var arg in args)
+                {
+                    startInfo.ArgumentList.Add(arg);
+                }
             }
         }
 
         var process = _start(startInfo);
         return Task.FromResult(process is not null);
+    }
+
+    private static bool IsShortcutPath(string path)
+    {
+        return string.Equals(
+            Path.GetExtension(path),
+            ".lnk",
+            StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

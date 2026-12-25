@@ -11,7 +11,8 @@ public class AppPathResolverTests
         var files = new HashSet<string>(existingFiles, StringComparer.OrdinalIgnoreCase);
         return new AppPathResolver(
             exeName => registry.TryGetValue(exeName, out var value) ? value : null,
-            path => files.Contains(path));
+            path => files.Contains(path),
+            Array.Empty<string>());
     }
 
     [Fact]
@@ -93,7 +94,8 @@ public class AppPathResolverTests
                 registryReads++;
                 return null;
             },
-            path => string.Equals(path, exe, StringComparison.OrdinalIgnoreCase));
+            path => string.Equals(path, exe, StringComparison.OrdinalIgnoreCase),
+            Array.Empty<string>());
 
         Assert.True(resolver.TryResolve(exe, out var path));
         Assert.Equal(exe, path);
@@ -223,5 +225,161 @@ public class AppPathResolverTests
         Assert.True(info.UseShellExecute);
         Assert.Equal(string.Empty, info.Arguments);
         Assert.Empty(info.ArgumentList);
+    }
+
+    private static string CreateTempDirectory()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "SplashDownTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void DeleteTempDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of test-only temp directories.
+        }
+    }
+
+    [Theory]
+    [InlineData("ms teams")]
+    [InlineData("teams")]
+    [InlineData("Microsoft Teams")]
+    public void TryResolve_StartMenuShortcut_FindsMicrosoftTeamsLnk(string appName)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var lnk = Path.Combine(root, "Microsoft Teams.lnk");
+            File.WriteAllText(lnk, string.Empty);
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+
+            Assert.True(resolver.TryResolve(appName, out var resolved));
+            Assert.Equal(Path.GetFullPath(lnk), resolved);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Theory]
+    [InlineData("vs code")]
+    [InlineData("vscode")]
+    public void TryResolve_StartMenuShortcut_FindsVisualStudioCodeLnk(string appName)
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var lnk = Path.Combine(root, "Visual Studio Code.lnk");
+            File.WriteAllText(lnk, string.Empty);
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+
+            Assert.True(resolver.TryResolve(appName, out var resolved));
+            Assert.Equal(Path.GetFullPath(lnk), resolved);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void TryResolve_MsWordAlias_UsesWinwordAppPath()
+    {
+        const string winword = @"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
+        var resolver = new AppPathResolver(
+            name => string.Equals(name, "WINWORD.EXE", StringComparison.OrdinalIgnoreCase)
+                ? winword
+                : null,
+            path => string.Equals(path, winword, StringComparison.OrdinalIgnoreCase),
+            Array.Empty<string>());
+
+        Assert.True(resolver.TryResolve("ms word", out var resolved));
+        Assert.Equal(winword, resolved);
+    }
+
+    [Fact]
+    public void TryResolve_StartMenuShortcut_RejectsTraversalAndNonLnk()
+    {
+        var parent = CreateTempDirectory();
+        try
+        {
+            var root = Path.Combine(parent, "Programs");
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(parent, "Teams.lnk"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "Microsoft Teams.lnk.txt"), string.Empty);
+            File.WriteAllText(Path.Combine(root, "Microsoft Teams.exe"), string.Empty);
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+
+            Assert.False(resolver.TryResolve("Teams", out _));
+            Assert.False(resolver.TryResolve("ms teams", out _));
+            Assert.False(resolver.TryResolve(@"..\Teams.lnk", out _));
+            Assert.False(resolver.TryResolve(Path.Combine(parent, "Teams.lnk"), out _));
+        }
+        finally
+        {
+            DeleteTempDirectory(parent);
+        }
+    }
+
+    [Fact]
+    public void TryResolve_StartMenuShortcut_Missing_ReturnsFalse()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+
+            Assert.False(resolver.TryResolve("ms teams", out var resolved));
+            Assert.Equal(string.Empty, resolved);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task LaunchAsync_StartMenuShortcut_Lnk_UsesShellExecuteWithNoArguments()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var lnk = Path.Combine(root, "Microsoft Teams.lnk");
+            File.WriteAllText(lnk, string.Empty);
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+            var starts = new List<ProcessStartInfo>();
+            var launcher = new DefaultProcessLauncher(
+                resolver,
+                info =>
+                {
+                    starts.Add(info);
+                    return new Process();
+                });
+
+            Assert.True(await launcher.LaunchAsync("ms teams"));
+
+            var info = Assert.Single(starts);
+            Assert.Equal(Path.GetFullPath(lnk), info.FileName);
+            Assert.True(info.UseShellExecute);
+            Assert.Equal(string.Empty, info.Arguments);
+            Assert.Empty(info.ArgumentList);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
     }
 }

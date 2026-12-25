@@ -14,11 +14,13 @@ public sealed class AppPathResolver
     private const string AppPathsKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\";
     private const string Wow6432AppPathsKey =
         @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\";
+    private const int MaxStartMenuShortcutsScanned = 2000;
 
     private static readonly IReadOnlyDictionary<string, string> FriendlyAliases =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["word"] = "WINWORD.EXE",
+            ["ms word"] = "WINWORD.EXE",
             ["winword"] = "WINWORD.EXE",
             ["excel"] = "EXCEL.EXE",
             ["powerpoint"] = "POWERPNT.EXE",
@@ -29,6 +31,9 @@ public sealed class AppPathResolver
             ["publisher"] = "MSPUB.EXE",
             ["visio"] = "VISIO.EXE",
             ["teams"] = "ms-teams.exe",
+            ["ms teams"] = "ms-teams.exe",
+            ["vs code"] = "Code.exe",
+            ["vscode"] = "Code.exe",
             ["chrome"] = "chrome.exe",
             ["edge"] = "msedge.exe",
             ["firefox"] = "firefox.exe",
@@ -37,15 +42,28 @@ public sealed class AppPathResolver
             ["calc"] = "calc.exe"
         };
 
+    private static readonly IReadOnlyDictionary<string, string> StartMenuAliases =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ms teams"] = "teams",
+            ["teams"] = "teams",
+            ["vs code"] = "visual studio code",
+            ["vscode"] = "visual studio code",
+            ["ms word"] = "word"
+        };
+
     private readonly Func<string, string?> _appPathReader;
     private readonly Func<string, bool> _fileExists;
+    private readonly IReadOnlyList<string> _startMenuRoots;
 
     public AppPathResolver(
         Func<string, string?>? appPathReader = null,
-        Func<string, bool>? fileExists = null)
+        Func<string, bool>? fileExists = null,
+        IEnumerable<string>? startMenuRoots = null)
     {
         _appPathReader = appPathReader ?? ReadAppPathFromRegistry;
         _fileExists = fileExists ?? File.Exists;
+        _startMenuRoots = NormalizeRoots(startMenuRoots ?? DefaultStartMenuRoots());
     }
 
     public static IReadOnlyDictionary<string, string> Aliases => FriendlyAliases;
@@ -100,15 +118,289 @@ public sealed class AppPathResolver
         }
 
         var resolved = NormalizeRegistryValue(raw);
-        if (resolved is null ||
-            !Path.IsPathFullyQualified(resolved) ||
-            !IsExePath(resolved) ||
-            !SafeFileExists(resolved))
+        if (resolved is not null &&
+            Path.IsPathFullyQualified(resolved) &&
+            IsExePath(resolved) &&
+            SafeFileExists(resolved))
+        {
+            executablePath = resolved;
+            return true;
+        }
+
+        if (TryResolveStartMenuShortcut(trimmed, out var shortcutPath))
+        {
+            executablePath = shortcutPath;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryResolveStartMenuShortcut(string appName, out string shortcutPath)
+    {
+        shortcutPath = string.Empty;
+        if (_startMenuRoots.Count == 0)
         {
             return false;
         }
 
-        executablePath = resolved;
+        var queryName = StartMenuAliases.TryGetValue(appName, out var alias)
+            ? alias
+            : appName;
+        if (queryName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            queryName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            queryName = queryName[..^4];
+        }
+
+        var queryTokens = TokenizeName(queryName);
+        if (queryTokens.Count == 0)
+        {
+            return false;
+        }
+
+        string? bestPath = null;
+        var bestExact = false;
+        var bestLength = int.MaxValue;
+        var scanned = 0;
+
+        foreach (var root in _startMenuRoots)
+        {
+            if (scanned >= MaxStartMenuShortcutsScanned)
+            {
+                break;
+            }
+
+            if (!Directory.Exists(root))
+            {
+                continue;
+            }
+
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true
+            };
+
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(root, "*.lnk", options))
+                {
+                    if (scanned >= MaxStartMenuShortcutsScanned)
+                    {
+                        break;
+                    }
+
+                    scanned++;
+                    if (!string.Equals(
+                            Path.GetExtension(file),
+                            ".lnk",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var fullPath = TryGetFullPath(file);
+                    if (fullPath is null || !IsStrictlyInsideStartMenuRoot(fullPath))
+                    {
+                        continue;
+                    }
+
+                    var fileName = Path.GetFileNameWithoutExtension(fullPath);
+                    var fileTokens = TokenizeName(fileName);
+                    if (!ContainsAllTokens(fileTokens, queryTokens))
+                    {
+                        continue;
+                    }
+
+                    var exact = TokensEqual(fileTokens, queryTokens);
+                    if (bestPath is null ||
+                        (exact && !bestExact) ||
+                        (exact == bestExact && fileName.Length < bestLength) ||
+                        (exact == bestExact && fileName.Length == bestLength &&
+                         string.Compare(fullPath, bestPath, StringComparison.OrdinalIgnoreCase) < 0))
+                    {
+                        bestPath = fullPath;
+                        bestExact = exact;
+                        bestLength = fileName.Length;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException
+                                           or UnauthorizedAccessException
+                                           or System.Security.SecurityException
+                                           or ArgumentException
+                                           or NotSupportedException)
+            {
+                // Inaccessible or disappearing Start Menu folders are skipped.
+            }
+        }
+
+        if (bestPath is null || !IsStrictlyInsideStartMenuRoot(bestPath))
+        {
+            return false;
+        }
+
+        shortcutPath = bestPath;
+        return true;
+    }
+
+    private static IReadOnlyList<string> DefaultStartMenuRoots()
+    {
+        var roots = new List<string>(2);
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (!string.IsNullOrWhiteSpace(appData))
+        {
+            roots.Add(Path.Combine(
+                appData,
+                "Microsoft",
+                "Windows",
+                "Start Menu",
+                "Programs"));
+        }
+
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(programData))
+        {
+            roots.Add(Path.Combine(
+                programData,
+                "Microsoft",
+                "Windows",
+                "Start Menu",
+                "Programs"));
+        }
+
+        return roots;
+    }
+
+    private static IReadOnlyList<string> NormalizeRoots(IEnumerable<string> roots)
+    {
+        var normalized = new List<string>();
+        foreach (var root in roots)
+        {
+            var fullPath = TryGetFullPath(root);
+            if (fullPath is null)
+            {
+                continue;
+            }
+
+            if (!normalized.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+            {
+                normalized.Add(fullPath);
+            }
+        }
+
+        return normalized;
+    }
+
+    private bool IsStrictlyInsideStartMenuRoot(string path)
+    {
+        foreach (var root in _startMenuRoots)
+        {
+            if (IsStrictlyInside(root, path))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsStrictlyInside(string root, string candidate)
+    {
+        var fullRoot = TryGetFullPath(root);
+        var fullCandidate = TryGetFullPath(candidate);
+        if (fullRoot is null || fullCandidate is null)
+        {
+            return false;
+        }
+
+        var rootWithSeparator = fullRoot.EndsWith(Path.DirectorySeparatorChar) ||
+                                fullRoot.EndsWith(Path.AltDirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        return !string.Equals(fullRoot, fullCandidate, StringComparison.OrdinalIgnoreCase) &&
+               fullCandidate.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? TryGetFullPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(path.Trim());
+        }
+        catch (Exception ex) when (ex is ArgumentException
+                                       or NotSupportedException
+                                       or PathTooLongException
+                                       or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    private static List<string> TokenizeName(string value)
+    {
+        var tokens = new List<string>();
+        var tokenStart = -1;
+        for (var index = 0; index <= value.Length; index++)
+        {
+            var isTokenChar = index < value.Length && char.IsLetterOrDigit(value[index]);
+            if (isTokenChar)
+            {
+                if (tokenStart < 0)
+                {
+                    tokenStart = index;
+                }
+
+                continue;
+            }
+
+            if (tokenStart >= 0)
+            {
+                var token = value[tokenStart..index].ToLowerInvariant();
+                tokens.Add(string.Equals(token, "ms", StringComparison.Ordinal)
+                    ? "microsoft"
+                    : token);
+                tokenStart = -1;
+            }
+        }
+
+        return tokens;
+    }
+
+    private static bool ContainsAllTokens(List<string> candidate, List<string> query)
+    {
+        foreach (var token in query)
+        {
+            if (!candidate.Contains(token))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TokensEqual(List<string> left, List<string> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < left.Count; index++)
+        {
+            if (!string.Equals(left[index], right[index], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 

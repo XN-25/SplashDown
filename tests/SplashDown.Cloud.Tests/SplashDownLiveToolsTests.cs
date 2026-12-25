@@ -364,6 +364,10 @@ public class SplashDownLiveToolsTests
         Assert.Contains("find_files", instruction, StringComparison.Ordinal);
         Assert.Contains("open_file", instruction, StringComparison.Ordinal);
         Assert.Contains(
+            "Do NOT claim an action is already done (e.g. 'I started the download' or 'I clicked X') in speech before receiving the tool response confirming it.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "do NOT click the File Explorer search bar",
             instruction,
             StringComparison.Ordinal);
