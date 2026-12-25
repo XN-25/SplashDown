@@ -90,6 +90,8 @@ internal sealed class FakeInputSimulator : InputSimulatorBase, ITargetFocuser
 
     public List<Point> PointerMoves { get; } = [];
 
+    public List<Point> Hovers { get; } = [];
+
     public List<Point> Clicks { get; } = [];
 
     public List<(Point From, Point To, int Steps)> Drags { get; } = [];
@@ -136,6 +138,13 @@ internal sealed class FakeInputSimulator : InputSimulatorBase, ITargetFocuser
     {
         Events.Add("keycombo");
         KeyCombos.Add(keys.ToArray());
+    }
+
+    public override void Hover(Point point)
+    {
+        Events.Add("hover");
+        Hovers.Add(point);
+        base.Hover(point);
     }
 
     protected override void MovePointer(Point point) => PointerMoves.Add(point);

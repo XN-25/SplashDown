@@ -229,6 +229,32 @@ public class InputSimulatorTests
     }
 
     [Fact]
+    public void Win32InputSimulator_Hover_InvokesPointerCallbackWithHoverKind_WithoutClick()
+    {
+        var events = new List<(int X, int Y, string Kind)>();
+        var moves = new List<Point>();
+        var downs = 0;
+        var ups = 0;
+        var simulator = new Win32InputSimulator(
+            new InMemoryClipboard(),
+            point => moves.Add(point),
+            () => downs++,
+            () => ups++,
+            (_, _) => { })
+        {
+            OnPointerAction = (x, y, kind) => events.Add((x, y, kind))
+        };
+
+        simulator.Hover(new Point(641, 482));
+
+        var pointerEvent = Assert.Single(events);
+        Assert.Equal((641, 482, "hover"), pointerEvent);
+        Assert.Equal(new Point(641, 482), Assert.Single(moves));
+        Assert.Equal(0, downs);
+        Assert.Equal(0, ups);
+    }
+
+    [Fact]
     public void Win32InputSimulator_Wheel_InvokesPointerCallbackOnlyWhenPositionPresent()
     {
         var events = new List<(int X, int Y, string Kind)>();

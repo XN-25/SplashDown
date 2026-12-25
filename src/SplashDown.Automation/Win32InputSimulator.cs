@@ -59,8 +59,8 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
     /// <summary>
     /// Optional overlay hook invoked with physical screen pixels and the
-    /// pointer gesture kind ("click", "drag", or "scroll"). Never allowed to
-    /// block or break synthesized input.
+    /// pointer gesture kind ("click", "drag", "scroll", or "hover"). Never
+    /// allowed to block or break synthesized input.
     /// </summary>
     public Action<int, int, string>? OnPointerAction { get; init; }
 
@@ -70,6 +70,12 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         MovePointer(point);
         MouseButtonDown();
         MouseButtonUp();
+    }
+
+    public override void Hover(Point point)
+    {
+        NotifyPointer(point, "hover");
+        MovePointer(point);
     }
 
     public override void Drag(Point from, Point to, int steps)

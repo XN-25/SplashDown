@@ -115,6 +115,33 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsHoverTools()
+    {
+        var hoverTag = SplashDownLiveTools.MapToolCall(
+            Call("hover_tag", """{"tag":3}"""));
+        Assert.Equal(LiveToolActionKind.HoverTag, hoverTag.Kind);
+        Assert.Equal(3, hoverTag.Tag);
+        Assert.Null(hoverTag.Intent);
+
+        var hoverCoords = SplashDownLiveTools.MapToolCall(
+            Call("hover_coords", """{"x":0.5,"y":0.25}"""));
+        Assert.Equal(LiveToolActionKind.ExecuteIntent, hoverCoords.Kind);
+        Assert.Equal("hover", hoverCoords.Intent!.ActionType);
+        Assert.Equal("0.5", hoverCoords.Intent.Parameters["x"]);
+        Assert.Equal("0.25", hoverCoords.Intent.Parameters["y"]);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("hover_tag", """{}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("hover_tag", """{"tag":0}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("hover_coords", """{"x":0.5}""")).Kind);
+    }
+
+    [Fact]
     public void MapsFindFilesAndOpenFile()
     {
         var find = SplashDownLiveTools.MapToolCall(
@@ -259,6 +286,8 @@ public class SplashDownLiveToolsTests
     [InlineData("system_power", """{}""")]
     [InlineData("system_power", """{"action":"hibernate"}""")]
     [InlineData("click_tag", """{}""")]
+    [InlineData("hover_tag", """{}""")]
+    [InlineData("hover_coords", """{}""")]
     [InlineData("type_into_tag", """{"tag":1}""")]
     [InlineData("type_into_tag", """{"tag":0,"text":"hi"}""")]
     [InlineData("done", """{}""")]
@@ -340,12 +369,14 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(20, tools.Count);
+        Assert.Equal(22, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
         Assert.Contains(tools, tool => tool.Name == "double_click_tag");
         Assert.Contains(tools, tool => tool.Name == "double_click_coords");
+        Assert.Contains(tools, tool => tool.Name == "hover_tag");
+        Assert.Contains(tools, tool => tool.Name == "hover_coords");
         Assert.Contains(tools, tool => tool.Name == "type_into_tag");
         Assert.Contains(tools, tool => tool.Name == "type_at_coords");
         Assert.Contains(tools, tool => tool.Name == "find_files");
@@ -391,6 +422,16 @@ public class SplashDownLiveToolsTests
         Assert.Contains("ALWAYS call open_url with the direct search URL", instruction, StringComparison.Ordinal);
         Assert.Contains("https://www.bing.com/search?q=greenwashing", instruction, StringComparison.Ordinal);
         Assert.Contains("Only type into an on-page search box", instruction, StringComparison.Ordinal);
+        Assert.Contains("hover_tag", instruction, StringComparison.Ordinal);
+        Assert.Contains("hover_coords", instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "Pass plain app names to launch_app (for example launch_app(\"teams\"), launch_app(\"whatsapp\"), or launch_app(\"spotify\")) instead of protocol URIs like \"ms-teams:\".",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "When a context menu opens (e.g. looking for 'Download'), read ALL visible menu items first and click the exact match—do NOT click submenus like 'Open in' or 'Change default' when the target action is already in the menu.",
+            instruction,
+            StringComparison.Ordinal);
         Assert.Contains("clickable control tags", instruction, StringComparison.Ordinal);
         Assert.Contains("NEVER page text or redacted placeholders", instruction, StringComparison.Ordinal);
     }

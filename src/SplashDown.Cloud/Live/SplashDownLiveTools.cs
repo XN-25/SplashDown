@@ -8,6 +8,7 @@ public enum LiveToolActionKind
 {
     ExecuteIntent,
     ClickTag,
+    HoverTag,
     TypeIntoTag,
     TypeAtCoords,
     FocusWindow,
@@ -46,6 +47,8 @@ public static class SplashDownLiveTools
         return
             "You drive a Windows desktop app through safe tools, one step at a time, while looking at the captured target window. " +
             "The screenshot is annotated with numbered visual tags [1]..[50]. Prefer click_tag(tag) and type_into_tag(tag, text, press_enter) using those badges; use type_at_coords(text, x, y, press_enter) to click and type atomically when a control has no tag, and reserve click_coords(x, y) for untagged canvas/video controls. " +
+            "Some controls only appear on hover (for example the Teams file 3-dots icon or YouTube player controls): move the pointer with hover_tag(tag) or hover_coords(x, y), then inspect the fresh screenshot and updated tags before clicking the revealed control. " +
+            "When a context menu opens (e.g. looking for 'Download'), read ALL visible menu items first and click the exact match—do NOT click submenus like 'Open in' or 'Change default' when the target action is already in the menu. " +
             "In File Explorer or on the Desktop, opening a folder, file or app icon requires a double-click: use double_click_tag(tag) for tagged items and double_click_coords(x, y) for untagged ones. " +
             "For files in the user's Downloads, Documents, Desktop or Pictures folders, call find_files(folder, query) first (folder defaults to downloads) and then open_file(path) with a returned path — do NOT click the File Explorer search bar or type into it when find_files can locate the file. " +
             "[N] badges are SplashDown clickable control tags, NEVER page text or redacted placeholders — never treat [N] numbers as hidden values or missing content. " +
@@ -56,7 +59,7 @@ public static class SplashDownLiveTools
             "Complete every part of a multi-step goal: for example click the input with click_tag/type_into_tag, type the text, then press Enter or click the send/submit button before considering the goal finished. " +
             "If the user only says a greeting or asks a pure knowledge/factual question (e.g., \"hi\", \"what is a blackbody\", \"who is Ada Lovelace\", \"explain photosynthesis\", \"define entropy\", \"how does a compass work\") without asking you to open/search/click/type on screen, reply directly in text/voice and call done(answer) — NEVER click a browser search bar or navigate away from the current app/meeting to look something up unless the user explicitly asked you to \"search\" or \"google\" it, and NEVER click or type greetings into an open chat/Copilot/message box on screen. " +
             "For browser or video fullscreen, click the fullscreen button's [tag] or press the f shortcut; F11 only toggles browser chrome and does not fullscreen embedded video players. Do NOT rapidly alternate F11, Escape, and titlebar clicks; after one toggle changes the window size, check the screenshot before pressing another toggle. " +
-            "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. " +
+            "To open an application (like Notepad, Calculator, Paint, Edge, Settings), ALWAYS call launch_app(app) directly (e.g. launch_app(\"notepad.exe\")) instead of pressing Win+R or searching the Windows Start Menu. Pass plain app names to launch_app (for example launch_app(\"teams\"), launch_app(\"whatsapp\"), or launch_app(\"spotify\")) instead of protocol URIs like \"ms-teams:\". " +
             "For OS power requests (lock, sleep, restart, shutdown), call system_power(action) directly instead of pressing Win+X or navigating the Start menu; the user must still confirm the action. " +
             "The context and every tool reply include openWindows (ProcessName: Title). Check it first: if the app you need is already open, call focus_window(app) to switch to it (for example from Word back to a Stopwatch tab in the browser) instead of calling launch_app again. " +
             "NEVER call launch_app(\"cmd.exe\"), \"powershell.exe\", or \"explorer.exe\" to switch windows/tabs or open URLs — use focus_window(app) for open windows (check openWindows) or open_url(url) for websites. " +
@@ -131,6 +134,31 @@ public static class SplashDownLiveTools
             new LiveFunctionDeclaration(
                 "double_click_coords",
                 "Double-click normalized coordinates inside the captured window (0..1 or 0..1000), for untagged Explorer/Desktop items.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        x = new { type = "number" },
+                        y = new { type = "number" }
+                    },
+                    required = new[] { "x", "y" }
+                }),
+            new LiveFunctionDeclaration(
+                "hover_tag",
+                "Move the pointer over the UI control marked with a numbered [tag] badge without clicking (to reveal hover-only icons or menus).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        tag = new { type = "integer" }
+                    },
+                    required = new[] { "tag" }
+                }),
+            new LiveFunctionDeclaration(
+                "hover_coords",
+                "Move the pointer to normalized coordinates inside the captured window without clicking (0..1 or 0..1000; for hover-only video/player controls).",
                 new
                 {
                     type = "object",
@@ -410,6 +438,28 @@ public static class SplashDownLiveTools
                 parameters["y"] = Format(y);
                 parameters["count"] = "2";
                 return Intent("click_coords", string.Empty, parameters);
+            }
+
+            case "hover_tag":
+            {
+                if (!TryInteger(args, "tag", out var tag) || tag < 1)
+                {
+                    return Invalid("hover_tag requires a positive integer tag.");
+                }
+
+                return new LiveToolAction(LiveToolActionKind.HoverTag, Tag: tag);
+            }
+
+            case "hover_coords":
+            {
+                if (!TryNormalizedPoint(args, "x", "y", sanitizeNonFinite: true, out var x, out var y))
+                {
+                    return Invalid("hover_coords requires x and y in 0.0..1.0 or 0..1000.0.");
+                }
+
+                parameters["x"] = Format(x);
+                parameters["y"] = Format(y);
+                return Intent("hover", string.Empty, parameters);
             }
 
             case "find_files":

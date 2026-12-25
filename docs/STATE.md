@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-029i - Ignore empty TurnComplete nudges, add Start Menu .lnk PWA lookup, and ground action narration
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 936/936 passed across 8 test projects)
+- Phase: S-029j - Protocol-style PWA lookup, UiaGrounder walk cap, fast open_url tab detect, and hover tool
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 950/950 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -124,4 +124,4 @@
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - NOT USED: S-028 adds a Windows Taskbar icon plus a `Quit SplashDown` row inside the pill's Settings panel instead of a system tray icon.
 
 ## Next Task
-- S-029i complete.
+- S-029j complete.

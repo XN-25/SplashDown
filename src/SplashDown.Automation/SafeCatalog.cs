@@ -17,7 +17,8 @@ public enum SafeCommandKind
     Drag,
     KeyCombo,
     SystemPower,
-    OpenFile
+    OpenFile,
+    Hover
 }
 
 /// <summary>
@@ -146,6 +147,8 @@ public sealed class SafeCatalog
                 return TryResolveFileOp(intent, out command);
             case "click_element":
                 return TryResolveClickElement(intent, out command);
+            case "hover":
+                return TryResolveHover(intent, out command);
             case "click_coords":
             case "vision_click":
                 return TryResolveVisionClick(intent, out command);
@@ -352,6 +355,47 @@ public sealed class SafeCatalog
             X = hasCoords ? x : 0,
             Y = hasCoords ? y : 0,
             ClickCount = clickCount
+        };
+        return true;
+    }
+
+    private static bool TryResolveHover(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+
+        var elementId = (intent.Target ?? string.Empty).Trim();
+        if (elementId.Length > 0 && !IsValidElementId(elementId))
+        {
+            return false;
+        }
+
+        var hasX = GetParam(intent, "x") is not null;
+        var hasY = GetParam(intent, "y") is not null;
+        var hasCoords = false;
+        double x = 0;
+        double y = 0;
+        if (hasX || hasY)
+        {
+            if (!hasX || !hasY || !TryReadNormalizedPoint(intent, "x", "y", out x, out y))
+            {
+                return false;
+            }
+
+            hasCoords = true;
+        }
+
+        if (elementId.Length == 0 && !hasCoords)
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.Hover,
+            ElementId = elementId,
+            HasCanvasCoords = hasCoords,
+            X = hasCoords ? x : 0,
+            Y = hasCoords ? y : 0
         };
         return true;
     }

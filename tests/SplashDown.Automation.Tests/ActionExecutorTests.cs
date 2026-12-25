@@ -139,6 +139,65 @@ public class ActionExecutorTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_Hover_WithElementTarget_CallsHoverWithoutClick()
+    {
+        var target = TestData.Button();
+        var input = new FakeInputSimulator();
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new SynthesizedInputInvoker(input),
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(
+            TestData.Intent("hover", "btn-submit"),
+            Array.Empty<UIElement>(),
+            CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Hovered at 60,35", receipt.Message, StringComparison.Ordinal);
+        var hover = Assert.Single(input.Hovers);
+        Assert.Equal(new Point(60, 35), hover);
+        Assert.Empty(input.Clicks);
+        Assert.Equal(new Point(60, 35), Assert.Single(input.PointerMoves));
+        Assert.Contains("hover", input.Events);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_Hover_WithCanvasCoords_UsesVisionCoordsAndHoversAtMappedPoint()
+    {
+        var input = new FakeInputSimulator();
+        var canvas = new CanvasRect(0, 0, 100, 100);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(false),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new SynthesizedInputInvoker(input),
+                new VisionCoordsInvoker(input, canvas, dpiScale: 1.0)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new NullElementLookup());
+
+        var receipt = await executor.ExecuteAsync(
+            TestData.Intent(
+                "hover",
+                string.Empty,
+                new Dictionary<string, string> { ["x"] = "0.5", ["y"] = "0.5" }),
+            Array.Empty<UIElement>(),
+            CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=VisionCoords", receipt.Message, StringComparison.Ordinal);
+        var hover = Assert.Single(input.Hovers);
+        Assert.Equal(new Point(50, 50), hover);
+        Assert.Empty(input.Clicks);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_CanvasClickWithNoElement_RecordsVisionCoordsAndMapsCenter()
     {
         var input = new FakeInputSimulator();

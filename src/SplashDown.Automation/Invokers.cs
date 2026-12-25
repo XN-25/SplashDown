@@ -391,6 +391,25 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                             : $"Clicked at {point.X},{point.Y} via synthesized input."));
                 }
 
+                case SafeCommandKind.Hover:
+                {
+                    if (!TryResolvePoint(command, target, out var point))
+                    {
+                        return Task.FromResult(new InvocationResult(
+                            false,
+                            "No element bounds or canvas coordinates available for hover."));
+                    }
+
+                    FocusTarget(target);
+                    _input.Hover(point);
+                    // Allow CSS/Teams/YouTube hover menus to appear before the
+                    // next screenshot is captured.
+                    Thread.Sleep(180);
+                    return Task.FromResult(new InvocationResult(
+                        true,
+                        $"Hovered at {point.X},{point.Y} via synthesized input."));
+                }
+
                 case SafeCommandKind.UiType:
                 case SafeCommandKind.DocInsert:
                 {
@@ -643,6 +662,16 @@ public sealed class VisionCoordsInvoker : IMechanismInvoker
                         command.ClickCount == 2
                             ? $"Double-clicked canvas point at {point.X},{point.Y}."
                             : $"Clicked canvas point at {point.X},{point.Y}."));
+                }
+
+                case SafeCommandKind.Hover when command.HasCanvasCoords:
+                {
+                    var point = _canvasRect.MapNormalized(command.X, command.Y, _dpiScale);
+                    _input.Hover(point);
+                    Thread.Sleep(180);
+                    return Task.FromResult(new InvocationResult(
+                        true,
+                        $"Hovered canvas point at {point.X},{point.Y}."));
                 }
 
                 case SafeCommandKind.Drag:

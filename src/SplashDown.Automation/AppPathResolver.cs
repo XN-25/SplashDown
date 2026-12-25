@@ -101,11 +101,106 @@ public sealed class AppPathResolver
             return true;
         }
 
-        var candidateExe = FriendlyAliases.TryGetValue(trimmed, out var mapped)
+        var startMenuQuery = trimmed;
+        if (TryNormalizeProtocolSlug(trimmed, out var normalizedSlug))
+        {
+            startMenuQuery = normalizedSlug;
+        }
+        else if (trimmed.Contains(':'))
+        {
+            // Unsupported URI forms (ms-settings:display, spotify:track:123)
+            // are never app names and must not fall through to Start Menu.
+            return false;
+        }
+
+        if (TryResolveFromRegistry(trimmed, out var resolved) ||
+            (!string.Equals(startMenuQuery, trimmed, StringComparison.OrdinalIgnoreCase) &&
+             TryResolveFromRegistry(startMenuQuery, out resolved)))
+        {
+            executablePath = resolved;
+            return true;
+        }
+
+        if (TryResolveStartMenuShortcut(startMenuQuery, out var shortcutPath))
+        {
+            executablePath = shortcutPath;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Store/PWA launch targets sometimes arrive as protocol slugs such as
+    /// <c>ms-teams:</c>, <c>teams:</c>, <c>spotify:</c> or <c>whatsapp:</c>.
+    /// Strips the trailing colon and turns hyphens/underscores into spaces so
+    /// the Start Menu .lnk lookup can find the installed app entry. Full
+    /// protocols (http/https/ms-settings) are deliberately rejected.
+    /// </summary>
+    private static bool TryNormalizeProtocolSlug(string value, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Contains("://", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var trailingColon = trimmed.EndsWith(':');
+        var colonIndex = trimmed.IndexOf(':');
+        if (colonIndex >= 0 && colonIndex != trimmed.Length - 1)
+        {
+            return false;
+        }
+
+        var name = trailingColon ? trimmed[..^1] : trimmed;
+        if (name.Length == 0 ||
+            name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var scheme = name.Replace('_', '-').ToLowerInvariant();
+        if (scheme is "http" or "https" or "ms-settings")
+        {
+            return false;
+        }
+
+        // Only slug-looking values need rewriting; plain names are already
+        // handled by FriendlyAliases/StartMenuAliases and token matching.
+        if (!trailingColon &&
+            !name.Contains('-') &&
+            !name.Contains('_'))
+        {
+            normalized = name;
+            return true;
+        }
+
+        var spaced = name.Replace('-', ' ').Replace('_', ' ');
+        var parts = spaced.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        normalized = string.Join(' ', parts);
+        return true;
+    }
+
+    private bool TryResolveFromRegistry(string appName, out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        var candidateExe = FriendlyAliases.TryGetValue(appName, out var mapped)
             ? mapped
-            : trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                ? trimmed
-                : trimmed + ".exe";
+            : appName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? appName
+                : appName + ".exe";
 
         string? raw;
         try
@@ -123,13 +218,7 @@ public sealed class AppPathResolver
             IsExePath(resolved) &&
             SafeFileExists(resolved))
         {
-            executablePath = resolved;
-            return true;
-        }
-
-        if (TryResolveStartMenuShortcut(trimmed, out var shortcutPath))
-        {
-            executablePath = shortcutPath;
+            resolvedPath = resolved;
             return true;
         }
 

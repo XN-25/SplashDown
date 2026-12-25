@@ -142,7 +142,9 @@ public sealed class MechanismResolver
 
         // 6. Vision coordinates only when no element exists and the command is
         // coordinate-based (3D/WebGL canvases).
-        if ((command.Kind == SafeCommandKind.UiClick || command.Kind == SafeCommandKind.Drag) &&
+        if ((command.Kind is SafeCommandKind.UiClick
+                or SafeCommandKind.Drag
+                or SafeCommandKind.Hover) &&
             _capabilities.VisionCoordsAvailable)
         {
             return Mechanism.VisionCoords;

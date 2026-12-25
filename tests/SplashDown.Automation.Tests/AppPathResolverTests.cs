@@ -256,6 +256,8 @@ public class AppPathResolverTests
     [InlineData("ms teams")]
     [InlineData("teams")]
     [InlineData("Microsoft Teams")]
+    [InlineData("ms-teams:")]
+    [InlineData("ms-teams")]
     public void TryResolve_StartMenuShortcut_FindsMicrosoftTeamsLnk(string appName)
     {
         var root = CreateTempDirectory();
@@ -267,6 +269,27 @@ public class AppPathResolverTests
 
             Assert.True(resolver.TryResolve(appName, out var resolved));
             Assert.Equal(Path.GetFullPath(lnk), resolved);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void TryResolve_NonAppProtocolForms_AreRejected()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var lnk = Path.Combine(root, "Microsoft Teams.lnk");
+            File.WriteAllText(lnk, string.Empty);
+            var resolver = new AppPathResolver(_ => null, _ => false, [root]);
+
+            Assert.False(resolver.TryResolve("http://example.com", out _));
+            Assert.False(resolver.TryResolve("https://example.com", out _));
+            Assert.False(resolver.TryResolve("ms-settings:display", out _));
+            Assert.False(resolver.TryResolve("spotify:track:123", out _));
         }
         finally
         {

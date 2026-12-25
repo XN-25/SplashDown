@@ -209,12 +209,54 @@ public sealed class UiaGrounder
 }
 
 /// <summary>
+/// Internal seam over the real UIA tree so traversal budgeting and offscreen
+/// subtree pruning can be unit-tested offline with a fake tree.
+/// </summary>
+internal interface IUiaElementAdapter
+{
+    object? GetRoot(IntPtr hwnd);
+
+    bool TryReadNode(object element, int index, out UiaNode? node, out bool skipSubtree);
+
+    IEnumerable<object?> GetChildren(object element);
+}
+
+/// <summary>
 /// Real UIA tree walk via Windows UI Automation. Purely measurement-only:
 /// name, raw ControlType programmatic name, AutomationId, bounding rect and
-/// optional compact HelpText/state semantics.
+/// optional compact HelpText/state semantics. Traversal is budgeted and skips
+/// offscreen subtrees so a huge browser/DOM tree cannot stall grounding.
 /// </summary>
 public sealed class Win32UiaSource : IUiaSource
 {
+    public const int DefaultMaxElements = 600;
+    public const int DefaultMaxElapsedMs = 400;
+
+    private readonly IUiaElementAdapter _adapter;
+    private readonly int _maxElements;
+    private readonly int _maxElapsedMs;
+    private readonly Func<long> _elapsedMilliseconds;
+
+    public Win32UiaSource(
+        int maxElements = DefaultMaxElements,
+        int maxElapsedMs = DefaultMaxElapsedMs,
+        Func<long>? elapsedMilliseconds = null)
+        : this(new Win32UiaElementAdapter(), maxElements, maxElapsedMs, elapsedMilliseconds)
+    {
+    }
+
+    internal Win32UiaSource(
+        IUiaElementAdapter adapter,
+        int maxElements = DefaultMaxElements,
+        int maxElapsedMs = DefaultMaxElapsedMs,
+        Func<long>? elapsedMilliseconds = null)
+    {
+        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        _maxElements = maxElements > 0 ? maxElements : DefaultMaxElements;
+        _maxElapsedMs = maxElapsedMs > 0 ? maxElapsedMs : DefaultMaxElapsedMs;
+        _elapsedMilliseconds = elapsedMilliseconds ?? DefaultElapsedMilliseconds;
+    }
+
     public IReadOnlyList<UIElement> Ground(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero)
@@ -225,71 +267,54 @@ public sealed class Win32UiaSource : IUiaSource
         var elements = new List<UIElement>();
         try
         {
-            var root = System.Windows.Automation.AutomationElement.FromHandle(hwnd);
+            var root = _adapter.GetRoot(hwnd);
             if (root is null)
             {
                 return elements;
             }
 
-            var walker = System.Windows.Automation.TreeWalker.RawViewWalker;
-            var pending = new Stack<System.Windows.Automation.AutomationElement>();
+            var pending = new Stack<object>();
             pending.Push(root);
+            var startedAt = _elapsedMilliseconds();
 
             while (pending.Count > 0)
             {
+                if (elements.Count >= _maxElements ||
+                    _elapsedMilliseconds() - startedAt >= _maxElapsedMs)
+                {
+                    break;
+                }
+
                 var current = pending.Pop();
+                var skipSubtree = false;
                 try
                 {
-                    var info = current.Current;
-                    var bounds = info.BoundingRectangle;
-                    var automationId = info.AutomationId ?? string.Empty;
-                    var controlType = info.ControlType?.ProgrammaticName ?? string.Empty;
-                    var name = info.Name ?? string.Empty;
-
-                    var helpText = TryRead(() => UiaSemantics.NormalizeHelpText(info.HelpText));
-                    var isEnabled = TryReadBool(() => info.IsEnabled, fallback: true);
-                    var toggleState = TryRead(() => ReadToggleState(current));
-                    var expandState = TryRead(() => ReadExpandCollapseState(current));
-                    var value = ReadValue(current, controlType);
-                    var stateSummary = UiaSemantics.BuildStateSummary(
-                        isEnabled,
-                        controlType,
-                        toggleState,
-                        expandState,
-                        value);
-
-                    var index = elements.Count;
-                    var node = new UiaNode
+                    if (_adapter.TryReadNode(current, elements.Count, out var node, out skipSubtree) &&
+                        node is not null)
                     {
-                        Id = string.IsNullOrWhiteSpace(automationId)
-                            ? $"uia-{index}"
-                            : automationId,
-                        Name = name,
-                        ControlType = controlType,
-                        BoundingBox = new BoundingBox
-                        {
-                            X = bounds.X,
-                            Y = bounds.Y,
-                            Width = bounds.Width,
-                            Height = bounds.Height
-                        },
-                        HelpText = helpText,
-                        StateSummary = stateSummary
-                    };
-                    elements.Add(UiaGrounder.ToGroundedElement(node));
+                        elements.Add(UiaGrounder.ToGroundedElement(node));
+                    }
                 }
                 catch
                 {
                     // Element disappeared or is not readable; skip it.
                 }
 
+                if (skipSubtree ||
+                    elements.Count >= _maxElements ||
+                    _elapsedMilliseconds() - startedAt >= _maxElapsedMs)
+                {
+                    continue;
+                }
+
                 try
                 {
-                    var child = walker.GetFirstChild(current);
-                    while (child is not null)
+                    foreach (var child in _adapter.GetChildren(current))
                     {
-                        pending.Push(child);
-                        child = walker.GetNextSibling(child);
+                        if (child is not null)
+                        {
+                            pending.Push(child);
+                        }
                     }
                 }
                 catch
@@ -307,106 +332,204 @@ public sealed class Win32UiaSource : IUiaSource
         return elements;
     }
 
-    private static string? ReadToggleState(System.Windows.Automation.AutomationElement element)
+    private static long DefaultElapsedMilliseconds()
     {
-        try
-        {
-            if (element.TryGetCurrentPattern(
-                    System.Windows.Automation.TogglePattern.Pattern,
-                    out var pattern) &&
-                pattern is System.Windows.Automation.TogglePattern toggle)
-            {
-                return toggle.Current.ToggleState switch
-                {
-                    System.Windows.Automation.ToggleState.On => "On",
-                    System.Windows.Automation.ToggleState.Off => "Off",
-                    _ => null
-                };
-            }
-        }
-        catch
-        {
-            // Pattern or property unavailable for this control.
-        }
-
-        return null;
+        return (long)(System.Diagnostics.Stopwatch.GetTimestamp()
+                      * 1000.0
+                      / System.Diagnostics.Stopwatch.Frequency);
     }
 
-    private static string? ReadExpandCollapseState(System.Windows.Automation.AutomationElement element)
+    private sealed class Win32UiaElementAdapter : IUiaElementAdapter
     {
-        try
+        public object? GetRoot(IntPtr hwnd)
         {
-            if (element.TryGetCurrentPattern(
-                    System.Windows.Automation.ExpandCollapsePattern.Pattern,
-                    out var pattern) &&
-                pattern is System.Windows.Automation.ExpandCollapsePattern expand)
+            return System.Windows.Automation.AutomationElement.FromHandle(hwnd);
+        }
+
+        public bool TryReadNode(
+            object element,
+            int index,
+            out UiaNode? node,
+            out bool skipSubtree)
+        {
+            node = null;
+            skipSubtree = false;
+            if (element is not System.Windows.Automation.AutomationElement current)
             {
-                return expand.Current.ExpandCollapseState switch
-                {
-                    System.Windows.Automation.ExpandCollapseState.Expanded => "Expanded",
-                    System.Windows.Automation.ExpandCollapseState.Collapsed => "Collapsed",
-                    _ => null
-                };
+                return false;
             }
-        }
-        catch
-        {
-            // Pattern or property unavailable for this control.
+
+            var info = current.Current;
+            if (TryReadBool(() => info.IsOffscreen, fallback: false))
+            {
+                skipSubtree = true;
+                return false;
+            }
+
+            var bounds = info.BoundingRectangle;
+            var automationId = info.AutomationId ?? string.Empty;
+            var controlType = info.ControlType?.ProgrammaticName ?? string.Empty;
+            var name = info.Name ?? string.Empty;
+
+            var helpText = TryRead(() => UiaSemantics.NormalizeHelpText(info.HelpText));
+            var isEnabled = TryReadBool(() => info.IsEnabled, fallback: true);
+            var toggleState = TryRead(() => ReadToggleState(current));
+            var expandState = TryRead(() => ReadExpandCollapseState(current));
+            var value = ReadValue(current, controlType);
+            var stateSummary = UiaSemantics.BuildStateSummary(
+                isEnabled,
+                controlType,
+                toggleState,
+                expandState,
+                value);
+
+            node = new UiaNode
+            {
+                Id = string.IsNullOrWhiteSpace(automationId)
+                    ? $"uia-{index}"
+                    : automationId,
+                Name = name,
+                ControlType = controlType,
+                BoundingBox = new BoundingBox
+                {
+                    X = bounds.X,
+                    Y = bounds.Y,
+                    Width = bounds.Width,
+                    Height = bounds.Height
+                },
+                HelpText = helpText,
+                StateSummary = stateSummary
+            };
+            return true;
         }
 
-        return null;
-    }
-
-    private static string? ReadValue(
-        System.Windows.Automation.AutomationElement element,
-        string controlType)
-    {
-        if (string.IsNullOrWhiteSpace(controlType) ||
-            (!controlType.Contains("Edit", StringComparison.OrdinalIgnoreCase) &&
-             !controlType.Contains("ComboBox", StringComparison.OrdinalIgnoreCase)))
+        public IEnumerable<object?> GetChildren(object element)
         {
+            var children = new List<object?>();
+            if (element is not System.Windows.Automation.AutomationElement current)
+            {
+                return children;
+            }
+
+            try
+            {
+                var walker = System.Windows.Automation.TreeWalker.RawViewWalker;
+                var child = walker.GetFirstChild(current);
+                while (child is not null)
+                {
+                    children.Add(child);
+                    child = walker.GetNextSibling(child);
+                }
+            }
+            catch
+            {
+                // Child enumeration failed; parent loop continues elsewhere.
+            }
+
+            return children;
+        }
+
+        private static string? ReadToggleState(System.Windows.Automation.AutomationElement element)
+        {
+            try
+            {
+                if (element.TryGetCurrentPattern(
+                        System.Windows.Automation.TogglePattern.Pattern,
+                        out var pattern) &&
+                    pattern is System.Windows.Automation.TogglePattern toggle)
+                {
+                    return toggle.Current.ToggleState switch
+                    {
+                        System.Windows.Automation.ToggleState.On => "On",
+                        System.Windows.Automation.ToggleState.Off => "Off",
+                        _ => null
+                    };
+                }
+            }
+            catch
+            {
+                // Pattern or property unavailable for this control.
+            }
+
             return null;
         }
 
-        try
+        private static string? ReadExpandCollapseState(System.Windows.Automation.AutomationElement element)
         {
-            if (element.TryGetCurrentPattern(
-                    System.Windows.Automation.ValuePattern.Pattern,
-                    out var pattern) &&
-                pattern is System.Windows.Automation.ValuePattern valuePattern)
+            try
             {
-                return valuePattern.Current.Value ?? string.Empty;
+                if (element.TryGetCurrentPattern(
+                        System.Windows.Automation.ExpandCollapsePattern.Pattern,
+                        out var pattern) &&
+                    pattern is System.Windows.Automation.ExpandCollapsePattern expand)
+                {
+                    return expand.Current.ExpandCollapseState switch
+                    {
+                        System.Windows.Automation.ExpandCollapseState.Expanded => "Expanded",
+                        System.Windows.Automation.ExpandCollapseState.Collapsed => "Collapsed",
+                        _ => null
+                    };
+                }
+            }
+            catch
+            {
+                // Pattern or property unavailable for this control.
+            }
+
+            return null;
+        }
+
+        private static string? ReadValue(
+            System.Windows.Automation.AutomationElement element,
+            string controlType)
+        {
+            if (string.IsNullOrWhiteSpace(controlType) ||
+                (!controlType.Contains("Edit", StringComparison.OrdinalIgnoreCase) &&
+                 !controlType.Contains("ComboBox", StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            try
+            {
+                if (element.TryGetCurrentPattern(
+                        System.Windows.Automation.ValuePattern.Pattern,
+                        out var pattern) &&
+                    pattern is System.Windows.Automation.ValuePattern valuePattern)
+                {
+                    return valuePattern.Current.Value ?? string.Empty;
+                }
+            }
+            catch
+            {
+                // ValuePattern unavailable for this control.
+            }
+
+            return null;
+        }
+
+        private static T? TryRead<T>(Func<T?> reader)
+        {
+            try
+            {
+                return reader();
+            }
+            catch
+            {
+                return default;
             }
         }
-        catch
-        {
-            // ValuePattern unavailable for this control.
-        }
 
-        return null;
-    }
-
-    private static T? TryRead<T>(Func<T?> reader)
-    {
-        try
+        private static bool TryReadBool(Func<bool> reader, bool fallback)
         {
-            return reader();
-        }
-        catch
-        {
-            return default;
-        }
-    }
-
-    private static bool TryReadBool(Func<bool> reader, bool fallback)
-    {
-        try
-        {
-            return reader();
-        }
-        catch
-        {
-            return fallback;
+            try
+            {
+                return reader();
+            }
+            catch
+            {
+                return fallback;
+            }
         }
     }
 }

@@ -2279,6 +2279,68 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.HoverTag:
+                                {
+                                    if (!TryResolveTaggedElement(
+                                            latestTags,
+                                            action.Tag ?? 0,
+                                            out var element,
+                                            out var tagError))
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = tagError
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var elementId = (element!.Id ?? string.Empty).Trim();
+                                    ActionIntent hoverIntent;
+                                    if (elementId.Length > 0)
+                                    {
+                                        hoverIntent = BuildHoverElementIntent(elementId);
+                                    }
+                                    else
+                                    {
+                                        if (!TryResolveTaggedCenter(
+                                                latestTags,
+                                                latestFrame,
+                                                action.Tag ?? 0,
+                                                out var normalizedX,
+                                                out var normalizedY,
+                                                out tagError))
+                                        {
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(call.Id, call.Name, new
+                                                {
+                                                    ok = false,
+                                                    error = tagError
+                                                })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        hoverIntent = BuildHoverCoordsIntent(normalizedX, normalizedY);
+                                    }
+
+                                    var result = await RunLiveIntentAsync(hoverIntent)
+                                        .ConfigureAwait(false);
+                                    if (result.Terminal is not null)
+                                    {
+                                        return result.Terminal;
+                                    }
+
+                                    await SendActionFeedbackAsync(
+                                            call,
+                                            result.Receipt!,
+                                            result.FrameUpdated)
+                                        .ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.TypeIntoTag:
                                 {
                                     if (!TryResolveTaggedElement(
@@ -2997,6 +3059,32 @@ public sealed class Orchestrator : IOrchestrator
             ActionType = "click_element",
             Target = elementId,
             Parameters = parameters
+        };
+    }
+
+    private static ActionIntent BuildHoverElementIntent(string elementId)
+    {
+        return new ActionIntent
+        {
+            ActionType = "hover",
+            Target = elementId,
+            Parameters = new Dictionary<string, string>()
+        };
+    }
+
+    private static ActionIntent BuildHoverCoordsIntent(
+        double normalizedX,
+        double normalizedY)
+    {
+        return new ActionIntent
+        {
+            ActionType = "hover",
+            Target = string.Empty,
+            Parameters = new Dictionary<string, string>
+            {
+                ["x"] = normalizedX.ToString("R", CultureInfo.InvariantCulture),
+                ["y"] = normalizedY.ToString("R", CultureInfo.InvariantCulture)
+            }
         };
     }
 
@@ -4141,6 +4229,7 @@ public sealed class Orchestrator : IOrchestrator
             settleFailure = await WaitForPostActionSettleAsync(
                     intent,
                     observation,
+                    before,
                     targetHwnd,
                     launchSnapshot,
                     ct)
@@ -4273,6 +4362,7 @@ public sealed class Orchestrator : IOrchestrator
     private async Task<string?> WaitForPostActionSettleAsync(
         ActionIntent intent,
         ScreenObservation? observation,
+        CapturedFrame before,
         IntPtr targetHwnd,
         HashSet<IntPtr>? launchSnapshot,
         CancellationToken ct)
@@ -4287,6 +4377,8 @@ public sealed class Orchestrator : IOrchestrator
             var appeared = await WaitForLaunchedWindowAsync(
                     intent,
                     launchSnapshot ?? new HashSet<IntPtr>(),
+                    before,
+                    targetHwnd,
                     ct)
                 .ConfigureAwait(false);
             return appeared ? null : LaunchWindowTimeoutMessage;
@@ -4333,17 +4425,24 @@ public sealed class Orchestrator : IOrchestrator
     /// <summary>
     /// Polls for the window opened by a launch-style action until it produces
     /// a valid painted frame (at least 2048 bytes), then waits once for the
-    /// initial UI to finish painting. Returns false on timeout.
+    /// initial UI to finish painting. For open_url/web_search in an already
+    /// open browser, a significant change of the foreground target frame is
+    /// treated as a newly opened tab. Returns false on timeout.
     /// </summary>
     private async Task<bool> WaitForLaunchedWindowAsync(
         ActionIntent intent,
         HashSet<IntPtr> snapshot,
+        CapturedFrame before,
+        IntPtr targetHwnd,
         CancellationToken ct)
     {
         var expectedProcess = GetLaunchedProcessName(intent);
         var pollInterval = _launchPollInterval;
         var timeout = _launchWindowTimeout;
         var elapsed = TimeSpan.Zero;
+        var canDetectSameWindowTab =
+            string.Equals(intent.ActionType?.Trim(), "open_url", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(intent.ActionType?.Trim(), "web_search", StringComparison.OrdinalIgnoreCase);
 
         while (elapsed < timeout)
         {
@@ -4367,6 +4466,23 @@ public sealed class Orchestrator : IOrchestrator
                     $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
                 return true;
             }
+
+            if (canDetectSameWindowTab &&
+                before.PngBytes is { Length: > 0 } &&
+                TargetWindowIsForeground(targetHwnd) &&
+                HasForegroundTargetFrameChanged(targetHwnd, before))
+            {
+                if (_launchPaintSettleDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(_launchPaintSettleDelay, ct).ConfigureAwait(false);
+                }
+
+                _runLog?.Log(
+                    "settle",
+                    $"launch-window tab-change detected hwnd=0x{targetHwnd.ToInt64():X} " +
+                    $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
+                return true;
+            }
         }
 
         _runLog?.Log(
@@ -4374,6 +4490,66 @@ public sealed class Orchestrator : IOrchestrator
             $"launch-window timeout waited={timeout.TotalMilliseconds:0}ms " +
             $"action={intent.ActionType}");
         return false;
+    }
+
+    private bool TargetWindowIsForeground(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        if (_windowProvider is IForegroundWindowSource foregroundSource)
+        {
+            try
+            {
+                return foregroundSource.GetForegroundHwnd() == targetHwnd;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool HasForegroundTargetFrameChanged(IntPtr targetHwnd, CapturedFrame before)
+    {
+        CapturedFrame? after;
+        try
+        {
+            after = _windowProvider.CaptureTarget(window =>
+                window.Hwnd == targetHwnd && !_exclusion.IsExcluded(window));
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (after?.PngBytes is not { } afterBytes ||
+            afterBytes.Length < MinUsableTargetCaptureBytes ||
+            before.PngBytes is not { } beforeBytes ||
+            beforeBytes.Length == 0)
+        {
+            return false;
+        }
+
+        if (before.Width != after.Width || before.Height != after.Height)
+        {
+            return true;
+        }
+
+        // A new tab usually changes the compressed screenshot size; when the
+        // size is within 3% also compare the bytes so same-sized new content is
+        // still detected quickly.
+        var lengthDelta = Math.Abs(afterBytes.Length - beforeBytes.Length);
+        if (lengthDelta > beforeBytes.Length * 0.03)
+        {
+            return true;
+        }
+
+        return !beforeBytes.AsSpan().SequenceEqual(afterBytes);
     }
 
     private bool TryFindPaintedLaunchedWindow(

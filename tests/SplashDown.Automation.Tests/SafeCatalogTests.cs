@@ -10,6 +10,7 @@ public class SafeCatalogTests
     [InlineData("web_search", "splashdown docs", SafeCommandKind.WebSearch)]
     [InlineData("doc_insert", "hello world", SafeCommandKind.DocInsert)]
     [InlineData("click_element", "btn-submit", SafeCommandKind.UiClick)]
+    [InlineData("hover", "btn-submit", SafeCommandKind.Hover)]
     [InlineData("type_text", "hello", SafeCommandKind.UiType)]
     [InlineData("scroll", "down", SafeCommandKind.Scroll)]
     public void TryResolve_KnownIntent_ResolvesToExpectedCommand(
@@ -60,6 +61,36 @@ public class SafeCatalogTests
         Assert.False(_catalog.TryResolve(
             TestData.Intent("open_url", "javascript:alert(1)"),
             out _));
+    }
+
+    [Fact]
+    public void TryResolve_Hover_AcceptsTargetOrNormalizedCoords()
+    {
+        var byTarget = TestData.Intent("hover", "btn-submit");
+        Assert.True(_catalog.TryResolve(byTarget, out var targetCommand));
+        Assert.Equal(SafeCommandKind.Hover, targetCommand.Kind);
+        Assert.Equal("btn-submit", targetCommand.ElementId);
+        Assert.False(targetCommand.HasCanvasCoords);
+
+        var byCoords = TestData.Intent(
+            "hover",
+            string.Empty,
+            new Dictionary<string, string> { ["x"] = "0.25", ["y"] = "0.75" });
+        Assert.True(_catalog.TryResolve(byCoords, out var coordCommand));
+        Assert.Equal(SafeCommandKind.Hover, coordCommand.Kind);
+        Assert.True(coordCommand.HasCanvasCoords);
+        Assert.Equal(0.25, coordCommand.X, 3);
+        Assert.Equal(0.75, coordCommand.Y, 3);
+        Assert.Equal(string.Empty, coordCommand.ElementId);
+
+        var missing = TestData.Intent("hover", string.Empty);
+        Assert.False(_catalog.TryResolve(missing, out _));
+
+        var partial = TestData.Intent(
+            "hover",
+            string.Empty,
+            new Dictionary<string, string> { ["x"] = "0.25" });
+        Assert.False(_catalog.TryResolve(partial, out _));
     }
 
     [Fact]

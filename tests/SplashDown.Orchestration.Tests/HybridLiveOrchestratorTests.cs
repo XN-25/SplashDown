@@ -216,6 +216,10 @@ public class HybridLiveOrchestratorTests
         public static readonly byte[] EdgeMarker = Pad([(byte)'E', (byte)'D']);
         public static readonly byte[] NotepadMarker = Pad([(byte)'N', (byte)'P']);
 
+        public byte[] EdgeBytes { get; set; } = EdgeMarker;
+
+        public byte[] NotepadBytes { get; set; } = NotepadMarker;
+
         private static byte[] Pad(byte[] marker)
         {
             var payload = new byte[2048];
@@ -244,7 +248,7 @@ public class HybridLiveOrchestratorTests
                 return null;
             }
 
-            var marker = window.Hwnd == new IntPtr(NotepadHwnd) ? NotepadMarker : EdgeMarker;
+            var marker = window.Hwnd == new IntPtr(NotepadHwnd) ? NotepadBytes : EdgeBytes;
             return new CapturedFrame(
                 marker,
                 window.X,
@@ -3200,6 +3204,45 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("[settle] launch-window timeout", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_OpenUrl_ExistingBrowserFrameChange_DetectsNewTabWithoutTimeout()
+    {
+        var provider = new RetargetWindowProvider();
+        var changedBytes = new byte[4096];
+        Array.Fill(changedBytes, (byte)0x5A);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "open_url")
+                {
+                    provider.EdgeBytes = changedBytes;
+                }
+            });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened browser tab."}""")])
+            ],
+            executor: executor,
+            windowProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(400));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open example.com");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "launch-window tab-change detected",
+                StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("launch-window timeout", StringComparison.Ordinal));
     }
 
     [Fact]

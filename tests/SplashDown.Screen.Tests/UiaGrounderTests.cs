@@ -269,4 +269,100 @@ public class UiaGrounderTests
         var source = new Win32UiaSource();
         Assert.Empty(source.Ground(IntPtr.Zero));
     }
+
+    [Fact]
+    public void Win32UiaSource_RespectsMaxElementsCapWithoutThrowing()
+    {
+        const int total = 500;
+        var adapter = new FakeUiaTreeAdapter(
+            id => id + 1 < total ? new[] { id + 1 } : Array.Empty<int>(),
+            offscreen: null);
+        var source = new Win32UiaSource(
+            adapter,
+            maxElements: 25,
+            maxElapsedMs: 5000,
+            elapsedMilliseconds: () => 0);
+
+        var elements = source.Ground(new IntPtr(42));
+
+        Assert.Equal(25, elements.Count);
+        Assert.Equal(
+            Enumerable.Range(0, 25).Select(index => $"node-{index}"),
+            elements.Select(element => element.Id));
+    }
+
+    [Fact]
+    public void Win32UiaSource_SkipsOffscreenSubtree()
+    {
+        var adapter = new FakeUiaTreeAdapter(
+            id => id == 0 ? new[] { 1, 2 } : Array.Empty<int>(),
+            offscreen: new HashSet<int> { 1 });
+        var source = new Win32UiaSource(
+            adapter,
+            maxElements: 10,
+            maxElapsedMs: 5000,
+            elapsedMilliseconds: () => 0);
+
+        var elements = source.Ground(new IntPtr(43));
+
+        Assert.Equal(new[] { "node-0", "node-2" }, elements.Select(element => element.Id));
+        Assert.DoesNotContain(adapter.ReadIds, id => id == 3);
+    }
+
+    private sealed class FakeUiaTreeAdapter : IUiaElementAdapter
+    {
+        private readonly Func<int, int[]> _children;
+        private readonly HashSet<int>? _offscreen;
+
+        public List<int> ReadIds { get; } = [];
+
+        public FakeUiaTreeAdapter(
+            Func<int, int[]> children,
+            HashSet<int>? offscreen = null)
+        {
+            _children = children;
+            _offscreen = offscreen;
+        }
+
+        public object? GetRoot(IntPtr hwnd) => 0;
+
+        public bool TryReadNode(
+            object element,
+            int index,
+            out UiaNode? node,
+            out bool skipSubtree)
+        {
+            node = null;
+            skipSubtree = false;
+            if (element is not int id)
+            {
+                return false;
+            }
+
+            ReadIds.Add(id);
+            if (_offscreen is not null && _offscreen.Contains(id))
+            {
+                skipSubtree = true;
+                return false;
+            }
+
+            node = new UiaNode
+            {
+                Id = $"node-{id}",
+                ControlType = "ControlType.Pane"
+            };
+            return true;
+        }
+
+        public IEnumerable<object?> GetChildren(object element)
+        {
+            if (element is int id && _children is not null)
+            {
+                foreach (var child in _children(id))
+                {
+                    yield return child;
+                }
+            }
+        }
+    }
 }

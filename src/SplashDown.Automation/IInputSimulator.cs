@@ -21,6 +21,15 @@ public interface IInputSimulator
     void Paste(string text);
 
     void KeyCombo(string[] keys);
+
+    /// <summary>
+    /// Moves the pointer over <paramref name="point"/> without pressing any
+    /// mouse button so hover-only controls/menus can appear. Default no-op
+    /// keeps existing test fakes compatible.
+    /// </summary>
+    void Hover(Point point)
+    {
+    }
 }
 
 /// <summary>Clipboard abstraction so paste/restore is unit-testable without OS state.</summary>
@@ -188,6 +197,11 @@ public abstract class InputSimulatorBase : IInputSimulator
     public abstract void SendKeys(string keys);
 
     public abstract void KeyCombo(string[] keys);
+
+    public virtual void Hover(Point point)
+    {
+        MovePointer(point);
+    }
 
     public virtual void Drag(Point from, Point to, int steps)
     {
