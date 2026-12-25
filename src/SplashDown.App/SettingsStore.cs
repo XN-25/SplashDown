@@ -93,6 +93,15 @@ public sealed class AppSettings
 
     public string VoiceShortcut { get; set; } = "Ctrl+Alt+V";
 
+    /// <summary>
+    /// Default manifest URL for the SHA-256 verified auto-updater. Kept
+    /// overridable per install; an empty string disables update checks.
+    /// </summary>
+    public const string DefaultUpdateManifestUrl =
+        "https://github.com/XN-25/SplashDown/releases/latest/download/latest.json";
+
+    public string UpdateManifestUrl { get; set; } = DefaultUpdateManifestUrl;
+
     public string GetModelId(string providerId)
     {
         var id = AiProviderCatalog.Normalize(providerId);
@@ -313,6 +322,14 @@ public sealed class SettingsStore
         normalized.VoiceShortcut = string.IsNullOrWhiteSpace(normalized.VoiceShortcut)
             ? "Ctrl+Alt+V"
             : normalized.VoiceShortcut.Trim();
+        if (normalized.UpdateManifestUrl is null)
+        {
+            normalized.UpdateManifestUrl = AppSettings.DefaultUpdateManifestUrl;
+        }
+        else
+        {
+            normalized.UpdateManifestUrl = normalized.UpdateManifestUrl.Trim();
+        }
         return normalized;
     }
 }

@@ -106,6 +106,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private AppSettings _settings = new();
     private IRunLog? _runLog;
     private Func<string, bool>? _hasKey;
+    private UpdateService? _updateService;
+    private UpdateManifest? _pendingUpdate;
     private bool _loadingSettings;
     private bool _isTestingConnection;
     private bool _detailsExpanded;
@@ -942,6 +944,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             CloseAiSubPanel();
             CloseDiagnosticsPanel();
+            CloseUpdatesPanel();
             CloseShortcutPanel();
         }
 
@@ -981,6 +984,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         CloseAiSubPanel();
         CloseDiagnosticsPanel();
+        CloseUpdatesPanel();
         CloseShortcutPanel();
         _isSettingsOpen = false;
         Collapse();
@@ -1004,6 +1008,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
         UpdateAiKeyStatus(provider);
         CloseDiagnosticsPanel();
+        CloseUpdatesPanel();
         CloseShortcutPanel();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
         DiagnosticsPanel.Visibility = Visibility.Collapsed;
@@ -1047,6 +1052,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void DiagnosticsSetting_Click(object sender, RoutedEventArgs e)
     {
         CloseAiSubPanel();
+        CloseUpdatesPanel();
         CloseShortcutPanel();
         RefreshDiagnosticsText();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
@@ -1058,6 +1064,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void DiagnosticsBackButton_Click(object sender, RoutedEventArgs e)
     {
         CloseDiagnosticsPanel();
+        CloseUpdatesPanel();
         RefreshSettingsPanelLayout();
     }
 
@@ -1073,6 +1080,144 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             SettingsRowsPanel.Visibility = Visibility.Visible;
         }
+    }
+
+    private void CloseUpdatesPanel()
+    {
+        if (UpdatesPanel is null || SettingsRowsPanel is null)
+        {
+            return;
+        }
+
+        UpdatesPanel.Visibility = Visibility.Collapsed;
+        if (AiSettingsPanel is null || AiSettingsPanel.Visibility != Visibility.Visible)
+        {
+            SettingsRowsPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RefreshUpdatesVersionText()
+    {
+        if (UpdatesValueText is not null)
+        {
+            UpdatesValueText.Text = "v" + UpdateService.CurrentVersionString;
+        }
+
+        if (UpdatesVersionText is not null)
+        {
+            UpdatesVersionText.Text = "v" + UpdateService.CurrentVersionString;
+        }
+    }
+
+    private void UpdatesSetting_Click(object sender, RoutedEventArgs e)
+    {
+        CloseAiSubPanel();
+        CloseDiagnosticsPanel();
+        CloseShortcutPanel();
+        RefreshUpdatesVersionText();
+        SettingsRowsPanel.Visibility = Visibility.Collapsed;
+        UpdatesPanel.Visibility = Visibility.Visible;
+        SettingsScrollViewer.ChangeView(null, 0, null);
+        RefreshSettingsPanelLayout();
+    }
+
+    private void UpdatesBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseUpdatesPanel();
+        RefreshSettingsPanelLayout();
+    }
+
+    private UpdateService GetUpdateService()
+    {
+        if (_updateService is null)
+        {
+            _updateService = new UpdateService();
+        }
+
+        return _updateService;
+    }
+
+    private async void UpdatesCheckButton_Click(object sender, RoutedEventArgs e)
+    {
+        _pendingUpdate = null;
+        if (UpdatesInstallButton is not null)
+        {
+            UpdatesInstallButton.Visibility = Visibility.Collapsed;
+        }
+
+        if (UpdatesCheckButton is not null)
+        {
+            UpdatesCheckButton.IsEnabled = false;
+        }
+
+        if (UpdatesStatusText is not null)
+        {
+            UpdatesStatusText.Text = "Checking for updates…";
+        }
+
+        try
+        {
+            var service = GetUpdateService();
+            var result = await service.CheckForUpdateAsync(_settings.UpdateManifestUrl, CancellationToken.None);
+            if (UpdatesStatusText is not null)
+            {
+                UpdatesStatusText.Text = result.Message;
+            }
+
+            if (result.Status == UpdateCheckStatus.UpdateAvailable && result.Manifest is not null)
+            {
+                _pendingUpdate = result.Manifest;
+                if (UpdatesInstallButton is not null)
+                {
+                    UpdatesInstallButton.Visibility = Visibility.Visible;
+                }
+            }
+        }
+        finally
+        {
+            if (UpdatesCheckButton is not null)
+            {
+                UpdatesCheckButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private async void UpdatesInstallButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate is null)
+        {
+            return;
+        }
+
+        var service = GetUpdateService();
+        var installDirectory = System.Reflection.Assembly.GetEntryAssembly()?.Location is null
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly()!.Location)!;
+        var downloadDirectory = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SplashDown",
+            "updates-download");
+        var result = await service.DownloadAndVerifyAsync(
+            _pendingUpdate,
+            downloadDirectory,
+            CancellationToken.None);
+        if (!result.Success)
+        {
+            if (UpdatesStatusText is not null)
+            {
+                UpdatesStatusText.Text = result.Message;
+            }
+
+            return;
+        }
+
+        if (result.FilePath is null)
+        {
+            return;
+        }
+
+        service.StageAndScheduleRestart(result.FilePath, installDirectory, Environment.ProcessId);
+        Close();
     }
 
     private void RefreshDiagnosticsText()
@@ -1562,6 +1707,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         CloseAiSubPanel();
         CloseDiagnosticsPanel();
+        CloseUpdatesPanel();
         SettingsRowsPanel.Visibility = Visibility.Collapsed;
         ShortcutSettingsPanel.Visibility = Visibility.Visible;
         SummonShortcutComboBox.Text = _settings.Shortcut;

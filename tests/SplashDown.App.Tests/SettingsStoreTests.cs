@@ -85,6 +85,7 @@ public class SettingsStoreTests : IDisposable
         store.Settings.VoiceEnabled = true;
         store.Settings.VoiceShortcut = "Ctrl+Shift+V";
         store.Settings.SpeakReplies = SpeakRepliesMode.Off;
+        store.Settings.UpdateManifestUrl = "https://example.com/custom-latest.json";
 
         store.Save();
 
@@ -101,6 +102,7 @@ public class SettingsStoreTests : IDisposable
         Assert.True(loaded.VoiceEnabled);
         Assert.Equal("Ctrl+Shift+V", loaded.VoiceShortcut);
         Assert.Equal(SpeakRepliesMode.Off, loaded.SpeakReplies);
+        Assert.Equal("https://example.com/custom-latest.json", loaded.UpdateManifestUrl);
     }
 
     [Fact]
@@ -215,6 +217,7 @@ public class SettingsStoreTests : IDisposable
                 "SpeakReplies",
                 "Theme",
                 "ThinkingLevel",
+                "UpdateManifestUrl",
                 "VoiceEnabled",
                 "VoiceShortcut"
             ],

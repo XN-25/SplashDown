@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-029j - Protocol-style PWA lookup, UiaGrounder walk cap, fast open_url tab detect, and hover tool
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 950/950 passed across 8 test projects)
+- Phase: S-030 - v0.1.0 Release/Inno Setup packaging, local build script, and SHA-256 auto-updater
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 964/964 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -123,5 +123,7 @@
 ## Planned
 - Tray icon + app lifecycle (app starts to tray; tray opens main settings window) - NOT USED: S-028 adds a Windows Taskbar icon plus a `Quit SplashDown` row inside the pill's Settings panel instead of a system tray icon.
 
+- S-030: v0.1.0 Release/Inno Setup packaging, local build script, and SHA-256 auto-updater - `SplashDown.App.csproj` sets `<Version>0.1.0</Version>`, `<AssemblyVersion>0.1.0.0</AssemblyVersion>`, and `<FileVersion>0.1.0.0</FileVersion>` (no `PublishSingleFile`). Added per-user `scripts/SplashDown.iss` (`PrivilegesRequired=lowest`, `{localappdata}\Programs\SplashDown`, Start Menu + optional Desktop shortcut, `/DAppVersion` & `/DPublishDir`), `scripts/publish.ps1` (self-contained `win-x64` Release publish, portable `.zip`, optional ISCC `.exe`, `SHA256SUMS.txt`, `latest.json`), `scripts/build-local.ps1` (1-command local publish to `dist\local` with optional `-Launch`), and `docs/INSTALL.md`. Added `AppSettings.DefaultUpdateManifestUrl` / `UpdateManifestUrl`, HTTPS-only `UpdateService` (friendly HTTP 404 copy, normalized version comparison, strict SHA-256 deleting temp file on mismatch, Zip Slip guard, clean `apply-update.ps1` staging), and replaced the pill Settings `More (Version 0.0.1)` row with `Updates` (`v0.1.0`) + `UpdatesPanel` (`Check for updates` + `Download & Install`). Offline tests in `UpdateServiceTests.cs` + `SettingsStoreTests.cs`; build 0 warnings/0 errors; 964/964 tests pass; no new NuGet packages.
+
 ## Next Task
-- S-029j complete.
+- S-030 complete (v0.1.0 packaging & updater ready).
