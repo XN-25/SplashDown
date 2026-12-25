@@ -292,7 +292,9 @@ public class HybridLiveOrchestratorTests
             TimeSpan? minPostActionSettle = null,
             Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null,
             IFileLookup? fileLookup = null,
-            TimeSpan? turnStallTimeout = null)
+            TimeSpan? turnStallTimeout = null,
+            IUiElementFinder? uiElementFinder = null,
+            IShortcutCatalog? shortcutCatalog = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -344,7 +346,9 @@ public class HybridLiveOrchestratorTests
                 getSpeakRepliesMode: () => speakReplies,
                 judgeTiebreaker: judgeTiebreaker,
                 fileLookup: fileLookup,
-                turnStallTimeout: turnStallTimeout);
+                turnStallTimeout: turnStallTimeout,
+                uiElementFinder: uiElementFinder,
+                shortcutCatalog: shortcutCatalog);
         }
 
         public FakeHud Hud { get; }
@@ -3854,5 +3858,79 @@ public class HybridLiveOrchestratorTests
                 "fallback=rest reason=turn stall watchdog",
                 StringComparison.Ordinal));
         Assert.Equal(1, harness.Planner.Calls);
+    }
+
+    private sealed class FakeUiElementFinder : IUiElementFinder
+    {
+        public List<string> Queries { get; } = [];
+        public IReadOnlyList<UiElementMatch> Results { get; init; } = Array.Empty<UiElementMatch>();
+
+        public IReadOnlyList<UiElementMatch> FindElements(
+            IntPtr targetHwnd,
+            string query,
+            IReadOnlyList<UIElement>? fallbackOcrOrExisting,
+            CapturedFrame frame,
+            int maxResults = 12)
+        {
+            Queries.Add(query);
+            return Results;
+        }
+    }
+
+    [Fact]
+    public async Task LiveGoal_FindUiTool_ReturnsMatchingControlsWithNormalizedCoords_AndInjectsIntoGrounding()
+    {
+        var foundElement = new GroundedElement
+        {
+            Id = "btn-deep-download",
+            Name = "Download Report",
+            HelpText = "Save PDF",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(200, 300, 100, 40),
+            Confidence = 1d,
+            Source = "uia"
+        };
+        var finder = new FakeUiElementFinder
+        {
+            Results =
+            [
+                new UiElementMatch(
+                    foundElement,
+                    foundElement.Id,
+                    foundElement.Name,
+                    foundElement.HelpText,
+                    foundElement.ControlType,
+                    "Enabled",
+                    0.5,
+                    0.75)
+            ]
+        };
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("find_ui", """{"query":"Download"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-deep-download"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Downloaded."}""")])
+            ],
+            executor: executor,
+            uiElementFinder: finder);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("download the report");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(new[] { "Download" }, finder.Queries);
+        var result = Assert.Single(harness.Live.ToolResponses[0]);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
+        Assert.True(document.RootElement.GetProperty("ok").GetBoolean());
+        var match = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray().ToArray());
+        Assert.Equal("btn-deep-download", match.GetProperty("id").GetString());
+        Assert.Equal(0.5, match.GetProperty("x").GetDouble());
+        Assert.Equal(0.75, match.GetProperty("y").GetDouble());
+        // Verify injected element was clickable by id
+        var clicked = Assert.Single(executor.Intents);
+        Assert.Equal("btn-deep-download", clicked.Target);
     }
 }

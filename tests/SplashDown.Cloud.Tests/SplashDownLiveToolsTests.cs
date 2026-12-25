@@ -369,7 +369,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(22, tools.Count);
+        Assert.Equal(23, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
@@ -380,6 +380,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "type_into_tag");
         Assert.Contains(tools, tool => tool.Name == "type_at_coords");
         Assert.Contains(tools, tool => tool.Name == "find_files");
+        Assert.Contains(tools, tool => tool.Name == "find_ui");
         Assert.Contains(tools, tool => tool.Name == "open_file");
         Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
@@ -434,5 +435,19 @@ public class SplashDownLiveToolsTests
             StringComparison.Ordinal);
         Assert.Contains("clickable control tags", instruction, StringComparison.Ordinal);
         Assert.Contains("NEVER page text or redacted placeholders", instruction, StringComparison.Ordinal);
+        Assert.Contains("find_ui(query)", instruction, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MapsFindUiTool_AndRejectsEmptyQuery()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("find_ui", """{"query":"Download"}"""));
+        Assert.Equal(LiveToolActionKind.FindUi, mapped.Kind);
+        Assert.Equal("Download", mapped.Text);
+
+        var invalid = SplashDownLiveTools.MapToolCall(
+            Call("find_ui", """{"query":"   "}"""));
+        Assert.Equal(LiveToolActionKind.Invalid, invalid.Kind);
     }
 }

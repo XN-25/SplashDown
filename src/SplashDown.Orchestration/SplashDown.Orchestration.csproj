@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SplashDown.Orchestration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SplashDown.Core\SplashDown.Core.csproj" />
     <ProjectReference Include="..\SplashDown.Automation\SplashDown.Automation.csproj" />
     <ProjectReference Include="..\SplashDown.Cloud\SplashDown.Cloud.csproj" />

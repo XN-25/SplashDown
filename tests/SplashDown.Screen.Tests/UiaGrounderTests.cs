@@ -309,6 +309,98 @@ public class UiaGrounderTests
         Assert.DoesNotContain(adapter.ReadIds, id => id == 3);
     }
 
+    [Fact]
+    public void Ground_PreservesAcceleratorKey_AndNormalizesLength()
+    {
+        var grounded = UiaGrounder.ToGroundedElement(new UiaNode
+        {
+            Id = "btn-save",
+            Name = "Save",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestBoxes.Box(10, 20, 80, 30),
+            AcceleratorKey = "  Ctrl+S  "
+        });
+
+        Assert.Equal("Ctrl+S", grounded.AcceleratorKey);
+        Assert.Null(UiaSemantics.NormalizeAcceleratorKey("   "));
+        var longKey = UiaSemantics.NormalizeAcceleratorKey(new string('K', 40));
+        Assert.NotNull(longKey);
+        Assert.Equal(UiaSemantics.MaxAcceleratorKeyLength, longKey!.Length);
+    }
+
+    [Fact]
+    public void FindElements_MatchesTokensAcrossNameAndHelpText_NormalizesCoords_AndUsesFallback()
+    {
+        var frame = new CapturedFrame([1, 2, 3], X: 100, Y: 200, Width: 1000, Height: 500, ProcessName: "msedge");
+        var source = new FakeUiaSource(
+            new GroundedElement
+            {
+                Id = "btn-dl",
+                Name = "Export file",
+                HelpText = "Download PDF copy",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestBoxes.Box(550, 400, 100, 100),
+                Confidence = 1d,
+                Source = "uia"
+            },
+            new GroundedElement
+            {
+                Id = "btn-other",
+                Name = "Cancel",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestBoxes.Box(100, 200, 50, 50),
+                Confidence = 1d,
+                Source = "uia"
+            });
+
+        var fallback = new List<UIElement>
+        {
+            new GroundedElement
+            {
+                Id = "ocr-dl",
+                Name = "Download all",
+                ControlType = "ControlType.Text",
+                BoundingBox = TestBoxes.Box(200, 250, 80, 20),
+                Confidence = 0.8,
+                Source = "ocr"
+            }
+        };
+
+        var matches = new UiaGrounder(source).FindElements(
+            new IntPtr(77),
+            "download",
+            fallback,
+            frame);
+
+        Assert.Equal(2, matches.Count);
+        Assert.Equal("btn-dl", matches[0].Id);
+        // Center = (600, 450), relative to (100, 200) = (500, 250) / (1000, 500) = (0.5, 0.5)
+        Assert.Equal(0.5, matches[0].X);
+        Assert.Equal(0.5, matches[0].Y);
+        Assert.Equal("ocr-dl", matches[1].Id);
+    }
+
+    [Fact]
+    public void Win32UiaSource_DeepWalkRespectsMaxElements2000()
+    {
+        const int total = 2500;
+        var adapter = new FakeUiaTreeAdapter(
+            id => id + 1 < total ? new[] { id + 1 } : Array.Empty<int>());
+        var source = new Win32UiaSource(
+            adapter,
+            maxElements: Win32UiaSource.DefaultMaxElements,
+            maxElapsedMs: 5000,
+            elapsedMilliseconds: () => 0);
+
+        var deep = source.Walk(
+            new IntPtr(99),
+            UiaGrounder.DeepSearchMaxElements,
+            UiaGrounder.DeepSearchMaxElapsedMs);
+
+        Assert.Equal(2000, UiaGrounder.DeepSearchMaxElements);
+        Assert.Equal(2000, deep.Count);
+    }
+
     private sealed class FakeUiaTreeAdapter : IUiaElementAdapter
     {
         private readonly Func<int, int[]> _children;

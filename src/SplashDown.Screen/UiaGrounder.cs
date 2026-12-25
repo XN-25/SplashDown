@@ -25,6 +25,9 @@ public sealed record UiaNode
 
     /// <summary>Optional compact state summary (Disabled/On/Off/Expanded/Collapsed/Value).</summary>
     public string? StateSummary { get; init; }
+
+    /// <summary>Optional trimmed UIA AcceleratorKey (capped at 24 chars).</summary>
+    public string? AcceleratorKey { get; init; }
 }
 
 /// <summary>
@@ -35,7 +38,25 @@ public static class UiaSemantics
 {
     public const int MaxHelpTextLength = 45;
     public const int MaxStateSummaryLength = 25;
+    public const int MaxAcceleratorKeyLength = 24;
     private const string ValuePrefix = "Value: ";
+
+    /// <summary>
+    /// Collapses whitespace, trims, and caps UIA AcceleratorKey to a compact label.
+    /// Returns null for empty input.
+    /// </summary>
+    public static string? NormalizeAcceleratorKey(string? acceleratorKey)
+    {
+        var compact = CollapseWhitespace(acceleratorKey);
+        if (compact.Length == 0)
+        {
+            return null;
+        }
+
+        return compact.Length <= MaxAcceleratorKeyLength
+            ? compact
+            : compact[..MaxAcceleratorKeyLength].TrimEnd();
+    }
 
     /// <summary>
     /// Collapses whitespace, trims, and caps UIA HelpText to a compact label.
@@ -145,13 +166,158 @@ public static class UiaSemantics
 /// roles and never builds a "pressable set": ControlType stays the raw UIA
 /// value supplied by the source.
 /// </summary>
-public sealed class UiaGrounder
+public sealed class UiaGrounder : IUiElementFinder
 {
+    public const int DeepSearchMaxElements = 2000;
+    public const int DeepSearchMaxElapsedMs = 1000;
+    public const int DefaultFindMaxResults = 12;
+
     private readonly IUiaSource _source;
 
     public UiaGrounder(IUiaSource source)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
+    }
+
+    public IReadOnlyList<UiElementMatch> FindElements(
+        IntPtr targetHwnd,
+        string query,
+        IReadOnlyList<UIElement>? fallbackOcrOrExisting,
+        CapturedFrame frame,
+        int maxResults = DefaultFindMaxResults)
+    {
+        if (string.IsNullOrWhiteSpace(query) || maxResults <= 0)
+        {
+            return Array.Empty<UiElementMatch>();
+        }
+
+        var tokens = query
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+        {
+            return Array.Empty<UiElementMatch>();
+        }
+
+        IReadOnlyList<UIElement> uiaElements = Array.Empty<UIElement>();
+        if (targetHwnd != IntPtr.Zero)
+        {
+            uiaElements = _source is Win32UiaSource win32
+                ? win32.Walk(targetHwnd, DeepSearchMaxElements, DeepSearchMaxElapsedMs)
+                : Ground(targetHwnd);
+        }
+
+        return MatchElements(uiaElements, fallbackOcrOrExisting, tokens, frame, maxResults);
+    }
+
+    internal static IReadOnlyList<UiElementMatch> MatchElements(
+        IReadOnlyList<UIElement>? uiaElements,
+        IReadOnlyList<UIElement>? fallbackOcrOrExisting,
+        string[] tokens,
+        CapturedFrame frame,
+        int maxResults)
+    {
+        var matches = new List<UiElementMatch>(Math.Min(maxResults, 16));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Collect(IReadOnlyList<UIElement>? source)
+        {
+            if (source is null || matches.Count >= maxResults)
+            {
+                return;
+            }
+
+            foreach (var element in source)
+            {
+                if (matches.Count >= maxResults)
+                {
+                    break;
+                }
+
+                if (element is null || !MatchesAllTokens(element, tokens))
+                {
+                    continue;
+                }
+
+                var key = $"{element.Id}|{element.Name}|{Math.Round(element.BoundingBox.X)}|{Math.Round(element.BoundingBox.Y)}";
+                if (!seen.Add(key))
+                {
+                    continue;
+                }
+
+                var grounded = element as GroundedElement;
+                var (nx, ny) = NormalizeCenter(element.BoundingBox, frame);
+                matches.Add(new UiElementMatch(
+                    element,
+                    element.Id ?? string.Empty,
+                    element.Name ?? string.Empty,
+                    grounded?.HelpText,
+                    element.ControlType ?? string.Empty,
+                    grounded?.StateSummary,
+                    nx,
+                    ny));
+            }
+        }
+
+        Collect(uiaElements);
+        if (matches.Count < maxResults)
+        {
+            Collect(fallbackOcrOrExisting);
+        }
+
+        return matches;
+    }
+
+    private static bool MatchesAllTokens(UIElement element, string[] tokens)
+    {
+        var grounded = element as GroundedElement;
+        var name = element.Name ?? string.Empty;
+        var help = grounded?.HelpText ?? string.Empty;
+        var controlType = element.ControlType ?? string.Empty;
+
+        foreach (var token in tokens)
+        {
+            if (!name.Contains(token, StringComparison.OrdinalIgnoreCase) &&
+                !help.Contains(token, StringComparison.OrdinalIgnoreCase) &&
+                !controlType.Contains(token, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static (double X, double Y) NormalizeCenter(BoundingBox box, CapturedFrame frame)
+    {
+        if (box is null || frame is null || frame.Width <= 0 || frame.Height <= 0)
+        {
+            return (0d, 0d);
+        }
+
+        var centerX = box.X + (box.Width / 2.0);
+        var centerY = box.Y + (box.Height / 2.0);
+
+        // UIA bounds are screen pixels; translate relative to frame origin when
+        // frame has non-zero origin and the point lies in/near screen space.
+        var localX = centerX - frame.X;
+        var localY = centerY - frame.Y;
+
+        var normX = localX / frame.Width;
+        var normY = localY / frame.Height;
+
+        return (
+            ClampFiniteUnit(normX),
+            ClampFiniteUnit(normY));
+    }
+
+    private static double ClampFiniteUnit(double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            return 0d;
+        }
+
+        return Math.Round(Math.Clamp(value, 0d, 1d), 4);
     }
 
     public IReadOnlyList<UIElement> Ground(IntPtr hwnd)
@@ -203,7 +369,8 @@ public sealed class UiaGrounder
             Confidence = 1d,
             Source = "uia",
             HelpText = UiaSemantics.NormalizeHelpText(node.HelpText),
-            StateSummary = node.StateSummary
+            StateSummary = node.StateSummary,
+            AcceleratorKey = UiaSemantics.NormalizeAcceleratorKey(node.AcceleratorKey)
         };
     }
 }
@@ -259,10 +426,23 @@ public sealed class Win32UiaSource : IUiaSource
 
     public IReadOnlyList<UIElement> Ground(IntPtr hwnd)
     {
+        return Walk(hwnd, _maxElements, _maxElapsedMs);
+    }
+
+    /// <summary>
+    /// Traverses the UIA tree with explicit element/time caps. Normal grounding
+    /// uses 600 / 400ms; the on-demand <c>find_ui</c> tool calls this with
+    /// 2000 / 1000ms.
+    /// </summary>
+    internal IReadOnlyList<UIElement> Walk(IntPtr hwnd, int maxElements, int maxElapsedMs)
+    {
         if (hwnd == IntPtr.Zero)
         {
             return Array.Empty<UIElement>();
         }
+
+        var effectiveMaxElements = maxElements > 0 ? maxElements : DefaultMaxElements;
+        var effectiveMaxElapsedMs = maxElapsedMs > 0 ? maxElapsedMs : DefaultMaxElapsedMs;
 
         var elements = new List<UIElement>();
         try
@@ -279,8 +459,8 @@ public sealed class Win32UiaSource : IUiaSource
 
             while (pending.Count > 0)
             {
-                if (elements.Count >= _maxElements ||
-                    _elapsedMilliseconds() - startedAt >= _maxElapsedMs)
+                if (elements.Count >= effectiveMaxElements ||
+                    _elapsedMilliseconds() - startedAt >= effectiveMaxElapsedMs)
                 {
                     break;
                 }
@@ -301,8 +481,8 @@ public sealed class Win32UiaSource : IUiaSource
                 }
 
                 if (skipSubtree ||
-                    elements.Count >= _maxElements ||
-                    _elapsedMilliseconds() - startedAt >= _maxElapsedMs)
+                    elements.Count >= effectiveMaxElements ||
+                    _elapsedMilliseconds() - startedAt >= effectiveMaxElapsedMs)
                 {
                     continue;
                 }
@@ -372,6 +552,7 @@ public sealed class Win32UiaSource : IUiaSource
             var name = info.Name ?? string.Empty;
 
             var helpText = TryRead(() => UiaSemantics.NormalizeHelpText(info.HelpText));
+            var acceleratorKey = TryRead(() => UiaSemantics.NormalizeAcceleratorKey(info.AcceleratorKey));
             var isEnabled = TryReadBool(() => info.IsEnabled, fallback: true);
             var toggleState = TryRead(() => ReadToggleState(current));
             var expandState = TryRead(() => ReadExpandCollapseState(current));
@@ -398,7 +579,8 @@ public sealed class Win32UiaSource : IUiaSource
                     Height = bounds.Height
                 },
                 HelpText = helpText,
-                StateSummary = stateSummary
+                StateSummary = stateSummary,
+                AcceleratorKey = acceleratorKey
             };
             return true;
         }

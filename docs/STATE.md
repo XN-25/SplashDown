@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-030b - Rename binary to SplashDown.exe, harden Inno Setup, and add GitHub Actions Release workflow
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 964/964 passed across 8 test projects)
+- Phase: S-031 - On-demand `find_ui(query)` tool + dynamic per-app keyboard shortcut discovery cache
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 972/972 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -127,5 +127,7 @@
 
 - S-030b: Rename binary to `SplashDown.exe`, harden Inno Setup, fix per-user winget ISCC discovery, and add GitHub Actions Release workflow - Added `<AssemblyName>SplashDown</AssemblyName>`, `<Product>SplashDown</Product>`, and `<AssemblyTitle>SplashDown</AssemblyTitle>` to `SplashDown.App.csproj` (keeping `<RootNamespace>SplashDown.App</RootNamespace>`). Updated `UpdateService.cs`, `scripts/SplashDown.iss` (`CloseApplications=yes`, `RestartApplications=yes`, `UninstallDisplayName=SplashDown`, `DefaultGroupName=SplashDown`, `createallsubdirs`, `/DOutputDir`), `scripts/publish.ps1` (also checks `Program Files` and `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe` for per-user winget installs), `scripts/build-local.ps1`, and `docs/INSTALL.md` (`-ExecutionPolicy Bypass` + Actions release guide). Added `.github/workflows/release.yml` (runs Release build + offline tests, ensures Inno Setup 6, packages & verifies all 4 artifacts, uploads workflow artifact, and publishes GitHub Release on `v*` tags or `publish_release=true`). Build 0 warnings/0 errors; 964/964 tests pass; no new NuGet packages.
 
+- S-031: On-demand `find_ui(query)` tool + dynamic per-app keyboard shortcuts - Added optional `AcceleratorKey` on `GroundedElement`/`UiaNode` (normalized <=24 chars in `Win32UiaSource`). Normal `UiaGrounder` walk stays capped at `600` elements / `400ms`; explicit on-demand `IUiElementFinder.FindElements` (`UiaGrounder.FindElements`) walks up to `2000` elements / `1000ms` matching query tokens against `Name`/`HelpText`/`ControlType` (with `fallbackOcrOrExisting` if < 12), returning top 12 matches with normalized `0..1` coords and injecting matched elements into active `groundings`. Added `find_ui` tool and instruction in `SplashDownLiveTools`. Added `IShortcutCatalog`/`FileShortcutCatalog` (`%LOCALAPPDATA%\SplashDown\shortcuts_cache.json`) merging live UIA `AcceleratorKey`s, validating every combo via `SafeCatalog` (rejecting `alt+f4`, `ctrl+w`, `ctrl+shift+w`, `del`, `delete`), and running one-time `gemini-3.5-flash-lite` low-thinking discovery for sparse apps (< 3 shortcuts). `BuildLiveContext` and `focus_window` replies include compact `Shortcuts (<app>): ...` (up to 8 pairs). Offline tests added across Screen, Cloud, and Orchestration; build 0 warnings/0 errors; 972/972 tests pass; Core `UIElement` untouched; no new NuGet packages.
+
 ## Next Task
-- S-030b complete (ready to tag `v0.1.0` when ready to release).
+- S-031 complete.

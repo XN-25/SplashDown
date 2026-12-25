@@ -43,6 +43,8 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly IFileLookup _fileLookup;
+    private readonly IUiElementFinder? _uiElementFinder;
+    private readonly IShortcutCatalog? _shortcutCatalog;
     private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
     private readonly TimeSpan _minPostActionSettle;
@@ -142,7 +144,9 @@ public sealed class Orchestrator : IOrchestrator
         TimeSpan? launchPaintSettleDelay = null,
         Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null,
         IFileLookup? fileLookup = null,
-        TimeSpan? turnStallTimeout = null)
+        TimeSpan? turnStallTimeout = null,
+        IUiElementFinder? uiElementFinder = null,
+        IShortcutCatalog? shortcutCatalog = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -165,6 +169,8 @@ public sealed class Orchestrator : IOrchestrator
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _fileLookup = fileLookup ?? new LocalFileLookup();
+        _uiElementFinder = uiElementFinder;
+        _shortcutCatalog = shortcutCatalog;
         _turnStallTimeout = turnStallTimeout ?? TimeSpan.FromSeconds(25);
         if (_turnStallTimeout <= TimeSpan.Zero)
         {
@@ -974,6 +980,11 @@ public sealed class Orchestrator : IOrchestrator
                     framesSent++;
                 }
 
+                var shortcuts = await GetShortcutsSafeAsync(
+                        initialFrame.ProcessName,
+                        groundings,
+                        ct)
+                    .ConfigureAwait(false);
                 await session!
                     .SendClientTextAsync(
                         BuildLiveContext(
@@ -981,7 +992,8 @@ public sealed class Orchestrator : IOrchestrator
                             initialFrame,
                             groundings,
                             latestTags,
-                            BuildOpenWindowsSummary()),
+                            BuildOpenWindowsSummary(),
+                            shortcuts),
                         true,
                         ct)
                     .ConfigureAwait(false);
@@ -2172,6 +2184,79 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.FindUi:
+                                {
+                                    var query = action.Text ?? string.Empty;
+                                    var activeFrame = latestFrame!;
+                                    IReadOnlyList<UiElementMatch> matches;
+                                    try
+                                    {
+                                        matches = _uiElementFinder is not null
+                                            ? _uiElementFinder.FindElements(
+                                                targetHwnd,
+                                                query,
+                                                groundings,
+                                                activeFrame,
+                                                UiaGrounder.DefaultFindMaxResults)
+                                            : Array.Empty<UiElementMatch>();
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = $"find_ui failed: {ex.Message}"
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    if (matches.Count > 0)
+                                    {
+                                        var merged = new List<UIElement>(groundings);
+                                        var existingIds = new HashSet<string>(
+                                            merged
+                                                .Where(element => !string.IsNullOrWhiteSpace(element.Id))
+                                                .Select(element => element.Id),
+                                            StringComparer.OrdinalIgnoreCase);
+                                        foreach (var match in matches)
+                                        {
+                                            if (match.Element is null)
+                                            {
+                                                continue;
+                                            }
+
+                                            if (string.IsNullOrWhiteSpace(match.Id) ||
+                                                existingIds.Add(match.Id))
+                                            {
+                                                merged.Add(match.Element);
+                                            }
+                                        }
+
+                                        groundings = merged;
+                                    }
+
+                                    await session.SendToolResponsesAsync(
+                                        [new LiveToolResult(call.Id, call.Name, new
+                                        {
+                                            ok = true,
+                                            query,
+                                            results = matches.Select(match => new
+                                            {
+                                                id = match.Id,
+                                                name = match.Name,
+                                                helpText = match.HelpText,
+                                                controlType = match.ControlType,
+                                                state = match.State,
+                                                x = match.X,
+                                                y = match.Y
+                                            }).ToArray()
+                                        })],
+                                        ct).ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.FocusWindow:
                                 {
                                     var matched = FindOpenWindow(action.Text);
@@ -2200,6 +2285,11 @@ public sealed class Orchestrator : IOrchestrator
                                         $"focus_window {matched.ProcessName}: " +
                                         $"{Truncate(matched.Title, 40)}");
                                     await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
+                                    var switchedShortcuts = await GetShortcutsSafeAsync(
+                                            matched.ProcessName,
+                                            groundings,
+                                            ct)
+                                        .ConfigureAwait(false);
 
                                     await session.SendToolResponsesAsync(
                                         [new LiveToolResult(call.Id, call.Name, new
@@ -2207,6 +2297,7 @@ public sealed class Orchestrator : IOrchestrator
                                             ok = true,
                                             focused = matched.Title,
                                             openWindows = BuildOpenWindowsSummary(),
+                                            shortcuts = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
                                             updatedTags = BuildLiveTagTable(latestTags, latestFrame),
                                             completedSteps = history.TakeLast(10).ToArray()
                                         })],
@@ -2727,12 +2818,60 @@ public sealed class Orchestrator : IOrchestrator
         "ListItem"
     ];
 
-    private static string BuildLiveContext(
+    private async Task<IReadOnlyDictionary<string, string>?> GetShortcutsSafeAsync(
+        string? processName,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct)
+    {
+        if (_shortcutCatalog is null || string.IsNullOrWhiteSpace(processName))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await _shortcutCatalog
+                .GetShortcutsAsync(processName, grounding, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static string? FormatShortcutsLine(
+        string? processName,
+        IReadOnlyDictionary<string, string>? shortcuts)
+    {
+        if (shortcuts is null || shortcuts.Count == 0)
+        {
+            return null;
+        }
+
+        var app = FileShortcutCatalog.NormalizeProcessName(processName);
+        if (app.Length == 0)
+        {
+            app = "app";
+        }
+
+        var pairs = shortcuts
+            .Take(FileShortcutCatalog.MaxReturnedPerApp)
+            .Select(pair => $"{pair.Key}={pair.Value}");
+        return $"Shortcuts ({app}): {string.Join(" | ", pairs)}";
+    }
+
+    internal static string BuildLiveContext(
         string goal,
         CapturedFrame frame,
         IReadOnlyList<UIElement>? groundings,
         IReadOnlyList<TaggedElement>? tags,
-        IReadOnlyList<string>? openWindows)
+        IReadOnlyList<string>? openWindows,
+        IReadOnlyDictionary<string, string>? shortcuts = null)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null && IsLiveInteractiveElement(element))
@@ -2748,9 +2887,12 @@ public sealed class Orchestrator : IOrchestrator
             ? "Desktop state: no target window is open or capturable (empty desktop). " +
               "Launch or open the needed app to start; no window screenshot is attached yet."
             : $"{frame.ProcessName} size={frame.Width}x{frame.Height}";
+        var shortcutLine = FormatShortcutsLine(frame.ProcessName, shortcuts);
+        var shortcutSection = shortcutLine is null ? string.Empty : $"{shortcutLine}\n";
 
         return $"Goal: {goal}\n" +
                $"Window context: {windowContext}\n" +
+               shortcutSection +
                $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
                $"{windowLines}\n" +
                $"Numbered visual tags on the screenshot ([tag] id|label(help)|controlType[state] @zone):\n" +

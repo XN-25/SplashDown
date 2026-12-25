@@ -52,6 +52,38 @@ public record GroundedElement : UIElement
 
     /// <summary>Optional compact UIA state summary (Disabled/On/Off/Expanded/Collapsed/Value).</summary>
     public string? StateSummary { get; init; }
+
+    /// <summary>Optional trimmed UIA AcceleratorKey (capped at 24 chars).</summary>
+    public string? AcceleratorKey { get; init; }
+}
+
+/// <summary>
+/// Normalized match returned by the on-demand deep <c>find_ui(query)</c> search.
+/// Coordinates are normalized 0..1 relative to the captured frame.
+/// </summary>
+public sealed record UiElementMatch(
+    UIElement Element,
+    string Id,
+    string Name,
+    string? HelpText,
+    string ControlType,
+    string? State,
+    double X,
+    double Y);
+
+/// <summary>
+/// Optional on-demand deep UI search capability (up to 2000 elements / 1000ms)
+/// invoked only by the explicit <c>find_ui(query)</c> tool so normal per-turn
+/// grounding stays fast and compact.
+/// </summary>
+public interface IUiElementFinder
+{
+    IReadOnlyList<UiElementMatch> FindElements(
+        IntPtr targetHwnd,
+        string query,
+        IReadOnlyList<UIElement>? fallbackOcrOrExisting,
+        CapturedFrame frame,
+        int maxResults = 12);
 }
 
 public static class GroundedElementExtensions
