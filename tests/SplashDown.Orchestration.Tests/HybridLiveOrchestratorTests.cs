@@ -2276,6 +2276,41 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_EmptyTurnCompleteAfterAction_DoesNotSendNudgeOrCountAsFailure()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveServerContentEvent(
+                    OutputTranscript: "",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Completed."}""")])
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("Completed.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.Live.SentTexts,
+            text => text.Contains("If any part of the user's goal is still unfinished", StringComparison.Ordinal) ||
+                    text.Contains("Continue with the next tool action now", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("plain-text narration", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task LiveGoal_TiebreakerMissing_SendsOneHintAndForwardsMissingToRest()
     {
         var judge = new FakeGoalJudge(
@@ -2388,7 +2423,7 @@ public class HybridLiveOrchestratorTests
         Assert.Equal(
             2,
             harness.Live.SentTexts.Count(text =>
-                text.Contains("Continue with the next tool action now", StringComparison.Ordinal)));
+                text.Contains("If any part of the user's goal is still unfinished", StringComparison.Ordinal)));
         Assert.Equal(1, judge.CallsCount);
         Assert.Contains(
             harness.RunLog.Lines,
@@ -2423,7 +2458,7 @@ public class HybridLiveOrchestratorTests
         Assert.Equal(
             2,
             harness.Live.SentTexts.Count(text =>
-                text.Contains("Continue with the next tool action now", StringComparison.Ordinal)));
+                text.Contains("If any part of the user's goal is still unfinished", StringComparison.Ordinal)));
         Assert.Equal(1, judge.CallsCount);
     }
 
@@ -2536,7 +2571,7 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.Live.SentTexts,
             text => text.Contains(
-                "Continue with the next tool action now",
+                "If any part of the user's goal is still unfinished",
                 StringComparison.Ordinal));
     }
 
@@ -2569,7 +2604,7 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("All done, I typed it", harness.Hud.Results);
         Assert.DoesNotContain(
             harness.Live.SentTexts,
-            text => text.Contains("Continue with the next tool action now", StringComparison.Ordinal));
+            text => text.Contains("If any part of the user's goal is still unfinished", StringComparison.Ordinal));
     }
 
     [Fact]

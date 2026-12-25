@@ -1647,6 +1647,15 @@ public sealed class Orchestrator : IOrchestrator
                             break;
                         }
 
+                        // Empty trailing TurnComplete frames after a tool call
+                        // (text="" after grounding) are not narration: never
+                        // nudge, count a nudge or spend a turn on them.
+                        if (anyActionAttempted && string.IsNullOrWhiteSpace(transcript.ToString()))
+                        {
+                            transcript.Clear();
+                            break;
+                        }
+
                         lastTurnProgressUtc = _utcNow();
                         turns++;
                         if (anyActionAttempted)
@@ -1704,7 +1713,7 @@ public sealed class Orchestrator : IOrchestrator
                                     $"text=\"{Truncate(turnText.Trim(), 80)}\"");
                                 await session
                                     .SendClientTextAsync(
-                                        "Continue with the next tool action now, or call done(summary) if the entire goal is complete.",
+                                        "If any part of the user's goal is still unfinished, call the next tool; otherwise call done(summary) with what you completed.",
                                         true,
                                         ct)
                                     .ConfigureAwait(false);
