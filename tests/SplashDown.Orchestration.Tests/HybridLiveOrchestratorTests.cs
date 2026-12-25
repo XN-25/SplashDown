@@ -282,7 +282,8 @@ public class HybridLiveOrchestratorTests
             string speakReplies = SpeakRepliesMode.WhenSpokenTo,
             IWindowProvider? windowProvider = null,
             FakeSettleWatcher? settleWatcher = null,
-            TimeSpan? minPostActionSettle = null)
+            TimeSpan? minPostActionSettle = null,
+            Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -331,7 +332,8 @@ public class HybridLiveOrchestratorTests
                 judge: judge,
                 rescuePlanner: rescuePlanner,
                 audioPlayer: audioPlayer,
-                getSpeakRepliesMode: () => speakReplies);
+                getSpeakRepliesMode: () => speakReplies,
+                judgeTiebreaker: judgeTiebreaker);
         }
 
         public FakeHud Hud { get; }
@@ -765,27 +767,20 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         var intent = Assert.Single(executor.Intents);
-        Assert.Equal("click_coords", intent.ActionType);
-        Assert.Equal(
-            0.3125,
-            double.Parse(intent.Parameters["x"], CultureInfo.InvariantCulture),
-            10);
-        // Screen center (210, 160) minus frame origin (10, 20) = (200, 140).
-        Assert.Equal(
-            140.0 / 480.0,
-            double.Parse(intent.Parameters["y"], CultureInfo.InvariantCulture),
-            10);
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("btn-tag", intent.Target);
+        Assert.Empty(intent.Parameters);
         Assert.Equal(new CanvasRect(10, 20, 640, 480), Assert.Single(executor.CanvasRects));
-        Assert.Equal("click_coords", Assert.Single(harness.Safety.Evaluated).ActionType);
+        Assert.Equal("click_element", Assert.Single(harness.Safety.Evaluated).ActionType);
         Assert.Contains("Numbered visual tags", harness.Live.SentTexts[0], StringComparison.Ordinal);
         Assert.Contains(
-            "[1] btn-tag|Play|ControlType.Button",
+            "[1] btn-tag|Play|ControlType.Button @top-left",
             harness.Live.SentTexts[0],
             StringComparison.Ordinal);
         var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
         Assert.Contains("\"executed\":true", responseJson, StringComparison.Ordinal);
         Assert.Contains(
-            "\"tags\":[\"[1] btn-tag|Play|ControlType.Button\"]",
+            "\"tags\":[\"[1] btn-tag|Play|ControlType.Button @top-left\"]",
             responseJson,
             StringComparison.Ordinal);
     }
@@ -810,10 +805,15 @@ public class HybridLiveOrchestratorTests
 
         Assert.Collection(
             executor.Intents,
-            click => Assert.Equal("click_coords", click.ActionType),
+            click =>
+            {
+                Assert.Equal("click_element", click.ActionType);
+                Assert.Equal("btn-save", click.Target);
+            },
             type =>
             {
                 Assert.Equal("type_text", type.ActionType);
+                Assert.Equal("btn-save", type.Target);
                 Assert.Equal("hello world", type.Parameters["text"]);
             },
             enter =>
@@ -822,6 +822,223 @@ public class HybridLiveOrchestratorTests
                 Assert.Equal("enter", enter.Parameters["keys"]);
             });
         Assert.Equal(3, harness.Safety.Evaluated.Count);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ClickTagWithoutElementId_FallsBackToCoordinates()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Played."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = string.Empty,
+                    Name = "Play",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(170, 140, 80, 40)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("play the video");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_coords", intent.ActionType);
+        Assert.Equal(
+            0.3125,
+            double.Parse(intent.Parameters["x"], CultureInfo.InvariantCulture),
+            10);
+        // Screen center (210, 160) minus frame origin (10, 20) = (200, 140).
+        Assert.Equal(
+            140.0 / 480.0,
+            double.Parse(intent.Parameters["y"], CultureInfo.InvariantCulture),
+            10);
+        Assert.Contains(
+            "[1] |Play|ControlType.Button @top-left",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_TypeIntoTagWithoutElementId_FallsBackToCoordinates()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("type_into_tag", """{"tag":1,"text":"hello world","press_enter":true}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Sent."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "   ",
+                    Name = "Message",
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box(170, 140, 80, 40)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type and submit");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Collection(
+            executor.Intents,
+            click =>
+            {
+                Assert.Equal("click_coords", click.ActionType);
+                Assert.Equal(
+                    0.3125,
+                    double.Parse(click.Parameters["x"], CultureInfo.InvariantCulture),
+                    10);
+                Assert.Equal(
+                    140.0 / 480.0,
+                    double.Parse(click.Parameters["y"], CultureInfo.InvariantCulture),
+                    10);
+            },
+            type =>
+            {
+                Assert.Equal("type_text", type.ActionType);
+                Assert.Equal(string.Empty, type.Target);
+                Assert.Equal("hello world", type.Parameters["text"]);
+            },
+            enter =>
+            {
+                Assert.Equal("key_combo", enter.ActionType);
+                Assert.Equal("enter", enter.Parameters["keys"]);
+            });
+    }
+
+    [Fact]
+    public async Task LiveGoal_LiveContextAndTags_FormatCompactHelpTextStateAndZone()
+    {
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Reviewed."}""")])],
+            grounding:
+            [
+                new GroundedElement
+                {
+                    Id = "edit-msg",
+                    Name = string.Empty,
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box(500, 220, 120, 40),
+                    Confidence = 0.98,
+                    Source = "uia",
+                    HelpText = "Enter message",
+                    StateSummary = "Disabled"
+                },
+                new GroundedElement
+                {
+                    Id = "btn-send",
+                    Name = "Send message",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(580, 420, 60, 30),
+                    Confidence = 0.97,
+                    Source = "uia",
+                    HelpText = "Press Enter to submit",
+                    StateSummary = "On"
+                },
+                new GroundedElement
+                {
+                    Id = "btn-save",
+                    Name = "Save (Ctrl+S)",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(290, 245, 80, 30),
+                    Confidence = 0.96,
+                    Source = "uia",
+                    HelpText = "ctrl+s",
+                    StateSummary = "Off"
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("review controls");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var context = harness.Live.SentTexts[0];
+        Assert.Contains(
+            "Numbered visual tags on the screenshot ([tag] id|label(help)|controlType[state] @zone):",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "[1] edit-msg|Enter message|ControlType.Edit[Disabled] @right",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "[2] btn-send|Send message(Press Enter to submit)|ControlType.Button[On] @bottom-right",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "[3] btn-save|Save (Ctrl+S)|ControlType.Button[Off] @center",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "edit-msg|Enter message|ControlType.Edit[Disabled] @right",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "btn-send|Send message(Press Enter to submit)|ControlType.Button[On] @bottom-right",
+            context,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "btn-save|Save (Ctrl+S)|ControlType.Button[Off] @center",
+            context,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("Save (Ctrl+S)(ctrl+s)", context, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ContextAndTags_CapAt40InteractiveElements()
+    {
+        var elements = new List<UIElement>();
+        for (var i = 0; i < 45; i++)
+        {
+            var col = i % 5;
+            var row = i / 5;
+            elements.Add(new UIElement
+            {
+                Id = $"btn-{i:00}",
+                Name = $"Button {i:00}",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(20 + (col * 120), 30 + (row * 50), 40, 20)
+            });
+        }
+
+        var harness = new Harness(
+            [new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])],
+            grounding: elements);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("review all buttons");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var context = harness.Live.SentTexts[0];
+        Assert.Contains("btn-00|", context, StringComparison.Ordinal);
+        Assert.Contains("btn-39|", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("btn-40|", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("btn-44|", context, StringComparison.Ordinal);
+        Assert.Equal(
+            80,
+            context.Split('\n').Count(line =>
+                line.Contains("|ControlType.Button", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -1313,6 +1530,224 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain("Second claim.", harness.Hud.Results);
         Assert.DoesNotContain("Third claim.", harness.Hud.Results);
         Assert.DoesNotContain("Done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_TiebreakerOverridesDecision2Rejection_CompletesSuccessWithoutFallback()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true));
+        var tiebreakerCalls = new List<(string Goal, CapturedFrame Frame, IReadOnlyList<string> Steps, string? Answer)>();
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (goal, frame, steps, answer, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls.Add((goal, frame, steps.ToArray(), answer));
+                return Task.FromResult<(bool Achieved, string? MissingReason)>((true, null));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All set. Reply is visible."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("send the message and show the reply");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, judge.CallsCount);
+        var tie = Assert.Single(tiebreakerCalls);
+        Assert.Equal("send the message and show the reply", tie.Goal);
+        Assert.Equal("All set. Reply is visible.", tie.Answer);
+        Assert.Contains(tie.Steps, step => step.Contains("click_element", StringComparison.Ordinal));
+        Assert.NotNull(tie.Frame);
+        Assert.NotNull(tie.Frame.PngBytes);
+        Assert.NotEmpty(tie.Frame.PngBytes!);
+        Assert.Contains("All set. Reply is visible.", harness.Hud.Results);
+        Assert.Equal(0, harness.Planner.Calls);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("phase=live-tiebreaker evaluated=true achieved=true", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("phase=live-verify-goal", StringComparison.Ordinal) &&
+                    line.Contains("tiebreaker=override", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TiebreakerFalseForwardsMissingReasonWithoutCannotDo_AndRunsOnce()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true),
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>(
+                    (false, "Press Send to submit the message"));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Second claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All sent."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("send the message");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, tiebreakerCalls);
+        Assert.Equal(3, judge.CallsCount);
+        Assert.Contains("All sent.", harness.Hud.Results);
+        Assert.DoesNotContain("First claim.", harness.Hud.Results);
+        Assert.DoesNotContain("Second claim.", harness.Hud.Results);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var firstRejection = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("\"ok\":false", firstRejection, StringComparison.Ordinal);
+        Assert.Contains("\"achieved\":false", firstRejection, StringComparison.Ordinal);
+        Assert.Contains(
+            "Tiebreaker missing: Press Send to submit the message",
+            firstRejection,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("cannot_do", firstRejection, StringComparison.Ordinal);
+        var secondRejection = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("\"ok\":false", secondRejection, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tiebreaker missing", secondRejection, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_TiebreakerException503_FallsBackToDecision2Rejection()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, _) =>
+            {
+                tiebreakerCalls++;
+                throw new CloudPlannerHttpException(503, "Tiebreaker service unavailable.");
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All sent."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("send the message");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, tiebreakerCalls);
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains("All sent.", harness.Hud.Results);
+        Assert.DoesNotContain("First claim.", harness.Hud.Results);
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        var rejection = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains(
+            "Visual Judge confirmed the goal is NOT visibly achieved on screen yet.",
+            rejection,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("Tiebreaker missing", rejection, StringComparison.Ordinal);
+        Assert.DoesNotContain("cannot_do", rejection, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("phase=live-tiebreaker", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_Decision2Achieved_DoesNotCallTiebreaker()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, _) =>
+            {
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>((true, null));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(0, tiebreakerCalls);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("All done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_SpeechTiebreakerOverridesDecision2Rejection()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, answer, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                Assert.Contains("Done", answer ?? string.Empty, StringComparison.Ordinal);
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>((true, null));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                TextTurn("Done.")
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("send the message and confirm aloud");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, tiebreakerCalls);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("Done.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] fallback=rest", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("tiebreaker=override", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -2172,17 +2607,19 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task HardGoal_LogsDifficulty_AddsExploreGuidance_AndUsesTighterFailThreshold()
+    public async Task HardLookingGoal_SkipsUpfrontClassification_AndUsesNormalFailThreshold()
     {
         var judge = new FakeGoalJudge { Difficulty = TaskDifficulty.Hard };
         var executor = new FakeCanvasExecutor(
             receipts:
             [
                 new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" },
+                new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" },
                 new ActionReceipt { Status = ActionStatus.Failed, Message = "Mechanism=Test; boom" }
             ]);
         var harness = new Harness(
             [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
                 new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
                 new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
             ],
@@ -2195,13 +2632,19 @@ public class HybridLiveOrchestratorTests
         await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Contains(
+        Assert.Empty(judge.ClassifiedGoals);
+        Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
-        Assert.Contains(
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[judge] difficulty=", StringComparison.Ordinal));
+        Assert.DoesNotContain(
             "[Planner Strategy: complex multi-step goal",
             harness.Live.SentTexts[0],
             StringComparison.Ordinal);
+        // Normal (Simple) threshold is 3 consecutive failures; two failures
+        // must not escalate early, the third does.
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("[live] escalate=doer reason=consecutive-failures", StringComparison.Ordinal));
@@ -2224,10 +2667,7 @@ public class HybridLiveOrchestratorTests
         Assert.Empty(judge.ClassifiedGoals);
         Assert.DoesNotContain(
             harness.RunLog.Lines,
-            line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
-        Assert.Contains(
-            harness.RunLog.Lines,
-            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+            line => line.Contains("[judge] difficulty=", StringComparison.Ordinal));
         Assert.DoesNotContain(
             "[Planner Strategy: complex multi-step goal",
             harness.Live.SentTexts[0],
@@ -2256,10 +2696,7 @@ public class HybridLiveOrchestratorTests
         Assert.Empty(judge.ClassifiedGoals);
         Assert.DoesNotContain(
             harness.RunLog.Lines,
-            line => line.Contains("[judge] difficulty=Hard", StringComparison.Ordinal));
-        Assert.Contains(
-            harness.RunLog.Lines,
-            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+            line => line.Contains("[judge] difficulty=", StringComparison.Ordinal));
         Assert.DoesNotContain(
             "[Planner Strategy: complex multi-step goal",
             harness.Live.SentTexts[0],
@@ -2493,19 +2930,21 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_Startup_OverlapsGroundingSessionConnectAndClassification()
+    public async Task LiveGoal_Startup_OverlapsGroundingAndSessionConnect_WithoutUpfrontClassification()
     {
         var groundingStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseGrounding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var classifyStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var connectStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var classifyCalls = 0;
         var judge = new FakeGoalJudge
         {
             ClassifyHandler = async (_, _, _) =>
             {
+                Interlocked.Increment(ref classifyCalls);
                 classifyStarted.TrySetResult(true);
                 await Task.Yield();
-                return TaskDifficulty.Simple;
+                return TaskDifficulty.Hard;
             }
         };
         var grounding = new FakeGrounding(
@@ -2536,7 +2975,6 @@ public class HybridLiveOrchestratorTests
             harness.Hud.RaisePrompt("click save");
             await groundingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await connectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await classifyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
@@ -2546,10 +2984,16 @@ public class HybridLiveOrchestratorTests
         await done;
         await harness.Orchestrator.StopAsync();
 
-        Assert.Single(judge.ClassifiedGoals);
-        Assert.Contains(
+        Assert.Equal(0, Volatile.Read(ref classifyCalls));
+        Assert.Empty(judge.ClassifiedGoals);
+        Assert.False(classifyStarted.Task.IsCompleted);
+        Assert.DoesNotContain(
             harness.RunLog.Lines,
-            line => line.Contains("[judge] difficulty=Simple", StringComparison.Ordinal));
+            line => line.Contains("[judge] difficulty=", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            "[Planner Strategy: complex multi-step goal",
+            harness.Live.SentTexts[0],
+            StringComparison.Ordinal);
     }
 
     [Fact]

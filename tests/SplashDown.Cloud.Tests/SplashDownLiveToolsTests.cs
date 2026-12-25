@@ -316,5 +316,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains("ALWAYS call open_url with the direct search URL", instruction, StringComparison.Ordinal);
         Assert.Contains("https://www.bing.com/search?q=greenwashing", instruction, StringComparison.Ordinal);
         Assert.Contains("Only type into an on-page search box", instruction, StringComparison.Ordinal);
+        Assert.Contains("clickable control tags", instruction, StringComparison.Ordinal);
+        Assert.Contains("NEVER page text or redacted placeholders", instruction, StringComparison.Ordinal);
     }
 }

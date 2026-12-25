@@ -91,6 +91,29 @@ public class MergerTests
     }
 
     [Fact]
+    public void Merge_Overlap_EmptyUiaName_AdoptsOcrText_KeepingSemanticsMetadata()
+    {
+        var uia = Uia(
+            "uia-edit",
+            string.Empty,
+            "ControlType.Edit",
+            TestBoxes.Box(0, 0, 200, 30),
+            0.95) with
+        {
+            HelpText = "Search the document",
+            StateSummary = "Value: draft"
+        };
+        var ocr = Ocr("Draft query", TestBoxes.Box(2, 2, 192, 26), 0.68);
+
+        var merged = _merger.Merge([uia], [ocr]);
+
+        var mergedElement = Assert.IsType<GroundedElement>(Assert.Single(merged));
+        Assert.Equal("Draft query", mergedElement.Name);
+        Assert.Equal("Search the document", mergedElement.HelpText);
+        Assert.Equal("Value: draft", mergedElement.StateSummary);
+    }
+
+    [Fact]
     public void Merge_Overlap_NonEmptyUiaName_IsNeverReplacedByOcrText()
     {
         var uia = Uia(

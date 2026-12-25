@@ -376,6 +376,28 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                 diagnostics);
         }
 
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null;
+        if (judgeKeyStore is not null)
+        {
+            var tiebreakTransport = transport ?? new HttpCloudTransport(httpClient, diagnostics);
+            var tiebreakAdapter = new GeminiProviderAdapter(
+                tiebreakTransport,
+                new ProviderEndpoint(
+                    AiProviderCatalog.Gemini,
+                    GeminiProviderAdapter.TiebreakModelId,
+                    ProviderConfig.Default.Get(AiProviderCatalog.Gemini).BaseUrl),
+                judgeKeyStore,
+                diagnostics,
+                thinkingLevel: "low");
+            judgeTiebreaker = (goal, after, history, answer, ct) =>
+                tiebreakAdapter.VerifyGoalTiebreakAsync(
+                    goal,
+                    after?.PngBytes ?? Array.Empty<byte>(),
+                    history,
+                    answer,
+                    ct);
+        }
+
         var rescuePlanner = judgeKeyStore is null
             ? null
             : new HydrogenRescuePlanner(
@@ -416,7 +438,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             judge: judge,
             rescuePlanner: rescuePlanner,
             audioPlayer: audioPlayer,
-            getSpeakRepliesMode: () => settings.Settings.SpeakReplies);
+            getSpeakRepliesMode: () => settings.Settings.SpeakReplies,
+            judgeTiebreaker: judgeTiebreaker);
         hudWindow.VoiceAudioSubmitted += pcm => orchestrator.SubmitVoiceAudio(pcm);
 
         return new OrchestratorBootstrapper(

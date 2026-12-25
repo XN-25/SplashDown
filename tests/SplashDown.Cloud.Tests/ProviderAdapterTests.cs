@@ -300,6 +300,115 @@ public class ProviderAdapterTests
         });
     }
 
+    [Fact]
+    public async Task Gemini_Tiebreaker_UsesFlashLiteLowThinkingAndParsesAchieved()
+    {
+        var transport = new RecordingTransport(
+            """{"achieved":true,"missing":""}""");
+        var adapter = new GeminiProviderAdapter(
+            transport,
+            new ProviderEndpoint(
+                "gemini",
+                GeminiProviderAdapter.TiebreakModelId,
+                "https://generativelanguage.googleapis.com/v1beta/models"),
+            new FakeSecretStore("tie-key"),
+            thinkingLevel: "low");
+
+        var result = await adapter.VerifyGoalTiebreakAsync(
+            "send the message and tell me the reply",
+            TestSupport.ScreenshotBytes,
+            ["click_element btn-send", "type_text \"hello\""],
+            "Message sent: hello",
+            CancellationToken.None);
+
+        Assert.True(result.Achieved);
+        Assert.Null(result.MissingReason);
+        Assert.Equal("gemini-3.5-flash-lite", GeminiProviderAdapter.TiebreakModelId);
+        Assert.Equal("low", adapter.ThinkingLevel);
+
+        var request = transport.LastRequest!;
+        Assert.Equal(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            request.Endpoint.AbsoluteUri);
+        Assert.Equal("tie-key", request.Headers["x-goog-api-key"]);
+        Assert.DoesNotContain("tie-key", request.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("gemma-4", request.Body, StringComparison.OrdinalIgnoreCase);
+
+        using var document = JsonDocument.Parse(request.Body);
+        var root = document.RootElement;
+        var generationConfig = root.GetProperty("generationConfig");
+        Assert.Equal(
+            "application/json",
+            generationConfig.GetProperty("responseMimeType").GetString());
+        Assert.Equal(
+            "low",
+            generationConfig.GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+        var schema = generationConfig.GetProperty("responseSchema");
+        Assert.Equal("BOOLEAN", schema.GetProperty("properties").GetProperty("achieved").GetProperty("type").GetString());
+        Assert.Equal("STRING", schema.GetProperty("properties").GetProperty("missing").GetProperty("type").GetString());
+        var required = schema.GetProperty("required")
+            .EnumerateArray()
+            .Select(item => item.GetString())
+            .ToArray();
+        Assert.Contains("achieved", required);
+        Assert.Contains("missing", required);
+
+        var parts = root.GetProperty("contents")[0].GetProperty("parts").EnumerateArray().ToList();
+        var prompt = string.Join(
+            "\n",
+            parts.Where(part => part.TryGetProperty("text", out _))
+                .Select(part => part.GetProperty("text").GetString()));
+        Assert.Contains("send the message and tell me the reply", prompt, StringComparison.Ordinal);
+        Assert.Contains("click_element btn-send", prompt, StringComparison.Ordinal);
+        Assert.Contains("Message sent: hello", prompt, StringComparison.Ordinal);
+        Assert.Contains("AFTER", prompt, StringComparison.Ordinal);
+        var image = parts
+            .Select(part => part.TryGetProperty("inlineData", out var inlineData) ? inlineData : default)
+            .First(data => data.ValueKind == JsonValueKind.Object);
+        Assert.Equal(
+            Convert.ToBase64String(TestSupport.ScreenshotBytes),
+            image.GetProperty("data").GetString());
+    }
+
+    [Fact]
+    public async Task Gemini_Tiebreaker_ParsesFalseAndMissingReasonFromCandidateEnvelope()
+    {
+        var content =
+            """{"achieved":false,"missing":"Press Send to submit the message"}""";
+        var response = JsonSerializer.Serialize(new
+        {
+            candidates = new[]
+            {
+                new
+                {
+                    content = new
+                    {
+                        parts = new[] { new { text = content } }
+                    }
+                }
+            }
+        });
+        var transport = new RecordingTransport(response);
+        var adapter = new GeminiProviderAdapter(
+            transport,
+            new ProviderEndpoint(
+                "gemini",
+                GeminiProviderAdapter.TiebreakModelId,
+                "https://generativelanguage.googleapis.com/v1beta/models"),
+            new FakeSecretStore("tie-key"),
+            thinkingLevel: "low");
+
+        var result = await adapter.VerifyGoalTiebreakAsync(
+            "send the message",
+            TestSupport.ScreenshotBytes,
+            ["type_text \"hello\""],
+            null,
+            CancellationToken.None);
+
+        Assert.False(result.Achieved);
+        Assert.Equal("Press Send to submit the message", result.MissingReason);
+    }
+
     private static GeminiProviderAdapter CreateGemini(
         RecordingTransport transport,
         FakeSecretStore? secretStore = null)

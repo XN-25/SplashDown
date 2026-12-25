@@ -19,6 +19,14 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
         SupportsToolCalling: true,
         SupportsThinking: true);
 
+    public const string TiebreakModelId = "gemini-3.5-flash-lite";
+
+    private const string TiebreakSystemInstruction =
+        "You are a strict but practical visual completion tiebreaker for SplashDown, a Windows desktop assistant. " +
+        "Look at the AFTER screenshot and the completed steps. Decide whether the ENTIRE user goal is visibly achieved. " +
+        "Treat a cleared chat input with the message shown in the thread or listed in completed steps as submitted. " +
+        "Return ONLY concise JSON with shape {\"achieved\": true|false, \"missing\": \"short specific missing step or empty\"}.";
+
     private readonly string _thinkingLevel;
 
     public GeminiProviderAdapter(
@@ -120,6 +128,171 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
             LogProviderFailure(ex);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Direct low-thinking visual tiebreaker on the adapter's configured
+    /// endpoint/model (gemini-3.5-flash-lite in production). Returns
+    /// <c>(true, null)</c> when achieved; otherwise <c>(false, missing)</c>
+    /// with the model's concise missing-step reason when provided.
+    /// </summary>
+    public async Task<(bool Achieved, string? MissingReason)> VerifyGoalTiebreakAsync(
+        string goal,
+        byte[] afterImage,
+        IReadOnlyList<string>? completedSteps,
+        string? assistantAnswer = null,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        EnsureModelConfigured();
+
+        var apiKey = ReadApiKey();
+        if (SecretStore is not null && apiKey is null)
+        {
+            throw new CloudPlannerException("Gemini API key is not configured.");
+        }
+
+        var steps = completedSteps is { Count: > 0 }
+            ? string.Join("; ", completedSteps)
+            : "(none)";
+        var answerLine = string.IsNullOrWhiteSpace(assistantAnswer)
+            ? string.Empty
+            : $"Assistant answer delivered: \"{assistantAnswer.Trim()}\"\n";
+        var prompt =
+            $"User goal: {goal ?? string.Empty}\n" +
+            $"Completed steps: {steps}\n" +
+            answerLine +
+            "Decide from the AFTER screenshot whether the ENTIRE user goal is achieved. " +
+            "A cleared chat input with the message shown in the thread or listed in Completed steps counts as submitted. " +
+            "Return concise JSON: {\"achieved\":true|false,\"missing\":\"short specific missing step, or empty when achieved\"}.";
+
+        var parts = new List<object>
+        {
+            new { text = prompt }
+        };
+        if (afterImage is { Length: > 0 })
+        {
+            parts.Add(new
+            {
+                inlineData = new
+                {
+                    mimeType = "image/png",
+                    data = Convert.ToBase64String(afterImage)
+                }
+            });
+        }
+
+        var body = SafeJson.Serialize(new
+        {
+            systemInstruction = new
+            {
+                parts = new[] { new { text = TiebreakSystemInstruction } }
+            },
+            contents = new[]
+            {
+                new
+                {
+                    role = "user",
+                    parts
+                }
+            },
+            generationConfig = new
+            {
+                responseMimeType = "application/json",
+                responseSchema = new
+                {
+                    type = "OBJECT",
+                    properties = new
+                    {
+                        achieved = new { type = "BOOLEAN" },
+                        missing = new { type = "STRING" }
+                    },
+                    required = new[] { "achieved", "missing" }
+                },
+                temperature = 0,
+                thinkingConfig = new
+                {
+                    thinkingLevel = _thinkingLevel
+                }
+            }
+        });
+
+        RunLog?.Log(
+            $"provider:{ProviderId}",
+            $"provider={ProviderId} model={Endpoint.Model} phase=tiebreaker " +
+            $"thinking_level={_thinkingLevel} steps={completedSteps?.Count ?? 0} " +
+            "screenshot=attached-bytes-omitted");
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (apiKey is not null)
+        {
+            headers["x-goog-api-key"] = apiKey;
+        }
+
+        var endpoint = new Uri(
+            $"{Endpoint.BaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(Endpoint.Model)}:generateContent");
+        var responseText = await Transport
+            .SendAsync(new ProviderHttpRequest(ProviderId, endpoint, body, headers), ct)
+            .ConfigureAwait(false);
+        var payload = ExtractPayload(responseText);
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(payload);
+        }
+        catch (JsonException ex)
+        {
+            throw new CloudPlannerException("Tiebreaker returned malformed JSON.", ex);
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !IntentGuard.TryGetPropertyIgnoreCase(root, "achieved", out var achievedElement))
+            {
+                throw new CloudPlannerException("Tiebreaker response did not contain achieved.");
+            }
+
+            bool achieved;
+            if (achievedElement.ValueKind == JsonValueKind.True)
+            {
+                achieved = true;
+            }
+            else if (achievedElement.ValueKind == JsonValueKind.False)
+            {
+                achieved = false;
+            }
+            else if (achievedElement.ValueKind == JsonValueKind.String)
+            {
+                var text = achievedElement.GetString()?.Trim() ?? string.Empty;
+                achieved = text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                           text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                throw new CloudPlannerException("Tiebreaker response had an invalid achieved value.");
+            }
+
+            if (achieved)
+            {
+                return (true, null);
+            }
+
+            string? missing = null;
+            if (IntentGuard.TryGetPropertyIgnoreCase(root, "missing", out var missingElement) &&
+                missingElement.ValueKind == JsonValueKind.String)
+            {
+                var value = missingElement.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    missing = value;
+                }
+            }
+
+            return (false, missing);
         }
     }
 

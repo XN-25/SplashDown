@@ -46,6 +46,12 @@ public record GroundedElement : UIElement
 {
     public double Confidence { get; init; }
     public string Source { get; init; } = string.Empty;
+
+    /// <summary>Optional compact UIA help text captured at measurement time.</summary>
+    public string? HelpText { get; init; }
+
+    /// <summary>Optional compact UIA state summary (Disabled/On/Off/Expanded/Collapsed/Value).</summary>
+    public string? StateSummary { get; init; }
 }
 
 public static class GroundedElementExtensions

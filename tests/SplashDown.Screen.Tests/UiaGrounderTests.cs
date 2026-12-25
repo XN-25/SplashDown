@@ -121,6 +121,142 @@ public class UiaGrounderTests
     }
 
     [Fact]
+    public void Ground_PreservesHelpTextAndStateSummary()
+    {
+        var source = new FakeUiaSource(new GroundedElement
+        {
+            Id = "edit-name",
+            Name = "Full name",
+            ControlType = "ControlType.Edit",
+            BoundingBox = TestBoxes.Box(10, 20, 200, 30),
+            Confidence = 0.98,
+            Source = "uia",
+            HelpText = "Enter your legal name",
+            StateSummary = "Value: Ada Lovelace"
+        });
+
+        var element = Assert.Single(new UiaGrounder(source).Ground(new IntPtr(11)));
+
+        var grounded = Assert.IsType<GroundedElement>(element);
+        Assert.Equal("Enter your legal name", grounded.HelpText);
+        Assert.Equal("Value: Ada Lovelace", grounded.StateSummary);
+        Assert.Equal("Full name", grounded.Name);
+        Assert.Equal("ControlType.Edit", grounded.ControlType);
+    }
+
+    [Fact]
+    public void ToGroundedElement_MapsUiaNodeSemanticsSafely()
+    {
+        var grounded = UiaGrounder.ToGroundedElement(new UiaNode
+        {
+            Id = "chk-news",
+            Name = "Newsletter",
+            ControlType = "ControlType.CheckBox",
+            BoundingBox = TestBoxes.Box(5, 6, 180, 24),
+            HelpText = "  Weekly\r\n digest   of updates  ",
+            StateSummary = "On"
+        });
+
+        Assert.Equal("chk-news", grounded.Id);
+        Assert.Equal("Weekly digest of updates", grounded.HelpText);
+        Assert.Equal("On", grounded.StateSummary);
+        Assert.Equal(1d, grounded.Confidence);
+        Assert.Equal("uia", grounded.Source);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("   \t\r\n ", null)]
+    [InlineData("  Press   to save\tnow  ", "Press to save now")]
+    public void NormalizeHelpText_TrimsCollapsesWhitespaceAndNullsEmpty(
+        string? raw,
+        string? expected)
+    {
+        Assert.Equal(expected, UiaSemantics.NormalizeHelpText(raw));
+    }
+
+    [Fact]
+    public void NormalizeHelpText_CapsAt45Characters()
+    {
+        var raw = new string('H', 80);
+
+        var normalized = UiaSemantics.NormalizeHelpText(raw);
+
+        Assert.NotNull(normalized);
+        Assert.Equal(UiaSemantics.MaxHelpTextLength, normalized!.Length);
+        Assert.Equal(45, normalized.Length);
+    }
+
+    [Fact]
+    public void BuildStateSummary_DisabledWinsOverEverything()
+    {
+        var summary = UiaSemantics.BuildStateSummary(
+            isEnabled: false,
+            "ControlType.CheckBox",
+            toggleState: "On",
+            expandCollapseState: "Expanded",
+            value: "ignored");
+
+        Assert.Equal("Disabled", summary);
+    }
+
+    [Theory]
+    [InlineData("On", "On")]
+    [InlineData("Off", "Off")]
+    public void BuildStateSummary_ToggleState(string raw, string expected)
+    {
+        var summary = UiaSemantics.BuildStateSummary(
+            isEnabled: true,
+            "ControlType.CheckBox",
+            toggleState: raw);
+
+        Assert.Equal(expected, summary);
+    }
+
+    [Theory]
+    [InlineData("Expanded", "Expanded")]
+    [InlineData("Collapsed", "Collapsed")]
+    public void BuildStateSummary_ExpandCollapseState(string raw, string expected)
+    {
+        var summary = UiaSemantics.BuildStateSummary(
+            isEnabled: true,
+            "ControlType.Button",
+            expandCollapseState: raw);
+
+        Assert.Equal(expected, summary);
+    }
+
+    [Theory]
+    [InlineData("ControlType.Edit")]
+    [InlineData("ControlType.ComboBox")]
+    public void BuildStateSummary_EditAndComboBox_ValuePreviewCappedAt25(
+        string controlType)
+    {
+        var shortSummary = UiaSemantics.BuildStateSummary(
+            isEnabled: true,
+            controlType,
+            value: "  hello   world  ");
+        Assert.Equal("Value: hello world", shortSummary);
+
+        var longSummary = UiaSemantics.BuildStateSummary(
+            isEnabled: true,
+            controlType,
+            value: "123456789012345678901234567890");
+        Assert.NotNull(longSummary);
+        Assert.Equal(25, longSummary!.Length);
+        Assert.Equal("Value: 123456789012345678", longSummary);
+    }
+
+    [Fact]
+    public void BuildStateSummary_NonValueControlOrEmptyValue_ReturnsNull()
+    {
+        Assert.Null(UiaSemantics.BuildStateSummary(true, "ControlType.Text", value: "hello"));
+        Assert.Null(UiaSemantics.BuildStateSummary(true, "ControlType.Edit", value: "   "));
+        Assert.Null(UiaSemantics.BuildStateSummary(true, "ControlType.Button"));
+    }
+
+    [Fact]
     public void Ground_EmptySource_ReturnsEmptyList()
     {
         var elements = new UiaGrounder(new FakeUiaSource()).Ground(new IntPtr(8));

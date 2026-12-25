@@ -238,7 +238,7 @@ public class GeminiDecisionClientTests
             .GetProperty("text")
             .GetString();
         Assert.Contains(
-            "On chat, messaging, or AI-chat sites (such as duck.ai, ChatGPT, Claude, Copilot, Slido, or WhatsApp), pressing Enter or Send clears the input box and moves the user's message into a sent message bubble (often followed by a loading indicator or reply). A cleared input box with the message shown in the thread or in Completed steps IS submitted.",
+            "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread or Completed steps IS submitted.",
             prompt!,
             StringComparison.Ordinal);
     }

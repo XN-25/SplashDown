@@ -36,6 +36,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IRunLog? _runLog;
     private readonly IGeminiLiveSessionFactory? _liveSessionFactory;
     private readonly IGoalJudge? _judge;
+    private readonly Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? _judgeTiebreaker;
     private readonly IRescuePlanner? _rescuePlanner;
     private readonly IAudioPlayer? _audioPlayer;
     private readonly Func<string>? _getSpeakRepliesMode;
@@ -54,8 +55,11 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveEvents = 800;
     private const int MaxLiveFrames = 16;
     private const int MaxLiveConsecutiveFailures = 3;
-    private const int MaxLiveContextElements = 35;
+    private const int MaxLiveContextElements = 40;
+    private const int MaxLiveTagTableItems = 40;
     private const int MaxLiveContextNameLength = 50;
+    private const int MaxLiveHelpTextLength = 45;
+    private const int MaxLiveStateSummaryLength = 40;
     private const int MaxOpenWindows = 10;
     private const int MaxOpenWindowEntryLength = 60;
     private const int MaxRestBatchSteps = 5;
@@ -133,7 +137,8 @@ public sealed class Orchestrator : IOrchestrator
         Func<string>? getSpeakRepliesMode = null,
         TimeSpan? launchPollInterval = null,
         TimeSpan? launchWindowTimeout = null,
-        TimeSpan? launchPaintSettleDelay = null)
+        TimeSpan? launchPaintSettleDelay = null,
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -149,6 +154,7 @@ public sealed class Orchestrator : IOrchestrator
         _runLog = runLog;
         _liveSessionFactory = liveSessionFactory;
         _judge = judge;
+        _judgeTiebreaker = judgeTiebreaker;
         _rescuePlanner = rescuePlanner;
         _audioPlayer = audioPlayer;
         _getSpeakRepliesMode = getSpeakRepliesMode;
@@ -762,7 +768,6 @@ public sealed class Orchestrator : IOrchestrator
         var initialHwnd = IntPtr.Zero;
         Task<IReadOnlyList<UIElement>>? groundingTask = null;
         Task<ILiveSession>? sessionTask = null;
-        Task<TaskDifficulty>? classifyTask = null;
 
         if (liveEligible)
         {
@@ -787,33 +792,11 @@ public sealed class Orchestrator : IOrchestrator
 
             if (liveActive && initialFrame is not null)
             {
-                // Speed Pass: Live connect, grounding and Difficulty 2
-                // classification all overlap, so startup waits for the slowest
-                // leg instead of the sum. The session is per-prompt (never
-                // reused), so audio/context cannot leak into the next prompt.
+                // Speed Pass: Live connect and grounding overlap; difficulty
+                // stays at the simple default (normal failure threshold) so
+                // startup never waits on an extra upfront classification call.
                 groundingTask = GroundOrEmptyAsync(initialFrame, ct);
                 sessionTask = ConnectLiveSessionAsync(CreateLiveOptions(), ct);
-            }
-
-            // Decision 2: classify difficulty before the Live actor starts so
-            // Hard goals get explicit explore guidance and a tighter fail
-            // threshold. Voice goals have no transcript yet and are classified
-            // after Live; non-Live goals skip the extra round trip entirely.
-            if (!isVoicePrompt && _judge is not null && initialFrame is not null)
-            {
-                classifyTask = ClassifyDifficultySafeAsync(goal, initialFrame, ct);
-                try
-                {
-                    difficulty = await classifyTask.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    await CleanupPendingLiveStartupAsync(groundingTask, sessionTask)
-                        .ConfigureAwait(false);
-                    throw;
-                }
-
-                _runLog?.Log("judge", $"difficulty={difficulty}");
             }
         }
 
@@ -1057,6 +1040,7 @@ public sealed class Orchestrator : IOrchestrator
             var completionNudged = false;
             var plainTextNudges = 0;
             var judgeRejections = 0;
+            var tiebreakerUsed = false;
             var anyActionAttempted = false;
             var actionsTaken = 0;
             var actionAttempts = 0;
@@ -1070,6 +1054,60 @@ public sealed class Orchestrator : IOrchestrator
             var voiceTranscript = new StringBuilder();
             var turns = 0;
             var events = 0;
+
+            async Task<(bool Achieved, string? MissingReason)> TryTiebreakerAsync(
+                CapturedFrame afterFrame,
+                GoalJudgment judgment,
+                string? assistantAnswer)
+            {
+                if (_judgeTiebreaker is null ||
+                    tiebreakerUsed ||
+                    !(actionsTaken > 0 || !string.IsNullOrWhiteSpace(assistantAnswer)))
+                {
+                    return (false, null);
+                }
+
+                tiebreakerUsed = true;
+                try
+                {
+                    var result = await _judgeTiebreaker(
+                            goal,
+                            afterFrame,
+                            history,
+                            assistantAnswer,
+                            ct)
+                        .ConfigureAwait(false);
+                    if (result.Achieved)
+                    {
+                        _runLog?.Log(
+                            "judge",
+                            $"phase=live-tiebreaker evaluated=true achieved=true " +
+                            $"probability={judgment.Probability:0.###}");
+                        return (true, null);
+                    }
+
+                    var missing = string.IsNullOrWhiteSpace(result.MissingReason)
+                        ? null
+                        : result.MissingReason!.Trim();
+                    _runLog?.Log(
+                        "judge",
+                        $"phase=live-tiebreaker evaluated=true achieved=false " +
+                        $"probability={judgment.Probability:0.###} " +
+                        $"missing=\"{Truncate(missing ?? judgment.Reason ?? string.Empty, 160)}\"");
+                    return (false, missing);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Missing key, 503, malformed JSON, etc. fall back to the
+                    // Decision 2 rejection path exactly as before.
+                    _runLog?.LogException("judge", ex, "phase=live-tiebreaker");
+                    return (false, null);
+                }
+            }
 
             async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
             {
@@ -1382,7 +1420,7 @@ public sealed class Orchestrator : IOrchestrator
 
             object BuildActionResponse(ExecutionReceipt receipt)
             {
-                var tagTable = BuildLiveTagTable(latestTags);
+                var tagTable = BuildLiveTagTable(latestTags, latestFrame);
                 return new
                 {
                     status = receipt.Status.ToString(),
@@ -1625,6 +1663,24 @@ public sealed class Orchestrator : IOrchestrator
                                     return CompleteFromSpeech();
                                 }
 
+                                var speechTiebreak = await TryTiebreakerAsync(
+                                        latestFrame,
+                                        judgment,
+                                        turnText)
+                                    .ConfigureAwait(false);
+                                if (speechTiebreak.Achieved)
+                                {
+                                    _runLog?.Log(
+                                        "judge",
+                                        $"phase=live-speech-verify-goal evaluated=true achieved=false " +
+                                        $"probability={judgment.Probability:0.###} tiebreaker=override");
+                                    return CompleteFromSpeech();
+                                }
+
+                                var speechMissing = string.IsNullOrWhiteSpace(speechTiebreak.MissingReason)
+                                    ? string.Empty
+                                    : $" Tiebreaker missing: {speechTiebreak.MissingReason}.";
+
                                 plainTextNudges++;
                                 _runLog?.Log(
                                     "judge",
@@ -1643,7 +1699,8 @@ public sealed class Orchestrator : IOrchestrator
                                     $"plain-text turn after action nudge={plainTextNudges}");
                                 await session
                                     .SendClientTextAsync(
-                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##}). " +
+                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##})." +
+                                        speechMissing + " " +
                                         (plainTextNudges >= 2
                                             ? "Check the updated tags and finish the remaining step(s) or call cannot_do(reason)."
                                             : "Inspect the latest screenshot and message thread: complete any missing step, wait or re-check if a reply was just submitted, or call done(summary) with the full answer."),
@@ -1800,66 +1857,88 @@ public sealed class Orchestrator : IOrchestrator
                                         }
                                         else if (!judgment.Achieved)
                                         {
-                                            judgeRejections++;
-                                            _runLog?.Log(
-                                                "judge",
-                                                $"phase=live-verify-goal evaluated=true achieved=false " +
-                                                $"probability={judgment.Probability:0.###} " +
-                                                $"rejections={judgeRejections}");
-
-                                            if (judgeRejections > MaxLiveJudgeRejections)
+                                            var tiebreaker = await TryTiebreakerAsync(
+                                                    judgeAfter,
+                                                    judgment,
+                                                    action.Text)
+                                                .ConfigureAwait(false);
+                                            if (tiebreaker.Achieved)
                                             {
                                                 _runLog?.Log(
-                                                    "result",
-                                                    "status=live-judge-rejected kind=escalate");
-                                                return EscalateToDoer("judge-rejections");
+                                                    "judge",
+                                                    "phase=live-verify-goal evaluated=true achieved=false " +
+                                                    $"probability={judgment.Probability:0.###} tiebreaker=override");
                                             }
-
-                                            // Re-ground and send a fresh annotated
-                                            // frame so the model can see the
-                                            // missing step(s) before retrying.
-                                            groundings = await GroundOrEmptyAsync(judgeFrame ?? latestFrame, ct)
-                                                .ConfigureAwait(false);
-                                            if (judgeFrame is not null)
+                                            else
                                             {
-                                                latestFrame = judgeFrame;
-                                                var annotated = await SetOfMarksAnnotator
-                                                    .AnnotateToJpegAsync(judgeFrame, groundings, ct)
-                                                    .ConfigureAwait(false);
-                                                latestTags = annotated.Tags;
-                                                latestAnnotatedBytes = annotated.PngBytes;
-                                                latestAnnotatedMime = annotated.MimeType;
-                                                if (latestAnnotatedBytes is { Length: > 0 } &&
-                                                    framesSent < MaxLiveFrames)
-                                                {
-                                                    await SendLiveFrameAsync(
-                                                            session,
-                                                            latestAnnotatedBytes,
-                                                            latestAnnotatedMime,
-                                                            ct)
-                                                        .ConfigureAwait(false);
-                                                    framesSent++;
-                                                }
-                                            }
+                                                judgeRejections++;
+                                                _runLog?.Log(
+                                                    "judge",
+                                                    $"phase=live-verify-goal evaluated=true achieved=false " +
+                                                    $"probability={judgment.Probability:0.###} " +
+                                                    $"rejections={judgeRejections}");
 
-                                            await session
-                                                .SendToolResponsesAsync(
-                                                    [
-                                                        new LiveToolResult(
-                                                            call.Id,
-                                                            call.Name,
-                                                            new
-                                                            {
-                                                                ok = false,
-                                                                achieved = false,
-                                                                error = judgeRejections >= 2
-                                                                    ? LiveJudgeRejectionError
-                                                                    : LiveJudgeRejectionErrorFirst
-                                                            })
-                                                    ],
-                                                    ct)
-                                                .ConfigureAwait(false);
-                                            break;
+                                                if (judgeRejections > MaxLiveJudgeRejections)
+                                                {
+                                                    _runLog?.Log(
+                                                        "result",
+                                                        "status=live-judge-rejected kind=escalate");
+                                                    return EscalateToDoer("judge-rejections");
+                                                }
+
+                                                // Re-ground and send a fresh annotated
+                                                // frame so the model can see the
+                                                // missing step(s) before retrying.
+                                                groundings = await GroundOrEmptyAsync(judgeFrame ?? latestFrame, ct)
+                                                    .ConfigureAwait(false);
+                                                if (judgeFrame is not null)
+                                                {
+                                                    latestFrame = judgeFrame;
+                                                    var annotated = await SetOfMarksAnnotator
+                                                        .AnnotateToJpegAsync(judgeFrame, groundings, ct)
+                                                        .ConfigureAwait(false);
+                                                    latestTags = annotated.Tags;
+                                                    latestAnnotatedBytes = annotated.PngBytes;
+                                                    latestAnnotatedMime = annotated.MimeType;
+                                                    if (latestAnnotatedBytes is { Length: > 0 } &&
+                                                        framesSent < MaxLiveFrames)
+                                                    {
+                                                        await SendLiveFrameAsync(
+                                                                session,
+                                                                latestAnnotatedBytes,
+                                                                latestAnnotatedMime,
+                                                                ct)
+                                                            .ConfigureAwait(false);
+                                                        framesSent++;
+                                                    }
+                                                }
+
+                                                var rejectionError = judgeRejections >= 2
+                                                    ? LiveJudgeRejectionError
+                                                    : LiveJudgeRejectionErrorFirst;
+                                                if (!string.IsNullOrWhiteSpace(tiebreaker.MissingReason))
+                                                {
+                                                    rejectionError =
+                                                        $"{rejectionError} Tiebreaker missing: {tiebreaker.MissingReason}";
+                                                }
+
+                                                await session
+                                                    .SendToolResponsesAsync(
+                                                        [
+                                                            new LiveToolResult(
+                                                                call.Id,
+                                                                call.Name,
+                                                                new
+                                                                {
+                                                                    ok = false,
+                                                                    achieved = false,
+                                                                    error = rejectionError
+                                                                })
+                                                        ],
+                                                        ct)
+                                                    .ConfigureAwait(false);
+                                                break;
+                                            }
                                         }
 
                                         _runLog?.Log(
@@ -1970,7 +2049,7 @@ public sealed class Orchestrator : IOrchestrator
                                             ok = true,
                                             focused = matched.Title,
                                             openWindows = BuildOpenWindowsSummary(),
-                                            updatedTags = BuildLiveTagTable(latestTags),
+                                            updatedTags = BuildLiveTagTable(latestTags, latestFrame),
                                             completedSteps = history.TakeLast(10).ToArray()
                                         })],
                                         ct).ConfigureAwait(false);
@@ -1979,12 +2058,10 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.ClickTag:
                                 {
-                                    if (!TryResolveTaggedCenter(
+                                    if (!TryResolveTaggedElement(
                                             latestTags,
-                                            latestFrame,
                                             action.Tag ?? 0,
-                                            out var normalizedX,
-                                            out var normalizedY,
+                                            out var element,
                                             out var tagError))
                                     {
                                         await session.SendToolResponsesAsync(
@@ -1997,8 +2074,36 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    var result = await RunLiveIntentAsync(
-                                            BuildClickCoordsIntent(normalizedX, normalizedY))
+                                    var elementId = (element!.Id ?? string.Empty).Trim();
+                                    ActionIntent clickIntent;
+                                    if (elementId.Length > 0)
+                                    {
+                                        clickIntent = BuildClickElementIntent(elementId);
+                                    }
+                                    else
+                                    {
+                                        if (!TryResolveTaggedCenter(
+                                                latestTags,
+                                                latestFrame,
+                                                action.Tag ?? 0,
+                                                out var normalizedX,
+                                                out var normalizedY,
+                                                out tagError))
+                                        {
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(call.Id, call.Name, new
+                                                {
+                                                    ok = false,
+                                                    error = tagError
+                                                })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        clickIntent = BuildClickCoordsIntent(normalizedX, normalizedY);
+                                    }
+
+                                    var result = await RunLiveIntentAsync(clickIntent)
                                         .ConfigureAwait(false);
                                     if (result.Terminal is not null)
                                     {
@@ -2015,12 +2120,10 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.TypeIntoTag:
                                 {
-                                    if (!TryResolveTaggedCenter(
+                                    if (!TryResolveTaggedElement(
                                             latestTags,
-                                            latestFrame,
                                             action.Tag ?? 0,
-                                            out var normalizedX,
-                                            out var normalizedY,
+                                            out var element,
                                             out var tagError))
                                     {
                                         await session.SendToolResponsesAsync(
@@ -2033,8 +2136,37 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    var clickResult = await RunLiveIntentAsync(
-                                            BuildClickCoordsIntent(normalizedX, normalizedY))
+                                    var elementId = (element!.Id ?? string.Empty).Trim();
+                                    ActionIntent clickIntent;
+                                    var typeTarget = elementId;
+                                    if (elementId.Length > 0)
+                                    {
+                                        clickIntent = BuildClickElementIntent(elementId);
+                                    }
+                                    else
+                                    {
+                                        if (!TryResolveTaggedCenter(
+                                                latestTags,
+                                                latestFrame,
+                                                action.Tag ?? 0,
+                                                out var normalizedX,
+                                                out var normalizedY,
+                                                out tagError))
+                                        {
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(call.Id, call.Name, new
+                                                {
+                                                    ok = false,
+                                                    error = tagError
+                                                })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        clickIntent = BuildClickCoordsIntent(normalizedX, normalizedY);
+                                    }
+
+                                    var clickResult = await RunLiveIntentAsync(clickIntent)
                                         .ConfigureAwait(false);
                                     if (clickResult.Terminal is not null)
                                     {
@@ -2049,7 +2181,7 @@ public sealed class Orchestrator : IOrchestrator
                                         var typeIntent = new ActionIntent
                                         {
                                             ActionType = "type_text",
-                                            Target = string.Empty,
+                                            Target = typeTarget,
                                             Parameters = new Dictionary<string, string>
                                             {
                                                 ["text"] = action.Text ?? string.Empty
@@ -2350,6 +2482,28 @@ public sealed class Orchestrator : IOrchestrator
         }
     }
 
+    private static readonly string[] LiveTextInputHints =
+    [
+        "Edit",
+        "Document",
+        "TextBox",
+        "RichEdit",
+        "ComboBox"
+    ];
+
+    private static readonly string[] LiveInteractiveControlHints =
+    [
+        "Button",
+        "Hyperlink",
+        "Link",
+        "TabItem",
+        "MenuItem",
+        "CheckBox",
+        "RadioButton",
+        "Slider",
+        "ListItem"
+    ];
+
     private static string BuildLiveContext(
         string goal,
         CapturedFrame frame,
@@ -2358,20 +2512,11 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<string>? openWindows)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
-            .Where(element => element is not null)
+            .Where(element => element is not null && IsLiveInteractiveElement(element))
             .Take(MaxLiveContextElements)
-            .Select(element =>
-            {
-                var name = (element.Name ?? string.Empty).Trim();
-                if (name.Length > MaxLiveContextNameLength)
-                {
-                    name = name[..MaxLiveContextNameLength];
-                }
+            .Select(element => FormatLiveElementLine(element, frame, prefix: string.Empty));
 
-                return $"{element.Id}|{name}|{element.ControlType}";
-            });
-
-        var tagLines = BuildLiveTagTable(tags);
+        var tagLines = BuildLiveTagTable(tags, frame);
         var windowLines = openWindows is { Count: > 0 }
             ? string.Join('\n', openWindows.Select(window => $"- {window}"))
             : "- none";
@@ -2385,12 +2530,14 @@ public sealed class Orchestrator : IOrchestrator
                $"Window context: {windowContext}\n" +
                $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
                $"{windowLines}\n" +
-               $"Numbered visual tags on the screenshot ([tag] id|name|controlType):\n" +
+               $"Numbered visual tags on the screenshot ([tag] id|label(help)|controlType[state] @zone):\n" +
                $"{string.Join('\n', tagLines)}\n" +
                $"Top UI elements:\n{string.Join('\n', elements)}";
     }
 
-    private static string[] BuildLiveTagTable(IReadOnlyList<TaggedElement>? tags)
+    private static string[] BuildLiveTagTable(
+        IReadOnlyList<TaggedElement>? tags,
+        CapturedFrame? frame = null)
     {
         if (tags is null || tags.Count == 0)
         {
@@ -2398,18 +2545,130 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return tags
-            .Where(tagged => tagged?.Element is not null)
-            .Select(tagged =>
-            {
-                var name = (tagged.Element.Name ?? string.Empty).Trim();
-                if (name.Length > MaxLiveContextNameLength)
-                {
-                    name = name[..MaxLiveContextNameLength];
-                }
-
-                return $"[{tagged.Tag}] {tagged.Element.Id}|{name}|{tagged.Element.ControlType}";
-            })
+            .Where(tagged => tagged?.Element is not null &&
+                             IsLiveInteractiveElement(tagged.Element))
+            .Take(MaxLiveTagTableItems)
+            .Select(tagged => FormatLiveElementLine(
+                tagged.Element,
+                frame,
+                prefix: $"[{tagged.Tag}] "))
             .ToArray();
+    }
+
+    private static bool IsLiveInteractiveElement(UIElement element)
+    {
+        var controlType = element.ControlType;
+        if (string.IsNullOrWhiteSpace(controlType))
+        {
+            return false;
+        }
+
+        return ContainsAnyHint(controlType, LiveTextInputHints) ||
+               ContainsAnyHint(controlType, LiveInteractiveControlHints);
+    }
+
+    private static bool ContainsAnyHint(string value, string[] hints)
+    {
+        foreach (var hint in hints)
+        {
+            if (value.Contains(hint, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string FormatLiveElementLine(
+        UIElement element,
+        CapturedFrame? frame,
+        string prefix)
+    {
+        var name = TruncateLiveText(element.Name, MaxLiveContextNameLength);
+        var help = TruncateLiveText(GetElementHelpText(element), MaxLiveHelpTextLength);
+        if (name.Length == 0 && help.Length > 0)
+        {
+            name = help;
+        }
+
+        var label = help.Length > 0 &&
+                    !name.Contains(help, StringComparison.OrdinalIgnoreCase)
+            ? (name.Length == 0 ? help : $"{name}({help})")
+            : name;
+
+        var state = TruncateLiveText(GetElementStateSummary(element), MaxLiveStateSummaryLength);
+        var stateSuffix = state.Length > 0 ? $"[{state}]" : string.Empty;
+        var zone = frame is null ? null : GetLiveZoneHint(element, frame);
+        var zoneSuffix = zone is null ? string.Empty : $" @{zone}";
+
+        return $"{prefix}{element.Id}|{label}|{element.ControlType}{stateSuffix}{zoneSuffix}";
+    }
+
+    private static string GetElementHelpText(UIElement element)
+    {
+        return element is GroundedElement grounded ? grounded.HelpText ?? string.Empty : string.Empty;
+    }
+
+    private static string GetElementStateSummary(UIElement element)
+    {
+        return element is GroundedElement grounded ? grounded.StateSummary ?? string.Empty : string.Empty;
+    }
+
+    private static string TruncateLiveText(string? text, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        var compact = string.Join(
+            ' ',
+            text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return compact.Length <= maxLength ? compact : compact[..maxLength].TrimEnd();
+    }
+
+    private static string? GetLiveZoneHint(UIElement element, CapturedFrame frame)
+    {
+        if (element.BoundingBox is not { } box || frame.Width <= 0 || frame.Height <= 0)
+        {
+            return null;
+        }
+
+        var isOcr = string.Equals(
+            element.GetSource(),
+            "ocr",
+            StringComparison.OrdinalIgnoreCase);
+        var originX = isOcr ? 0d : frame.X;
+        var originY = isOcr ? 0d : frame.Y;
+        var centerX = (box.X + (box.Width / 2d) - originX) / frame.Width;
+        var centerY = (box.Y + (box.Height / 2d) - originY) / frame.Height;
+        if (!double.IsFinite(centerX) || !double.IsFinite(centerY))
+        {
+            return null;
+        }
+
+        centerX = Math.Clamp(centerX, 0d, 1d);
+        centerY = Math.Clamp(centerY, 0d, 1d);
+        var horizontal = centerX < 0.34 ? "left" : centerX > 0.66 ? "right" : "center";
+        var vertical = centerY < 0.34 ? "top" : centerY > 0.66 ? "bottom" : "middle";
+
+        if (horizontal == "center" && vertical == "middle")
+        {
+            return "center";
+        }
+
+        if (horizontal == "center")
+        {
+            return vertical;
+        }
+
+        if (vertical == "middle")
+        {
+            return horizontal;
+        }
+
+        return $"{vertical}-{horizontal}";
     }
 
     private static readonly string[] ContinuationCues =
@@ -2500,6 +2759,25 @@ public sealed class Orchestrator : IOrchestrator
                 verificationError.Contains("unverified-inconclusive", StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool TryResolveTaggedElement(
+        IReadOnlyList<TaggedElement>? tags,
+        int tag,
+        out UIElement? element,
+        out string error)
+    {
+        element = null;
+        var tagged = tags?.FirstOrDefault(item => item is not null && item.Tag == tag);
+        if (tagged?.Element is null)
+        {
+            error = $"Unknown visual tag [{tag}]. Use a visible [tag] from the latest screenshot.";
+            return false;
+        }
+
+        element = tagged.Element;
+        error = string.Empty;
+        return true;
+    }
+
     private static bool TryResolveTaggedCenter(
         IReadOnlyList<TaggedElement>? tags,
         CapturedFrame frame,
@@ -2543,6 +2821,16 @@ public sealed class Orchestrator : IOrchestrator
         normalizedY = Math.Clamp(centerY / frame.Height, 0d, 1d);
         error = string.Empty;
         return true;
+    }
+
+    private static ActionIntent BuildClickElementIntent(string elementId)
+    {
+        return new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = elementId,
+            Parameters = new Dictionary<string, string>()
+        };
     }
 
     private static ActionIntent BuildClickCoordsIntent(double normalizedX, double normalizedY)
