@@ -1436,7 +1436,7 @@ public class HybridLiveOrchestratorTests
         {
             new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
         };
-        for (var index = 0; index < 4; index++)
+        for (var index = 0; index < 5; index++)
         {
             events.Add(new LiveServerContentEvent(
                 OutputTranscript: "Done.",
@@ -1451,6 +1451,8 @@ public class HybridLiveOrchestratorTests
             new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
             new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
             new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
+            new GoalJudgment(false, 0.2d, 0.85d, "Goal not visible yet.", WasEvaluated: true),
             new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
         var harness = new Harness(events, judge: judge);
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
@@ -1461,7 +1463,7 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(
-            2,
+            4,
             harness.Live.SentTexts.Count(text =>
                 text.Contains("visual Judge checked the screen", StringComparison.Ordinal)));
         Assert.Contains(
@@ -2235,6 +2237,131 @@ public class HybridLiveOrchestratorTests
             TurnComplete: true,
             Interrupted: false,
             InteractionStatus: null);
+    }
+
+    [Fact]
+    public async Task LiveGoal_MidTaskNarration_DoesNotEscalateAtTwoNudges()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Task still running.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Complete.", WasEvaluated: true));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                Narration("I am checking the page"),
+                Narration("Looking at the results"),
+                Narration("Reading the next section"),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("research the topic");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains("All done.", harness.Hud.Results);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("plain-text narration judge=skipped nudge=1", StringComparison.Ordinal) &&
+                    line.Contains("text=\"I am checking the page\"", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains("visual Judge checked the screen", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TiebreakerMissing_SendsOneHintAndForwardsMissingToRest()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Stopwatch still running.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>(
+                    (false, "stop the stopwatch"));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Second claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Third claim."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var verifyFailed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.VerifyFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("stop the stopwatch");
+        await verifyFailed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, tiebreakerCalls);
+        var hint = Assert.Single(
+            harness.Live.SentTexts,
+            text => text.Contains("still missing", StringComparison.Ordinal));
+        Assert.Equal(
+            "Not finished yet — still missing: stop the stopwatch. Call the needed tool (use focus_window if another open app is needed) now.",
+            hint);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=judge-rejections", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Planner.Commands,
+            command => command.Contains("stop the stopwatch", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SpeechTiebreakerMissing_SendsOneHintBeforeEscalation()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.85d, "Stopwatch still running.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>(
+                    (false, "stop the stopwatch"));
+            };
+        var events = new List<LiveServerEvent?>
+        {
+            new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+        };
+        for (var index = 0; index < 5; index++)
+        {
+            events.Add(TextTurn("Done."));
+        }
+
+        var harness = new Harness(events, judge: judge, judgeTiebreaker: tiebreaker);
+        var verifyFailed = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.VerifyFailed));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("stop the stopwatch");
+        await verifyFailed;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, tiebreakerCalls);
+        var hint = Assert.Single(
+            harness.Live.SentTexts,
+            text => text.Contains("still missing", StringComparison.Ordinal));
+        Assert.Contains("stop the stopwatch", hint, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] escalate=doer reason=judge-rejected-speech", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.Planner.Commands,
+            command => command.Contains("stop the stopwatch", StringComparison.Ordinal));
     }
 
     [Fact]

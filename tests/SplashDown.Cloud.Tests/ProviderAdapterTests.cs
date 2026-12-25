@@ -93,6 +93,10 @@ public class ProviderAdapterTests
         Assert.Contains("1 to 5", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("fresh screenshot", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("NEVER click or type greetings", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "Allowed actionType values: click_element(target), click_coords(x,y), type_text(target?,text,replace?), key_combo(keys, e.g. \"alt+tab\",\"enter\",\"ctrl+s\"), scroll(direction,amount?,x?,y?), launch_app(app), open_url(url), open_file(path), focus_window(app), system_power(action: lock|sleep|restart|shutdown).",
+            systemInstruction,
+            StringComparison.Ordinal);
     }
 
     [Fact]

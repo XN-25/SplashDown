@@ -72,7 +72,7 @@ public sealed class Orchestrator : IOrchestrator
     private const string LaunchWindowTimeoutMessage =
         "Launched app, but no window appeared within 5s.";
     private const string TargetWindowClosedMessage = "Target window closed.";
-    private const int MaxLivePlainTextNudges = 2;
+    private const int MaxLivePlainTextNudges = 4;
     private const int MaxLiveJudgeRejections = 2;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
@@ -1054,6 +1054,8 @@ public sealed class Orchestrator : IOrchestrator
             var plainTextNudges = 0;
             var judgeRejections = 0;
             var tiebreakerUsed = false;
+            var tiebreakerHintSent = false;
+            var escalationNote = string.Empty;
             var anyActionAttempted = false;
             var actionsTaken = 0;
             var actionAttempts = 0;
@@ -1120,6 +1122,29 @@ public sealed class Orchestrator : IOrchestrator
                     _runLog?.LogException("judge", ex, "phase=live-tiebreaker");
                     return (false, null);
                 }
+            }
+
+            void RememberTiebreakerMissing(string? missing)
+            {
+                if (string.IsNullOrWhiteSpace(missing))
+                {
+                    return;
+                }
+
+                var trimmed = missing.Trim();
+                escalationNote = string.IsNullOrWhiteSpace(escalationNote)
+                    ? $"Still missing: {trimmed}"
+                    : $"{escalationNote}; Still missing: {trimmed}";
+            }
+
+            async Task SendTiebreakerHintAsync(string missing)
+            {
+                await session!
+                    .SendClientTextAsync(
+                        $"Not finished yet — still missing: {missing}. Call the needed tool (use focus_window if another open app is needed) now.",
+                        true,
+                        ct)
+                    .ConfigureAwait(false);
             }
 
             async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
@@ -1475,11 +1500,19 @@ public sealed class Orchestrator : IOrchestrator
             LiveGoalOutcome EscalateToDoer(string reason)
             {
                 _runLog?.Log("live", $"escalate=doer reason={reason}");
+                var goalOverride = EffectiveVoiceGoal();
+                if (!string.IsNullOrWhiteSpace(escalationNote))
+                {
+                    var goalWithNote = $"{goalOverride ?? goal}\n{escalationNote}";
+                    goalOverride = goalWithNote;
+                    history.Add(escalationNote);
+                }
+
                 return new LiveGoalOutcome(
                     LiveGoalResult.FallbackToRest,
                     history,
                     targetHwnd,
-                    EffectiveVoiceGoal());
+                    goalOverride);
             }
 
             LiveGoalOutcome FinishLiveFailure(string logStatus, string reason)
@@ -1667,7 +1700,8 @@ public sealed class Orchestrator : IOrchestrator
                                 plainTextNudges++;
                                 _runLog?.Log(
                                     "live",
-                                    $"plain-text narration judge=skipped nudge={plainTextNudges}");
+                                    $"plain-text narration judge=skipped nudge={plainTextNudges} " +
+                                    $"text=\"{Truncate(turnText.Trim(), 80)}\"");
                                 await session
                                     .SendClientTextAsync(
                                         "Continue with the next tool action now, or call done(summary) if the entire goal is complete.",
@@ -1705,16 +1739,25 @@ public sealed class Orchestrator : IOrchestrator
                                     return CompleteFromSpeech();
                                 }
 
-                                var speechMissing = string.IsNullOrWhiteSpace(speechTiebreak.MissingReason)
+                                var speechMissingRaw = speechTiebreak.MissingReason?.Trim();
+                                var speechMissing = string.IsNullOrWhiteSpace(speechMissingRaw)
                                     ? string.Empty
-                                    : $" Tiebreaker missing: {speechTiebreak.MissingReason}.";
+                                    : $" Tiebreaker missing: {speechMissingRaw}.";
+                                var tiebreakerHintDue =
+                                    !string.IsNullOrWhiteSpace(speechMissingRaw) &&
+                                    !tiebreakerHintSent;
+                                RememberTiebreakerMissing(speechMissingRaw);
+                                if (tiebreakerHintDue)
+                                {
+                                    tiebreakerHintSent = true;
+                                }
 
                                 plainTextNudges++;
                                 _runLog?.Log(
                                     "judge",
                                     $"phase=live-speech-verify-goal evaluated=true achieved=false " +
                                     $"probability={judgment.Probability:0.###} nudges={plainTextNudges}");
-                                if (plainTextNudges > MaxLivePlainTextNudges)
+                                if (plainTextNudges > MaxLivePlainTextNudges && !tiebreakerHintDue)
                                 {
                                     _runLog?.Log(
                                         "live",
@@ -1725,16 +1768,24 @@ public sealed class Orchestrator : IOrchestrator
                                 _runLog?.Log(
                                     "live",
                                     $"plain-text turn after action nudge={plainTextNudges}");
-                                await session
-                                    .SendClientTextAsync(
-                                        $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##})." +
-                                        speechMissing + " " +
-                                        (plainTextNudges >= 2
-                                            ? "Check the updated tags and finish the remaining step(s) or call cannot_do(reason)."
-                                            : "Inspect the latest screenshot and message thread: complete any missing step, wait or re-check if a reply was just submitted, or call done(summary) with the full answer."),
-                                        true,
-                                        ct)
-                                    .ConfigureAwait(false);
+                                if (tiebreakerHintDue)
+                                {
+                                    await SendTiebreakerHintAsync(speechMissingRaw!)
+                                        .ConfigureAwait(false);
+                                }
+                                else
+                                {
+                                    await session
+                                        .SendClientTextAsync(
+                                            $"The visual Judge checked the screen and the goal is not yet achieved (probability: {judgment.Probability:0.##})." +
+                                            speechMissing + " " +
+                                            (plainTextNudges >= 2
+                                                ? "Check the updated tags and finish the remaining step(s) or call cannot_do(reason)."
+                                                : "Inspect the latest screenshot and message thread: complete any missing step, wait or re-check if a reply was just submitted, or call done(summary) with the full answer."),
+                                            true,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                }
                                 await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
                             }
                             else
@@ -1900,6 +1951,16 @@ public sealed class Orchestrator : IOrchestrator
                                             }
                                             else
                                             {
+                                                var tiebreakerMissing = tiebreaker.MissingReason?.Trim();
+                                                var tiebreakerHintDue =
+                                                    !string.IsNullOrWhiteSpace(tiebreakerMissing) &&
+                                                    !tiebreakerHintSent;
+                                                RememberTiebreakerMissing(tiebreakerMissing);
+                                                if (tiebreakerHintDue)
+                                                {
+                                                    tiebreakerHintSent = true;
+                                                }
+
                                                 judgeRejections++;
                                                 _runLog?.Log(
                                                     "judge",
@@ -1907,7 +1968,8 @@ public sealed class Orchestrator : IOrchestrator
                                                     $"probability={judgment.Probability:0.###} " +
                                                     $"rejections={judgeRejections}");
 
-                                                if (judgeRejections > MaxLiveJudgeRejections)
+                                                if (judgeRejections > MaxLiveJudgeRejections &&
+                                                    !tiebreakerHintDue)
                                                 {
                                                     _runLog?.Log(
                                                         "result",
@@ -1966,6 +2028,11 @@ public sealed class Orchestrator : IOrchestrator
                                                         ],
                                                         ct)
                                                     .ConfigureAwait(false);
+                                                if (tiebreakerHintDue)
+                                                {
+                                                    await SendTiebreakerHintAsync(tiebreakerMissing!)
+                                                        .ConfigureAwait(false);
+                                                }
                                                 break;
                                             }
                                         }

@@ -259,6 +259,58 @@ public class PlannerParsingTests
         Assert.Equal("hello", intent.Parameters["text"]);
     }
 
+    [Theory]
+    [InlineData("""{"intents":[{"actionType":"hotkey","key":"alt+tab"}]}""")]
+    [InlineData("""{"intents":[{"actionType":"press_key","key":"alt+tab"}]}""")]
+    [InlineData("""{"intents":[{"actionType":"shortcut","parameters":{"key":"alt+tab"}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"send_key","parameters":{"shortcut":"alt+tab"}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"send_keys","parameters":{"combo":"alt+tab"}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"key_combo","parameters":{"key":"alt+tab"}}]}""")]
+    [InlineData("""{"intents":[{"actionType":"key_combo","shortcut":"alt+tab"}]}""")]
+    public async Task KeyActionAliases_NormalizeToKeyComboWithKeys(string payload)
+    {
+        var transport = new RecordingTransport(GeminiTextEnvelope(payload));
+
+        var response = await Gemini(transport).PlanAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        var intent = Assert.Single(response.Intents);
+        Assert.Equal("key_combo", intent.ActionType);
+        Assert.Equal("alt+tab", intent.Parameters["keys"]);
+    }
+
+    [Fact]
+    public async Task KeyComboWithExistingKeys_KeepsCanonicalParameter()
+    {
+        var transport = new RecordingTransport(
+            GeminiTextEnvelope(
+                """{"intents":[{"actionType":"key_combo","parameters":{"keys":"ctrl+s","key":"alt+tab"}}]}"""));
+
+        var response = await Gemini(transport).PlanAsync(
+            TestSupport.Request(),
+            CancellationToken.None);
+
+        var intent = Assert.Single(response.Intents);
+        Assert.Equal("key_combo", intent.ActionType);
+        Assert.Equal("ctrl+s", intent.Parameters["keys"]);
+    }
+
+    [Theory]
+    [InlineData("run_shell")]
+    [InlineData("cmd")]
+    [InlineData("powershell")]
+    public async Task ShellActionTypes_RemainRejected(string actionType)
+    {
+        var payload =
+            "{\"intents\":[{\"actionType\":\"" + actionType +
+            "\",\"target\":\"btn-submit\",\"parameters\":{\"command\":\"dir\"}}]}";
+        var transport = new RecordingTransport(GeminiTextEnvelope(payload));
+
+        await Assert.ThrowsAsync<CloudPlannerException>(
+            () => Gemini(transport).PlanAsync(TestSupport.Request(), CancellationToken.None));
+    }
+
     [Fact]
     public async Task OutgoingRequest_IsLogged_WithoutApiKey_AndSystemInstructionRequiresActionableIntent()
     {

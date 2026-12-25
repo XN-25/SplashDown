@@ -22,6 +22,17 @@ internal static class IntentGuard
         "terminal"
     };
 
+    private static readonly Dictionary<string, string> ActionTypeAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["hotkey"] = "key_combo",
+        ["press_key"] = "key_combo",
+        ["shortcut"] = "key_combo",
+        ["send_key"] = "key_combo",
+        ["send_keys"] = "key_combo"
+    };
+
+    private static readonly string[] KeyComboParameterAliases = ["key", "shortcut", "combo"];
+
     private static readonly HashSet<string> ElementActionTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "click_element",
@@ -312,15 +323,19 @@ internal static class IntentGuard
             return null;
         }
 
-        var actionType = FirstNonEmpty(
+        var rawActionType = FirstNonEmpty(
             ReadStringProperty(element, "actionType"),
             ReadStringProperty(element, "action_type"),
             ReadStringProperty(element, "action"),
             ReadStringProperty(element, "type"));
-        if (actionType.Length == 0 || ShellActionTypes.Contains(actionType))
+        if (rawActionType.Length == 0 || ShellActionTypes.Contains(rawActionType))
         {
             return null;
         }
+
+        var actionType = ActionTypeAliases.TryGetValue(rawActionType, out var canonicalActionType)
+            ? canonicalActionType
+            : rawActionType;
 
         var target = FirstNonEmpty(
             ReadStringProperty(element, "target"),
@@ -342,12 +357,67 @@ internal static class IntentGuard
             return null;
         }
 
+        var parameters = ReadParameters(element);
+        if (string.Equals(actionType, "key_combo", StringComparison.OrdinalIgnoreCase))
+        {
+            NormalizeKeyComboParameters(element, parameters);
+        }
+
         return new ActionIntent
         {
             ActionType = actionType,
             Target = target,
-            Parameters = ReadParameters(element)
+            Parameters = parameters
         };
+    }
+
+    private static void NormalizeKeyComboParameters(
+        JsonElement intent,
+        Dictionary<string, string> parameters)
+    {
+        if (HasParameter(parameters, "keys"))
+        {
+            return;
+        }
+
+        foreach (var alias in KeyComboParameterAliases)
+        {
+            var aliasKey = FindParameterKey(parameters, alias);
+            if (aliasKey is not null)
+            {
+                parameters["keys"] = parameters[aliasKey];
+                parameters.Remove(aliasKey);
+                return;
+            }
+
+            if (TryGetPropertyIgnoreCase(intent, alias, out var topLevel) &&
+                topLevel.ValueKind is not (JsonValueKind.Object or
+                    JsonValueKind.Array or
+                    JsonValueKind.Null or
+                    JsonValueKind.Undefined))
+            {
+                parameters["keys"] = JsonValueToString(topLevel);
+                return;
+            }
+        }
+    }
+
+    private static bool HasParameter(Dictionary<string, string> parameters, string name)
+    {
+        return FindParameterKey(parameters, name) is not null;
+    }
+
+    private static string? FindParameterKey(Dictionary<string, string> parameters, string name)
+    {
+        foreach (var key in parameters.Keys)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return key;
+            }
+        }
+
+        return null;
     }
 
     private static string FirstNonEmpty(params string?[] values)
