@@ -436,6 +436,8 @@ public class SplashDownLiveToolsTests
         Assert.Contains("clickable control tags", instruction, StringComparison.Ordinal);
         Assert.Contains("NEVER page text or redacted placeholders", instruction, StringComparison.Ordinal);
         Assert.Contains("find_ui(query)", instruction, StringComparison.Ordinal);
+        Assert.Contains("For games, you MUST use coordinate clicking", instruction, StringComparison.Ordinal);
+        Assert.Contains("use find_ui only for websites, not for games", instruction, StringComparison.Ordinal);
     }
 
     [Fact]
