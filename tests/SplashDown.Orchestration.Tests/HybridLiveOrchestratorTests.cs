@@ -721,6 +721,60 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_SlowConsultPlanner_RefreshesProgressClock_AndDoesNotTripStallWatchdog()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("consult_planner", """{"question":"Which button saves?"}""")]),
+                new LiveServerContentEvent("Hel", null, true, false, false, null),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            turnStallTimeout: TimeSpan.FromSeconds(10));
+        harness.Planner.Handler = (_, _) =>
+        {
+            harness.Now = harness.Now.AddSeconds(15);
+            return Task.FromResult(TestData.ClickIntent());
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save the file");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, harness.Planner.Calls);
+        Assert.Equal(1, harness.Factory.Created);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("turn stall watchdog", StringComparison.Ordinal));
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"ok\":true", responseJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ConsultPlanner_FailureReturnsUnavailableAfterSingleAttempt()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("consult_planner", """{"question":"Which button saves?"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ]);
+        harness.Planner.Handler = (_, _) =>
+            throw new InvalidOperationException("mock planner down");
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save the file");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, harness.Planner.Calls);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"ok\":false", responseJson, StringComparison.Ordinal);
+        Assert.Contains("planner unavailable", responseJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task LiveGoal_WebSocketFailure_FallsBackToRest_AndSetsFiveMinuteCooldown()
     {
         var harness = new Harness(
@@ -3746,6 +3800,122 @@ public class HybridLiveOrchestratorTests
         Assert.Equal("2", intent.Parameters["count"]);
         Assert.Equal("0.5", intent.Parameters["x"]);
         Assert.Equal("0.25", intent.Parameters["y"]);
+    }
+
+    [Theory]
+    [InlineData("ControlType.Button")]
+    [InlineData("ControlType.Hyperlink")]
+    [InlineData("ControlType.Link")]
+    public async Task LiveGoal_ClickCoords_TenPixelsOutsideControl_SnapsToControlCenter(
+        string controlType)
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [
+                        Tool(
+                            "click_coords",
+                            JsonSerializer.Serialize(new
+                            {
+                                x = 130d / 640d,
+                                y = 70d / 480d
+                            }))
+                    ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "target-control",
+                    Name = "Details",
+                    ControlType = controlType,
+                    // Frame origin is (10, 20): screen box is local
+                    // x=90..170, y=80..110 (center 130,95).
+                    BoundingBox = TestData.Box(100, 100, 80, 30)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click details");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_coords", intent.ActionType);
+        Assert.Equal(
+            130d / 640d,
+            double.Parse(intent.Parameters["x"], CultureInfo.InvariantCulture),
+            10);
+        Assert.Equal(
+            95d / 480d,
+            double.Parse(intent.Parameters["y"], CultureInfo.InvariantCulture),
+            10);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("click-snap", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("ControlType.Document")]
+    [InlineData("ControlType.Edit")]
+    public async Task LiveGoal_ClickCoords_InsideDocumentOrEdit_DoesNotSnapAway(
+        string controlType)
+    {
+        var clickX = 130d / 640d;
+        var clickY = 70d / 480d;
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [
+                        Tool(
+                            "click_coords",
+                            JsonSerializer.Serialize(new { x = clickX, y = clickY }))
+                    ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "editor",
+                    Name = "Editor",
+                    ControlType = controlType,
+                    BoundingBox = TestData.Box(0, 0, 640, 480)
+                },
+                new UIElement
+                {
+                    Id = "nearby-button",
+                    Name = "Details",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(100, 100, 80, 30)
+                }
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click in the editor");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_coords", intent.ActionType);
+        Assert.Equal(
+            clickX,
+            double.Parse(intent.Parameters["x"], CultureInfo.InvariantCulture),
+            10);
+        Assert.Equal(
+            clickY,
+            double.Parse(intent.Parameters["y"], CultureInfo.InvariantCulture),
+            10);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("click-snap", StringComparison.Ordinal));
     }
 
     [Fact]

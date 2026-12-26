@@ -515,7 +515,17 @@ public static class SetOfMarksAnnotator
             DrawBorder(rgba, pixelWidth, pixelHeight, left, top, right, bottom);
 
             var label = "[" + tagged.Tag.ToString(CultureInfo.InvariantCulture) + "]";
-            DrawBadge(rgba, pixelWidth, pixelHeight, left, top, label, fontScale);
+            DrawBadge(
+                rgba,
+                pixelWidth,
+                pixelHeight,
+                left,
+                top,
+                right,
+                bottom,
+                label,
+                fontScale,
+                anchorTopRight: ContainsAny(element.ControlType, TextInputHints));
         }
     }
 
@@ -564,8 +574,11 @@ public static class SetOfMarksAnnotator
         int pixelHeight,
         int boxLeft,
         int boxTop,
+        int boxRight,
+        int boxBottom,
         string label,
-        int fontScale)
+        int fontScale,
+        bool anchorTopRight)
     {
         const int glyphWidth = 5;
         const int glyphHeight = 7;
@@ -578,13 +591,27 @@ public static class SetOfMarksAnnotator
         var badgeWidth = textWidth + (padding * 2);
         var badgeHeight = textHeight + (padding * 2);
 
-        var badgeX = Math.Clamp(boxLeft, 0, Math.Max(0, pixelWidth - badgeWidth));
-        // Place the pill just above the element's top border so small labels
-        // and links stay readable; clamp to the top edge if there is no room.
-        var badgeY = Math.Clamp(
-            boxTop - badgeHeight - 1,
-            0,
-            Math.Max(0, pixelHeight - badgeHeight));
+        var imageMaxX = Math.Max(0, pixelWidth - badgeWidth);
+        var imageMaxY = Math.Max(0, pixelHeight - badgeHeight);
+
+        // Keep every badge inside its own element's bounds. Placing a badge
+        // above a control makes it bleed into the stacked row above (for
+        // example To/Subject/Body form fields) and causes mis-clicks. Input
+        // badges anchor to the top-right inside the field so left-side labels
+        // stay readable.
+        var minX = Math.Min(Math.Clamp(boxLeft, 0, imageMaxX), imageMaxX);
+        var maxX = Math.Max(
+            minX,
+            Math.Min(Math.Max(boxLeft, boxRight - badgeWidth + 1), imageMaxX));
+        var desiredX = anchorTopRight ? boxRight - badgeWidth - 2 : boxLeft;
+        var badgeX = Math.Clamp(desiredX, minX, maxX);
+
+        var minY = Math.Min(Math.Clamp(boxTop, 0, imageMaxY), imageMaxY);
+        var maxY = Math.Max(
+            minY,
+            Math.Min(Math.Max(boxTop, boxBottom - badgeHeight), imageMaxY));
+        var desiredY = anchorTopRight ? boxTop + 2 : boxTop;
+        var badgeY = Math.Clamp(desiredY, minY, maxY);
 
         // Solid dark pill background for high contrast.
         FillRoundedRect(

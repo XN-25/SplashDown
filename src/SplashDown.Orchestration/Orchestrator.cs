@@ -80,6 +80,7 @@ public sealed class Orchestrator : IOrchestrator
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
     private const int SameHostThrottleWindowSeconds = 15;
+    private const double WhitespaceClickSnapRadiusPixels = 18d;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
     private const string LiveJudgeRejectionError =
@@ -98,6 +99,7 @@ public sealed class Orchestrator : IOrchestrator
         @"\b(?:click|tap|double-click|right-click|press|type|drag|scroll|select)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ConsultPlannerTimeout = TimeSpan.FromSeconds(18);
     private static readonly TimeSpan LiveTurnTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FocusSettleDelay = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan WindowSwitchDelay = TimeSpan.FromMilliseconds(200);
@@ -2097,7 +2099,7 @@ public sealed class Orchestrator : IOrchestrator
                                     var consultGrounding =
                                         await GroundOrEmptyAsync(consultFrame ?? latestFrame, ct)
                                             .ConfigureAwait(false);
-                                    var planned = await PlanWithBoundedRetryAsync(
+                                    var planned = await ConsultPlannerAsync(
                                             $"{goal}\nLive assistant question: {action.Text}",
                                             consultGrounding,
                                             consultFrame ?? latestFrame,
@@ -2196,6 +2198,11 @@ public sealed class Orchestrator : IOrchestrator
                                             recentSiteOpens[host] = now;
                                         }
                                     }
+
+                                    intent = TrySnapWhitespaceClickCoords(
+                                        intent,
+                                        latestFrame,
+                                        groundings);
 
                                     var result = await RunLiveIntentAsync(intent)
                                         .ConfigureAwait(false);
@@ -2778,6 +2785,11 @@ public sealed class Orchestrator : IOrchestrator
                             }
                         }
 
+                        // A slow tool (for example consult_planner) just made
+                        // progress; reset the watchdog clock only after the
+                        // tool finishes so the next streaming chunk is not
+                        // mistaken for a stalled turn.
+                        lastTurnProgressUtc = _utcNow();
                         break;
                     }
 
@@ -2972,6 +2984,44 @@ public sealed class Orchestrator : IOrchestrator
         "RadioButton",
         "Slider",
         "ListItem"
+    ];
+
+    private static readonly string[] ClickSnapTargetHints =
+    [
+        "Edit",
+        "ComboBox",
+        "Button",
+        "Hyperlink",
+        "Link",
+        "TabItem",
+        "MenuItem",
+        "CheckBox",
+        "RadioButton"
+    ];
+
+    private static readonly string[] ClickSnapInsideHints =
+    [
+        "Edit",
+        "Document",
+        "TextBox",
+        "RichEdit",
+        "ComboBox",
+        "Button",
+        "Hyperlink",
+        "Link",
+        "TabItem",
+        "MenuItem",
+        "CheckBox",
+        "RadioButton",
+        "Slider",
+        "ListItem"
+    ];
+
+    private static readonly string[] ClickSnapExcludedContainerHints =
+    [
+        "Document",
+        "Pane",
+        "Window"
     ];
 
     private async Task<IReadOnlyDictionary<string, string>?> GetShortcutsSafeAsync(
@@ -3407,6 +3457,156 @@ public sealed class Orchestrator : IOrchestrator
             Target = string.Empty,
             Parameters = parameters
         };
+    }
+
+    /// <summary>
+    /// Snaps a normalized click that landed in whitespace just outside exactly
+    /// one interactive control to that control's center. Clicks that are
+    /// already inside any interactive control or text/document field are left
+    /// untouched.
+    /// </summary>
+    private ActionIntent TrySnapWhitespaceClickCoords(
+        ActionIntent intent,
+        CapturedFrame? frame,
+        IReadOnlyList<UIElement>? groundings)
+    {
+        if (frame is null ||
+            groundings is null ||
+            groundings.Count == 0 ||
+            frame.Width <= 0 ||
+            frame.Height <= 0 ||
+            !string.Equals(
+                intent.ActionType?.Trim(),
+                "click_coords",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return intent;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        if (!double.TryParse(
+                GetParameter(parameters, "x"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var normalizedX) ||
+            !double.TryParse(
+                GetParameter(parameters, "y"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var normalizedY) ||
+            !double.IsFinite(normalizedX) ||
+            !double.IsFinite(normalizedY) ||
+            normalizedX < 0 ||
+            normalizedX > 1 ||
+            normalizedY < 0 ||
+            normalizedY > 1)
+        {
+            return intent;
+        }
+
+        var pixelX = normalizedX * frame.Width;
+        var pixelY = normalizedY * frame.Height;
+        UIElement? snapTarget = null;
+        var snapTargets = 0;
+
+        foreach (var element in groundings)
+        {
+            if (element?.BoundingBox is not { } box ||
+                !double.IsFinite(box.X) ||
+                !double.IsFinite(box.Y) ||
+                !double.IsFinite(box.Width) ||
+                !double.IsFinite(box.Height) ||
+                box.Width <= 0 ||
+                box.Height <= 0)
+            {
+                continue;
+            }
+
+            var isOcr = string.Equals(
+                element.GetSource(),
+                "ocr",
+                StringComparison.OrdinalIgnoreCase);
+            var left = isOcr ? box.X : box.X - frame.X;
+            var top = isOcr ? box.Y : box.Y - frame.Y;
+            var right = left + box.Width;
+            var bottom = top + box.Height;
+            if (!double.IsFinite(left) ||
+                !double.IsFinite(top) ||
+                !double.IsFinite(right) ||
+                !double.IsFinite(bottom))
+            {
+                continue;
+            }
+
+            var controlType = element.ControlType;
+            if (ContainsAnyHint(controlType, ClickSnapInsideHints) &&
+                pixelX >= left &&
+                pixelX <= right &&
+                pixelY >= top &&
+                pixelY <= bottom)
+            {
+                return intent;
+            }
+
+            if (!ContainsAnyHint(controlType, ClickSnapTargetHints) ||
+                ContainsAnyHint(controlType, ClickSnapExcludedContainerHints))
+            {
+                continue;
+            }
+
+            var dx = pixelX < left ? left - pixelX : pixelX > right ? pixelX - right : 0d;
+            var dy = pixelY < top ? top - pixelY : pixelY > bottom ? pixelY - bottom : 0d;
+            var distance = Math.Sqrt((dx * dx) + (dy * dy));
+            if (distance > WhitespaceClickSnapRadiusPixels)
+            {
+                continue;
+            }
+
+            snapTargets++;
+            snapTarget = element;
+            if (snapTargets > 1)
+            {
+                return intent;
+            }
+        }
+
+        if (snapTargets != 1 || snapTarget?.BoundingBox is not { } targetBox)
+        {
+            return intent;
+        }
+
+        var targetIsOcr = string.Equals(
+            snapTarget.GetSource(),
+            "ocr",
+            StringComparison.OrdinalIgnoreCase);
+        var targetLeft = targetIsOcr ? targetBox.X : targetBox.X - frame.X;
+        var targetTop = targetIsOcr ? targetBox.Y : targetBox.Y - frame.Y;
+        var snappedX = Math.Clamp(
+            (targetLeft + (targetBox.Width / 2d)) / frame.Width,
+            0d,
+            1d);
+        var snappedY = Math.Clamp(
+            (targetTop + (targetBox.Height / 2d)) / frame.Height,
+            0d,
+            1d);
+        if (!double.IsFinite(snappedX) || !double.IsFinite(snappedY))
+        {
+            return intent;
+        }
+
+        var updatedParameters = new Dictionary<string, string>(
+            parameters,
+            StringComparer.Ordinal)
+        {
+            ["x"] = snappedX.ToString("R", CultureInfo.InvariantCulture),
+            ["y"] = snappedY.ToString("R", CultureInfo.InvariantCulture)
+        };
+        _runLog?.Log(
+            "live",
+            $"click-snap from=({normalizedX:0.####},{normalizedY:0.####}) " +
+            $"to=({snappedX:0.####},{snappedY:0.####}) " +
+            $"target={snapTarget.ControlType}");
+        return intent with { Parameters = updatedParameters };
     }
 
     private static void AppendLiveText(StringBuilder transcript, LiveServerContentEvent content)
@@ -5191,6 +5391,48 @@ public sealed class Orchestrator : IOrchestrator
                     _pendingConfirmation = null;
                 }
             }
+        }
+    }
+
+    private async Task<PlanOutcome?> ConsultPlannerAsync(
+        string command,
+        IReadOnlyList<UIElement>? grounding,
+        CapturedFrame before,
+        IReadOnlyList<string>? history,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var consultCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        consultCts.CancelAfter(ConsultPlannerTimeout);
+
+        try
+        {
+            var outcome = await PlanAsync(command, grounding, before, history, consultCts.Token)
+                .WaitAsync(consultCts.Token)
+                .ConfigureAwait(false);
+            _runLog?.Log(
+                "plan",
+                $"consult attempt=1 intents={outcome.Intents.Count}" +
+                (outcome.AnswerText is { Length: > 0 } answer
+                    ? $" answerChars={answer.Length}"
+                    : string.Empty));
+            return outcome;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            _runLog?.Log(
+                "plan",
+                $"consult timeout after {ConsultPlannerTimeout.TotalSeconds:0}s");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _runLog?.LogException("plan", ex, "consult attempt=1");
+            return null;
         }
     }
 

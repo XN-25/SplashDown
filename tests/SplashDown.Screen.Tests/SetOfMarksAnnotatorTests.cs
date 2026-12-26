@@ -185,13 +185,13 @@ public class SetOfMarksAnnotatorTests
         AssertPixel(rgba, width, 119, 20, 0, 229, 255, 255);
         AssertPixel(rgba, width, 20, 59, 0, 229, 255, 255);
 
-        // The badge sits above the element's top border with dark fill and
-        // white bitmap digits, leaving the element's content uncovered.
+        // The badge sits inside the element's own top-left corner with dark
+        // fill and white bitmap digits; it never spills above the top edge.
         var hasDarkBadgePixel = false;
         var hasWhiteGlyphPixel = false;
-        for (var y = 0; y < 20; y++)
+        for (var y = 20; y <= 30; y++)
         {
-            for (var x = 0; x < 140; x++)
+            for (var x = 20; x <= 48; x++)
             {
                 var offset = ((y * width) + x) * 4;
                 var red = rgba[offset];
@@ -211,20 +211,82 @@ public class SetOfMarksAnnotatorTests
 
         Assert.True(hasDarkBadgePixel);
         Assert.True(hasWhiteGlyphPixel);
-        for (var y = 22; y < 58; y++)
+        for (var y = 0; y < 20; y++)
         {
-            for (var x = 22; x < 118; x++)
+            for (var x = 0; x < 140; x++)
             {
                 var offset = ((y * width) + x) * 4;
                 Assert.False(
                     rgba[offset] == 18 && rgba[offset + 1] == 22 && rgba[offset + 2] == 30,
-                    $"Badge overlapped element content at ({x},{y}).");
+                    $"Badge spilled above the element at ({x},{y}).");
             }
         }
 
         var encoded = PngEncoder.EncodeRgba(rgba, width, height);
         Assert.NotEmpty(encoded);
         Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, encoded[..4]);
+    }
+
+    [Fact]
+    public void DrawTags_StackedFormFields_KeepInputBadgesInsideTheirOwnBounds()
+    {
+        const int width = 640;
+        const int height = 480;
+        var rgba = new byte[width * height * 4];
+        Array.Fill(rgba, (byte)255);
+        var frame = Frame(0, 0, width, height);
+        var to = new TaggedElement(
+            1,
+            Element("to", "To", "ControlType.Edit", 100, 100, 200, 30));
+        var subject = new TaggedElement(
+            2,
+            Element("subject", "Subject", "ControlType.Edit", 100, 132, 200, 30));
+
+        SetOfMarksAnnotator.DrawTags(rgba, width, height, frame, [to, subject]);
+
+        // Subject's badge must stay strictly inside y=132..161, anchored near
+        // its right edge (x=100..299), never spilling into the To row above.
+        var minX = int.MaxValue;
+        var maxX = int.MinValue;
+        var minY = int.MaxValue;
+        var maxY = int.MinValue;
+        var darkPixels = 0;
+        for (var y = 132; y <= 161; y++)
+        {
+            for (var x = 250; x <= 299; x++)
+            {
+                var offset = ((y * width) + x) * 4;
+                if (rgba[offset] == 18 &&
+                    rgba[offset + 1] == 22 &&
+                    rgba[offset + 2] == 30)
+                {
+                    darkPixels++;
+                    minX = Math.Min(minX, x);
+                    maxX = Math.Max(maxX, x);
+                    minY = Math.Min(minY, y);
+                    maxY = Math.Max(maxY, y);
+                }
+            }
+        }
+
+        Assert.True(darkPixels > 0);
+        Assert.True(minY >= 132);
+        Assert.True(maxY <= 161);
+        Assert.True(minX > 200);
+
+        // Only To's badge may exist in the gap row before Subject starts.
+        for (var y = 113; y < 132; y++)
+        {
+            for (var x = 250; x <= 299; x++)
+            {
+                var offset = ((y * width) + x) * 4;
+                Assert.False(
+                    rgba[offset] == 18 &&
+                    rgba[offset + 1] == 22 &&
+                    rgba[offset + 2] == 30,
+                    $"Subject badge spilled above its top edge at ({x},{y}).");
+            }
+        }
     }
 
     [Fact]

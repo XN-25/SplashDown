@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-033 - Same-host open_url throttle, 800ms new-tab paint settle, and safe wait tool
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1049/1049 passed across 8 test projects)
+- Phase: S-034 - Stacked-form badge bounds, consult_planner watchdog/timeout fix, and 18px whitespace click-snap
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1057/1057 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -133,5 +133,7 @@
 
 - S-033: Same-host `open_url` throttle + 800ms new-tab paint settle + safe `wait` tool - `TryRunLiveHybridGoalAsync` now also tracks `recentSiteOpens` keyed by lowercase `uri.Host` (leading `www.` stripped) for non-search absolute http(s) `open_url` calls: a second open of the same host within 15s is blocked with `{ok:false,throttled:true,error:"'<host>' was already opened moments ago..."}`, logged as `[guard] same-host-throttle blocked host=... window=15s url=...`, and recorded only when allowed; search-engine URLs still use the existing 2-per-8s throttle and bypass the host cap. `WaitForLaunchedWindowAsync` now waits 800ms after `open_url`/`web_search` tab-change detection (still instant when `_minPostActionSettle == TimeSpan.Zero`). Added `LiveToolActionKind.Wait` and `wait(seconds)` tool (default 1.5, clamped 0.5..3.0) with an injectable delay delegate in `Orchestrator`; it waits, re-captures + re-grounds the active window, returns `{ok:true, waitedSeconds, tags, openWindows, completedSteps}` and sends a fresh annotated screenshot. Live system instructions add the wait(2) loading-page rule. Offline tests added in Cloud and Orchestration; build 0 warnings/0 errors; 1049/1049 tests pass; no new NuGet packages.
 
+- S-034: Stacked-form badge bounds + `consult_planner` watchdog/timeout fix + 18px whitespace click-snap - `SetOfMarksAnnotator.DrawBadge` now clamps every `[N]` badge vertically inside `[boxTop, Math.Max(boxTop, boxBottom - badgeHeight)]` (never spilling into the row above) and anchors text-input badges (`Edit`/`TextBox`/`Document`/`RichEdit`/`ComboBox`) at the top-right inside their own box so left-side labels stay readable. `TryRunLiveHybridGoalAsync` refreshes `lastTurnProgressUtc` after each `LiveToolCallEvent` finishes (including slow `consult_planner`) and `ConsultPlannerAsync` now runs one `PlanAsync` attempt bounded to 18s via a linked `CancellationTokenSource` instead of the 3-attempt retry loop. Live `click_coords` calls that land within 18px outside exactly one interactive control in whitespace are snapped to its center, while clicks already inside interactive controls or `Document`/`Edit` boxes are left unchanged. Offline tests added in Screen and Orchestration; build 0 warnings/0 errors; 1057/1057 tests pass; no new NuGet packages.
+
 ## Next Task
-- S-033 complete.
+- S-034 complete.
