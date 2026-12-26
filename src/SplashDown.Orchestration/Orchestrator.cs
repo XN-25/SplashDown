@@ -42,6 +42,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<string>? _getSpeakRepliesMode;
     private readonly Func<bool>? _isLivePreferred;
     private readonly Func<DateTimeOffset> _utcNow;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly IFileLookup _fileLookup;
     private readonly IUiElementFinder? _uiElementFinder;
     private readonly IShortcutCatalog? _shortcutCatalog;
@@ -78,6 +79,7 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveJudgeRejections = 2;
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
+    private const int SameHostThrottleWindowSeconds = 15;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
     private const string LiveJudgeRejectionError =
@@ -102,6 +104,7 @@ public sealed class Orchestrator : IOrchestrator
     private static readonly TimeSpan DefaultLaunchPollInterval = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan DefaultLaunchWindowTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DefaultLaunchPaintSettleDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultTabPaintSettleDelay = TimeSpan.FromMilliseconds(800);
 
     /// <summary>Per-attempt planner timeout (exposed for tests).</summary>
     public static TimeSpan PlannerAttemptTimeout => PerAttemptTimeout;
@@ -148,7 +151,8 @@ public sealed class Orchestrator : IOrchestrator
         IFileLookup? fileLookup = null,
         TimeSpan? turnStallTimeout = null,
         IUiElementFinder? uiElementFinder = null,
-        IShortcutCatalog? shortcutCatalog = null)
+        IShortcutCatalog? shortcutCatalog = null,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -170,6 +174,7 @@ public sealed class Orchestrator : IOrchestrator
         _getSpeakRepliesMode = getSpeakRepliesMode;
         _isLivePreferred = isLivePreferred;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _delayAsync = delayAsync ?? ((delay, token) => Task.Delay(delay, token));
         _fileLookup = fileLookup ?? new LocalFileLookup();
         _uiElementFinder = uiElementFinder;
         _shortcutCatalog = shortcutCatalog;
@@ -1082,6 +1087,7 @@ public sealed class Orchestrator : IOrchestrator
             var transcript = new StringBuilder();
             var voiceTranscript = new StringBuilder();
             var searchOpenTimes = new List<DateTimeOffset>();
+            var recentSiteOpens = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
             var turns = 0;
             var events = 0;
 
@@ -2120,7 +2126,8 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.ExecuteIntent:
                                 {
-                                    var searchUrl = GetSearchEngineOpenUrl(action.Intent!);
+                                    var intent = action.Intent!;
+                                    var searchUrl = GetSearchEngineOpenUrl(intent);
                                     if (searchUrl is not null)
                                     {
                                         var now = _utcNow();
@@ -2153,8 +2160,44 @@ public sealed class Orchestrator : IOrchestrator
 
                                         searchOpenTimes.Add(now);
                                     }
+                                    else
+                                    {
+                                        var openUrl = GetOpenUrlForThrottle(intent);
+                                        var host = NormalizeSiteHost(openUrl);
+                                        if (host is not null && openUrl is not null)
+                                        {
+                                            var now = _utcNow();
+                                            if (recentSiteOpens.TryGetValue(host, out var lastOpened) &&
+                                                now - lastOpened <
+                                                    TimeSpan.FromSeconds(SameHostThrottleWindowSeconds))
+                                            {
+                                                _runLog?.Log(
+                                                    "guard",
+                                                    $"same-host-throttle blocked host={host} " +
+                                                    $"window={SameHostThrottleWindowSeconds}s url=\"{openUrl}\"");
+                                                await session
+                                                    .SendToolResponsesAsync(
+                                                        [
+                                                            new LiveToolResult(
+                                                                call.Id,
+                                                                call.Name,
+                                                                new
+                                                                {
+                                                                    ok = false,
+                                                                    throttled = true,
+                                                                    error = $"'{host}' was already opened moments ago. Do NOT open another tab for it — call wait(2) if it is still loading, click a control on screen, or call find_ui(query)."
+                                                                })
+                                                        ],
+                                                        ct)
+                                                    .ConfigureAwait(false);
+                                                break;
+                                            }
 
-                                    var result = await RunLiveIntentAsync(action.Intent!)
+                                            recentSiteOpens[host] = now;
+                                        }
+                                    }
+
+                                    var result = await RunLiveIntentAsync(intent)
                                         .ConfigureAwait(false);
                                     if (result.Terminal is not null)
                                     {
@@ -2166,6 +2209,81 @@ public sealed class Orchestrator : IOrchestrator
                                             result.Receipt!,
                                             result.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.Wait:
+                                {
+                                    var seconds = double.IsFinite(action.Seconds)
+                                        ? Math.Clamp(
+                                            action.Seconds,
+                                            SplashDownLiveTools.WaitMinSeconds,
+                                            SplashDownLiveTools.WaitMaxSeconds)
+                                        : SplashDownLiveTools.WaitDefaultSeconds;
+                                    try
+                                    {
+                                        await _delayAsync(TimeSpan.FromSeconds(seconds), ct)
+                                            .ConfigureAwait(false);
+                                    }
+                                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                    {
+                                        _runLog?.Log(
+                                            "live",
+                                            $"wait cancelled seconds={seconds:0.##}");
+                                        throw;
+                                    }
+
+                                    var (waitedFrame, waitedHwnd) = CaptureTargetWindow(targetHwnd);
+                                    RetargetTo(waitedHwnd);
+                                    var waitedGrounding = await GroundOrEmptyAsync(
+                                            waitedFrame ?? latestFrame,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                    groundings = waitedGrounding;
+                                    var frameUpdated = false;
+                                    if (waitedFrame is not null)
+                                    {
+                                        latestFrame = waitedFrame;
+                                        var annotated = await SetOfMarksAnnotator
+                                            .AnnotateToJpegAsync(waitedFrame, groundings, ct)
+                                            .ConfigureAwait(false);
+                                        latestTags = annotated.Tags;
+                                        latestAnnotatedBytes = annotated.PngBytes;
+                                        latestAnnotatedMime = annotated.MimeType;
+                                        frameUpdated = true;
+                                    }
+
+                                    var waitedTags = BuildLiveTagTable(latestTags, latestFrame);
+                                    await session
+                                        .SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = true,
+                                                        waitedSeconds = seconds,
+                                                        tags = waitedTags,
+                                                        openWindows = BuildOpenWindowsSummary(),
+                                                        completedSteps = history.TakeLast(10).ToArray()
+                                                    })
+                                            ],
+                                            ct)
+                                        .ConfigureAwait(false);
+                                    if (frameUpdated &&
+                                        latestAnnotatedBytes is { Length: > 0 } &&
+                                        framesSent < MaxLiveFrames)
+                                    {
+                                        await SendLiveFrameAsync(
+                                                session,
+                                                latestAnnotatedBytes,
+                                                latestAnnotatedMime,
+                                                ct)
+                                            .ConfigureAwait(false);
+                                        framesSent++;
+                                    }
+
                                     break;
                                 }
 
@@ -4154,6 +4272,37 @@ public sealed class Orchestrator : IOrchestrator
         return IsSearchEngineUrl(url) ? url!.Trim() : null;
     }
 
+    private static string? GetOpenUrlForThrottle(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action != "open_url")
+        {
+            return null;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        var url = GetParameter(parameters, "url") ?? intent.Target;
+        return string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+    }
+
+    internal static string? NormalizeSiteHost(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) ||
+            !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
+        var host = uri.Host.ToLowerInvariant();
+        if (host.StartsWith("www.", StringComparison.Ordinal))
+        {
+            host = host[4..];
+        }
+
+        return host.Length > 0 ? host : null;
+    }
+
     internal static bool IsSearchEngineUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) ||
@@ -4748,6 +4897,11 @@ public sealed class Orchestrator : IOrchestrator
         var canDetectSameWindowTab =
             string.Equals(intent.ActionType?.Trim(), "open_url", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(intent.ActionType?.Trim(), "web_search", StringComparison.OrdinalIgnoreCase);
+        var tabPaintSettleDelay = _minPostActionSettle > TimeSpan.Zero
+            ? (_launchPaintSettleDelay == DefaultLaunchPaintSettleDelay
+                ? DefaultTabPaintSettleDelay
+                : _launchPaintSettleDelay)
+            : TimeSpan.Zero;
 
         while (elapsed < timeout)
         {
@@ -4777,9 +4931,9 @@ public sealed class Orchestrator : IOrchestrator
                 TargetWindowIsForeground(targetHwnd) &&
                 HasForegroundTargetFrameChanged(targetHwnd, before))
             {
-                if (_launchPaintSettleDelay > TimeSpan.Zero)
+                if (tabPaintSettleDelay > TimeSpan.Zero)
                 {
-                    await Task.Delay(_launchPaintSettleDelay, ct).ConfigureAwait(false);
+                    await Task.Delay(tabPaintSettleDelay, ct).ConfigureAwait(false);
                 }
 
                 _runLog?.Log(

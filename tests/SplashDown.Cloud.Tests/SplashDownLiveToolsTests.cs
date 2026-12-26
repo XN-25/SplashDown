@@ -369,7 +369,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(23, tools.Count);
+        Assert.Equal(24, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
@@ -383,6 +383,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "find_ui");
         Assert.Contains(tools, tool => tool.Name == "open_file");
         Assert.Contains(tools, tool => tool.Name == "focus_window");
+        Assert.Contains(tools, tool => tool.Name == "wait");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "system_power");
         Assert.Contains(tools, tool => tool.Name == "done");
@@ -441,6 +442,10 @@ public class SplashDownLiveToolsTests
         Assert.Contains("NEVER click or type into an AI chat box", instruction, StringComparison.Ordinal);
         Assert.Contains("limited to 2 opens in any 8 seconds", instruction, StringComparison.Ordinal);
         Assert.Contains(
+            "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation",
             instruction,
             StringComparison.Ordinal);
@@ -456,6 +461,38 @@ public class SplashDownLiveToolsTests
 
         var invalid = SplashDownLiveTools.MapToolCall(
             Call("find_ui", """{"query":"   "}"""));
+        Assert.Equal(LiveToolActionKind.Invalid, invalid.Kind);
+    }
+
+    [Fact]
+    public void MapsWaitTool_DefaultsAndClampsSeconds()
+    {
+        var defaulted = SplashDownLiveTools.MapToolCall(Call("wait", "{}"));
+        Assert.Equal(LiveToolActionKind.Wait, defaulted.Kind);
+        Assert.Equal(1.5, defaulted.Seconds);
+
+        var explicitSeconds = SplashDownLiveTools.MapToolCall(
+            Call("wait", """{"seconds":2}"""));
+        Assert.Equal(LiveToolActionKind.Wait, explicitSeconds.Kind);
+        Assert.Equal(2.0, explicitSeconds.Seconds);
+
+        var belowRange = SplashDownLiveTools.MapToolCall(
+            Call("wait", """{"seconds":0.01}"""));
+        Assert.Equal(LiveToolActionKind.Wait, belowRange.Kind);
+        Assert.Equal(0.5, belowRange.Seconds);
+
+        var negative = SplashDownLiveTools.MapToolCall(
+            Call("wait", """{"seconds":-5}"""));
+        Assert.Equal(LiveToolActionKind.Wait, negative.Kind);
+        Assert.Equal(0.5, negative.Seconds);
+
+        var aboveRange = SplashDownLiveTools.MapToolCall(
+            Call("wait", """{"seconds":99}"""));
+        Assert.Equal(LiveToolActionKind.Wait, aboveRange.Kind);
+        Assert.Equal(3.0, aboveRange.Seconds);
+
+        var invalid = SplashDownLiveTools.MapToolCall(
+            Call("wait", """{"seconds":"soon"}"""));
         Assert.Equal(LiveToolActionKind.Invalid, invalid.Kind);
     }
 }

@@ -17,6 +17,7 @@ public enum LiveToolActionKind
     CannotDo,
     FindFiles,
     FindUi,
+    Wait,
     Invalid
 }
 
@@ -35,7 +36,8 @@ public sealed record LiveToolAction(
     double? X = null,
     double? Y = null,
     int ClickCount = 1,
-    string? Folder = null);
+    string? Folder = null,
+    double Seconds = 1.5);
 
 /// <summary>
 /// Hybrid actor tool surface: the Live model drives the desktop one safe step
@@ -43,6 +45,10 @@ public sealed record LiveToolAction(
 /// </summary>
 public static class SplashDownLiveTools
 {
+    public const double WaitDefaultSeconds = 1.5;
+    public const double WaitMinSeconds = 0.5;
+    public const double WaitMaxSeconds = 3.0;
+
     public static string BuildHybridSystemInstruction()
     {
         return
@@ -68,6 +74,7 @@ public static class SplashDownLiveTools
             "For web searches (e.g. \"search for greenwashing\"), ALWAYS call open_url with the direct search URL (e.g. open_url(\"https://www.bing.com/search?q=greenwashing\") using + or %20 for spaces) instead of opening a browser, clicking the search bar, typing, and pressing Enter. Only type into an on-page search box if the user explicitly asked to search inside the currently open website or app. " +
             "NEVER click or type into an AI chat box (DeepSeek, ChatGPT, Copilot, Claude, Gemini, Perplexity, or duck.ai) unless the user explicitly asked you to use that assistant — never redirect the user's task into an AI chat. " +
             "Search-engine URLs (Google, Bing, DuckDuckGo, Yahoo, Brave) are limited to 2 opens in any 8 seconds: after 2 search opens, do NOT open another search tab — read the current results, scroll, call find_ui(query), or click a link already on the page instead. " +
+            "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again. " +
             "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation; never click it unless the user actually asked to finish or submit. " +
             "NEVER click top-right titlebar profile/account/minimize/close icons to switch apps. To switch to another open app, call focus_window using its title or process name from openWindows (note: a stopwatch/timer is often titled \"Clock\", and tabs may live inside \"msedge\"/\"chrome\"). " +
             "Never re-type or re-search a query if search results for it are already visible on screen; read the page and move to the next app (launch_app or focus_window). " +
@@ -324,6 +331,15 @@ public static class SplashDownLiveTools
                     type = "object",
                     properties = new { url = new { type = "string" } },
                     required = new[] { "url" }
+                }),
+            new LiveFunctionDeclaration(
+                "wait",
+                "Wait briefly (0.5 to 3.0 seconds) for a loading page or app, then get a fresh screenshot and updated tags.",
+                new
+                {
+                    type = "object",
+                    properties = new { seconds = new { type = "number" } },
+                    required = Array.Empty<string>()
                 }),
             new LiveFunctionDeclaration(
                 "system_power",
@@ -689,6 +705,24 @@ public static class SplashDownLiveTools
                 }
 
                 return Intent("open_url", url, parameters);
+            }
+
+            case "wait":
+            {
+                var seconds = WaitDefaultSeconds;
+                if (TryGetProperty(args, "seconds", out _) &&
+                    !TryDouble(args, "seconds", out seconds))
+                {
+                    return Invalid("wait seconds must be a number between 0.5 and 3.0.");
+                }
+
+                if (!double.IsFinite(seconds))
+                {
+                    return Invalid("wait seconds must be a finite number between 0.5 and 3.0.");
+                }
+
+                seconds = Math.Clamp(seconds, WaitMinSeconds, WaitMaxSeconds);
+                return new LiveToolAction(LiveToolActionKind.Wait, Seconds: seconds);
             }
 
             case "system_power":

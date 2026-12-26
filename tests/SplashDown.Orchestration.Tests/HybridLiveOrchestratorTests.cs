@@ -310,7 +310,8 @@ public class HybridLiveOrchestratorTests
             IFileLookup? fileLookup = null,
             TimeSpan? turnStallTimeout = null,
             IUiElementFinder? uiElementFinder = null,
-            IShortcutCatalog? shortcutCatalog = null)
+            IShortcutCatalog? shortcutCatalog = null,
+            Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -364,7 +365,8 @@ public class HybridLiveOrchestratorTests
                 fileLookup: fileLookup,
                 turnStallTimeout: turnStallTimeout,
                 uiElementFinder: uiElementFinder,
-                shortcutCatalog: shortcutCatalog);
+                shortcutCatalog: shortcutCatalog,
+                delayAsync: delayAsync);
         }
 
         public FakeHud Hud { get; }
@@ -4090,14 +4092,14 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_NonSearchUrls_AreNeverThrottled()
+    public async Task LiveGoal_NonSearchUrls_DifferentHostsAreNotSearchThrottled()
     {
         var executor = new FakeCanvasExecutor();
         var harness = new Harness(
             [
                 new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/one"}""")]),
-                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/two"}""")]),
-                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/three"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.org/two"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.net/three"}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
             ],
             executor: executor);
@@ -4112,6 +4114,140 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("search-throttle blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SameHostThrottle_AllowsFirstOpen_BlocksSecondWithin15s_AllowsAfter15s()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var executedUrls = new List<string>();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent => executedUrls.Add(intent.Target));
+        Harness? harness = null;
+        var receiveCount = 0;
+        harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.mail.google.com/mail/u/0/#inbox"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://mail.google.com/mail/u/0/#inbox?compose=new"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://mail.google.com/mail/u/0/#sent"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened Gmail."}""")])
+            ],
+            executor: executor);
+        harness.Live.BeforeReceive = () =>
+        {
+            receiveCount++;
+            if (receiveCount == 2)
+            {
+                harness.Now = start.AddSeconds(5);
+            }
+            else if (receiveCount == 3)
+            {
+                harness.Now = start.AddSeconds(16);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open gmail");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(
+            [
+                "https://www.mail.google.com/mail/u/0/#inbox",
+                "https://mail.google.com/mail/u/0/#sent"
+            ],
+            executedUrls);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var blockedJson = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        using var blockedDocument = JsonDocument.Parse(blockedJson);
+        Assert.False(blockedDocument.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(blockedDocument.RootElement.GetProperty("throttled").GetBoolean());
+        var blockedError = blockedDocument.RootElement.GetProperty("error").GetString()!;
+        Assert.Contains(
+            "'mail.google.com' was already opened moments ago.",
+            blockedError,
+            StringComparison.Ordinal);
+        Assert.Contains("call wait(2)", blockedError, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[guard] same-host-throttle blocked host=mail.google.com window=15s url=\"https://mail.google.com/mail/u/0/#inbox?compose=new\"",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SameHostThrottle_AllowsDifferentHostImmediately()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://mail.google.com/mail/u/0/#inbox"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.nasa.gov/missions"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened both."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open gmail and nasa");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("same-host-throttle blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_WaitTool_RecapturesAndReturnsUpdatedFrame()
+    {
+        var delayCalls = new List<TimeSpan>();
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("wait", """{"seconds":2}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Loaded."}""")])
+            ],
+            executor: executor,
+            delayAsync: (delay, _) =>
+            {
+                delayCalls.Add(delay);
+                return Task.CompletedTask;
+            });
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("wait for the page to load");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(TimeSpan.FromSeconds(2), Assert.Single(delayCalls));
+        Assert.Empty(executor.Intents);
+        Assert.Single(harness.Live.ToolResponses);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"ok\":true", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"waitedSeconds\":2", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"tags\":", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"openWindows\":", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"completedSteps\":", responseJson, StringComparison.Ordinal);
+        Assert.True(harness.Grounding.Calls >= 2);
+        Assert.True(harness.Live.SentFrames.Count >= 2);
+    }
+
+    [Theory]
+    [InlineData("https://www.mail.google.com/inbox", "mail.google.com")]
+    [InlineData("https://MAIL.GOOGLE.COM/inbox", "mail.google.com")]
+    [InlineData("https://example.com/a", "example.com")]
+    [InlineData("http://www.example.org/b", "example.org")]
+    [InlineData("not a url", null)]
+    [InlineData("ftp://example.com/file", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void NormalizeSiteHost_LowercasesAndStripsLeadingWww(string? url, string? expected)
+    {
+        Assert.Equal(expected, Orchestrator.NormalizeSiteHost(url));
     }
 
     [Theory]
