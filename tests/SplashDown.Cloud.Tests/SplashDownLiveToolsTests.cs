@@ -438,6 +438,12 @@ public class SplashDownLiveToolsTests
         Assert.Contains("find_ui(query)", instruction, StringComparison.Ordinal);
         Assert.Contains("For games, you MUST use coordinate clicking", instruction, StringComparison.Ordinal);
         Assert.Contains("use find_ui only for websites, not for games", instruction, StringComparison.Ordinal);
+        Assert.Contains("NEVER click or type into an AI chat box", instruction, StringComparison.Ordinal);
+        Assert.Contains("limited to 2 opens in any 8 seconds", instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation",
+            instruction,
+            StringComparison.Ordinal);
     }
 
     [Fact]

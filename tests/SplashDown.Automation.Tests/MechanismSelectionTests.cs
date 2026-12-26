@@ -159,6 +159,20 @@ public class MechanismSelectionTests
     }
 
     [Fact]
+    public void Resolve_AllowUiaFalse_SkipsUiaAndPicksSynthesizedInput()
+    {
+        var target = TestData.Button();
+        var probe = new FakeUiaProbe(available: true);
+        var resolver = TestData.Resolver(new ExecutionCapabilities(), probe);
+
+        var decision = resolver.Resolve(TestData.ClickCommand(), target, allowUia: false);
+
+        Assert.Equal(Mechanism.SynthesizedInput, decision.Mechanism);
+        Assert.Equal(Mechanism.SynthesizedInput, decision.Invoker.Mechanism);
+        Assert.Empty(probe.Queried);
+    }
+
+    [Fact]
     public void Resolve_OpenFileCommand_PicksVettedLaunchWithoutUia()
     {
         var probe = new FakeUiaProbe(available: true);

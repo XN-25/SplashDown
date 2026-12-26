@@ -33,18 +33,64 @@ public interface ICanvasAwareActionExecutor
 }
 
 /// <summary>
+/// Optional executor capability: callers can disable the UIA invocation path
+/// for a specific action (for example browser pages) while leaving UIA
+/// grounding/reading untouched and keeping the rest of the mechanism ladder.
+/// </summary>
+public interface IUiaControlledActionExecutor
+{
+    Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CanvasRect? canvasRect,
+        bool allowUia,
+        CancellationToken ct);
+}
+
+/// <summary>
 /// Hybrid, direct-first action executor. Every intent goes through the
 /// <see cref="SafeCatalog"/> and the <see cref="MechanismResolver"/> ladder;
 /// blocked/unknown intents fail closed with a failed receipt and never invoke
 /// anything. The mechanism used is recorded in the receipt message as
 /// <c>Mechanism=&lt;name&gt;</c>.
 /// </summary>
-public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasAwareActionExecutor
+public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasAwareActionExecutor, IUiaControlledActionExecutor
 {
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "msedge",
+        "chrome",
+        "brave",
+        "firefox",
+        "opera",
+        "vivaldi",
+        "arc"
+    };
+
     private readonly SafeCatalog _catalog;
     private readonly MechanismResolver _resolver;
     private readonly IElementLookup _elementLookup;
     private readonly Func<CanvasRect, MechanismResolver>? _resolverFactory;
+
+    /// <summary>
+    /// True for the Chromium/Gecko browser process names whose pages must not
+    /// be clicked through UIA Invoke (it is unreliable for web content).
+    /// </summary>
+    public static bool IsBrowserProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var normalized = processName.Trim();
+        if (normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^4];
+        }
+
+        return BrowserProcessNames.Contains(normalized);
+    }
 
     public ActionExecutor(
         IProcessLauncher processLauncher,
@@ -103,6 +149,16 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
         CanvasRect? canvasRect,
         CancellationToken ct)
     {
+        return ExecuteAsync(intent, grounding, canvasRect, allowUia: true, ct);
+    }
+
+    public Task<ActionReceipt> ExecuteAsync(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding,
+        CanvasRect? canvasRect,
+        bool allowUia,
+        CancellationToken ct)
+    {
         var resolver = _resolver;
         if (canvasRect is { Width: > 0, Height: > 0 } rect &&
             double.IsFinite(rect.Left) &&
@@ -114,13 +170,14 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
             resolver = _resolverFactory(rect);
         }
 
-        return ExecuteCoreAsync(intent, grounding, resolver, ct);
+        return ExecuteCoreAsync(intent, grounding, resolver, allowUia, ct);
     }
 
     private async Task<ActionReceipt> ExecuteCoreAsync(
         ActionIntent intent,
         IReadOnlyList<UIElement>? grounding,
         MechanismResolver resolver,
+        bool allowUia,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(intent);
@@ -154,7 +211,7 @@ public class ActionExecutor : IActionExecutor, IGroundedActionExecutor, ICanvasA
                     stopwatch);
             }
 
-            var decision = resolver.Resolve(command, target);
+            var decision = resolver.Resolve(command, target, allowUia);
             mechanism = decision.Mechanism;
 
             var result = await decision.Invoker

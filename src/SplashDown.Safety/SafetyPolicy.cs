@@ -40,7 +40,16 @@ public partial class SafetyPolicy : ISafetyPolicy
         "end call",
         "hang up",
         "leave meeting",
-        "leave site"
+        "leave site",
+        "end quiz",
+        "end test",
+        "end exam",
+        "finish quiz",
+        "finish test",
+        "finish attempt",
+        "submit quiz",
+        "submit test",
+        "submit exam"
     ];
 
     /// <summary>

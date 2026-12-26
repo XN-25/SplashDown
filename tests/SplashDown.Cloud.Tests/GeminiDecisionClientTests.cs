@@ -74,7 +74,7 @@ public class GeminiDecisionClientTests
         Assert.Equal(4, input.GetArrayLength());
         Assert.Equal("text", input[0].GetProperty("type").GetString());
         Assert.Contains("Save the note", input[0].GetProperty("text").GetString()!, StringComparison.Ordinal);
-        Assert.Contains("click_element btn-save", input[0].GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("click_element btn-save", input[0].GetProperty("text").GetString()!, StringComparison.Ordinal);
         Assert.Equal("image", input[1].GetProperty("type").GetString());
         Assert.Equal(
             Convert.ToBase64String(before),
@@ -238,9 +238,46 @@ public class GeminiDecisionClientTests
             .GetProperty("text")
             .GetString();
         Assert.Contains(
-            "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread or Completed steps IS submitted.",
+            "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread IS submitted.",
             prompt!,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifyGoalAsync_PromptIsSnipAndAnswerOnly_WithoutHistoryOrUiaReferences()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "Click the submit button and tell me the confirmation number.",
+            [1, 2],
+            [3, 4],
+            ["click_element uia-153", "type_text in notepad.exe: \"uia-777\""],
+            CancellationToken.None,
+            "Your confirmation number is 42.");
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var input = document.RootElement.GetProperty("input");
+        var prompt = input[0].GetProperty("text").GetString()!;
+        Assert.Contains(
+            "User goal: Click the submit button and tell me the confirmation number.",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Assistant answer delivered to user: \"Your confirmation number is 42.\"",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("Completed steps", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("uia-153", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("uia-777", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("click_element", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("UIA", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            2,
+            input.EnumerateArray().Count(part =>
+                part.GetProperty("type").GetString() == "image"));
     }
 
     [Fact]

@@ -93,6 +93,12 @@ public class ProviderAdapterTests
         Assert.Contains("1 to 5", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("fresh screenshot", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("NEVER click or type greetings", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains("NEVER click or type into an AI chat box", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains("limited to 2 opens in any 8 seconds", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation",
+            systemInstruction,
+            StringComparison.Ordinal);
         Assert.Contains(
             "Allowed actionType values: click_element(target), click_coords(x,y), type_text(target?,text,replace?), key_combo(keys, e.g. \"alt+tab\",\"enter\",\"ctrl+s\"), scroll(direction,amount?,x?,y?), launch_app(app), open_url(url), open_file(path), focus_window(app), system_power(action: lock|sleep|restart|shutdown).",
             systemInstruction,

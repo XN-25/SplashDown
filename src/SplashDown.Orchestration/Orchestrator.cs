@@ -76,6 +76,8 @@ public sealed class Orchestrator : IOrchestrator
     private const string TargetWindowClosedMessage = "Target window closed.";
     private const int MaxLivePlainTextNudges = 4;
     private const int MaxLiveJudgeRejections = 2;
+    private const int SearchThrottleMaxOpens = 2;
+    private const int SearchThrottleWindowSeconds = 8;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
     private const string LiveJudgeRejectionError =
@@ -524,7 +526,7 @@ public sealed class Orchestrator : IOrchestrator
                     continue;
                 }
 
-                var receipt = await ProcessIntentAsync(intent, before, targetHwnd, groundings, ct)
+                var receipt = await ProcessIntentAsync(intent, before, targetHwnd, groundings, ct, command)
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -1079,6 +1081,7 @@ public sealed class Orchestrator : IOrchestrator
                 : MaxLiveConsecutiveFailures;
             var transcript = new StringBuilder();
             var voiceTranscript = new StringBuilder();
+            var searchOpenTimes = new List<DateTimeOffset>();
             var turns = 0;
             var events = 0;
 
@@ -1247,7 +1250,8 @@ public sealed class Orchestrator : IOrchestrator
                         latestFrame,
                         targetHwnd,
                         groundings,
-                        ct)
+                        ct,
+                        goal)
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -2116,6 +2120,40 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.ExecuteIntent:
                                 {
+                                    var searchUrl = GetSearchEngineOpenUrl(action.Intent!);
+                                    if (searchUrl is not null)
+                                    {
+                                        var now = _utcNow();
+                                        searchOpenTimes.RemoveAll(
+                                            timestamp => now - timestamp >=
+                                                TimeSpan.FromSeconds(SearchThrottleWindowSeconds));
+                                        if (searchOpenTimes.Count >= SearchThrottleMaxOpens)
+                                        {
+                                            _runLog?.Log(
+                                                "guard",
+                                                $"search-throttle blocked count={SearchThrottleMaxOpens} " +
+                                                $"window={SearchThrottleWindowSeconds}s url=\"{searchUrl}\"");
+                                            await session
+                                                .SendToolResponsesAsync(
+                                                    [
+                                                        new LiveToolResult(
+                                                            call.Id,
+                                                            call.Name,
+                                                            new
+                                                            {
+                                                                ok = false,
+                                                                throttled = true,
+                                                                error = "Search URL limit reached (max 2 searches in 8s). Do NOT open another search tab right now — scroll down, call find_ui(query), or click a link already on the current page."
+                                                            })
+                                                    ],
+                                                    ct)
+                                                .ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        searchOpenTimes.Add(now);
+                                    }
+
                                     var result = await RunLiveIntentAsync(action.Intent!)
                                         .ConfigureAwait(false);
                                     if (result.Terminal is not null)
@@ -3775,7 +3813,8 @@ public sealed class Orchestrator : IOrchestrator
                         batchFrame,
                         targetHwnd,
                         batchGroundings,
-                        ct)
+                        ct,
+                        goal)
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -4043,7 +4082,8 @@ public sealed class Orchestrator : IOrchestrator
                     rescueFrame,
                     hwnd,
                     rescueGrounding,
-                    ct)
+                    ct,
+                    goal)
                 .ConfigureAwait(false);
             if (receipt is null)
             {
@@ -4101,6 +4141,115 @@ public sealed class Orchestrator : IOrchestrator
             "done" or "complete" or "completed" or "finish" or "finished";
     }
 
+    private static string? GetSearchEngineOpenUrl(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action is not ("open_url" or "web_search"))
+        {
+            return null;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        var url = GetParameter(parameters, "url") ?? intent.Target;
+        return IsSearchEngineUrl(url) ? url!.Trim() : null;
+    }
+
+    internal static bool IsSearchEngineUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) ||
+            !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        var host = uri.Host.ToLowerInvariant();
+        var path = uri.AbsolutePath;
+        var query = uri.Query;
+
+        if ((host.Equals("google.com", StringComparison.Ordinal) ||
+             host.StartsWith("google.", StringComparison.Ordinal) ||
+             host.Contains(".google.", StringComparison.Ordinal) ||
+             host.EndsWith(".google.com", StringComparison.Ordinal)) &&
+            path.StartsWith("/search", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((host.Equals("bing.com", StringComparison.Ordinal) ||
+             host.EndsWith(".bing.com", StringComparison.Ordinal)) &&
+            path.StartsWith("/search", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((host.Equals("duckduckgo.com", StringComparison.Ordinal) ||
+             host.EndsWith(".duckduckgo.com", StringComparison.Ordinal)) &&
+            query.Contains("q=", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (host.Equals("search.yahoo.com", StringComparison.Ordinal) &&
+            path.StartsWith("/search", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (host.Equals("search.brave.com", StringComparison.Ordinal) &&
+            path.StartsWith("/search", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsUnrequestedAiChatTarget(string? goal, string? resolvedTargetName)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedTargetName))
+        {
+            return false;
+        }
+
+        var target = resolvedTargetName.Trim();
+        var isAiTarget =
+            Regex.IsMatch(
+                target,
+                @"^(message|ask|chat with)\s+(deepseek|chatgpt|copilot|claude|gemini|perplexity)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+            Regex.IsMatch(
+                target,
+                @"duck\.ai",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!isAiTarget)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return true;
+        }
+
+        var normalizedGoal = goal.ToLowerInvariant();
+        return !normalizedGoal.Contains("deepseek", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("chatgpt", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("copilot", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("claude", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("gemini", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("perplexity", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("duck.ai", StringComparison.Ordinal) &&
+               !normalizedGoal.Contains("ai chat", StringComparison.Ordinal);
+    }
+
+    private static bool IsViewTargetIntent(ActionIntent intent)
+    {
+        var target = intent.Target?.Trim();
+        return !string.IsNullOrEmpty(target) &&
+               target.StartsWith("view_", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string? GetParameter(IDictionary<string, string> parameters, string key)
     {
         foreach (var pair in parameters)
@@ -4124,7 +4273,8 @@ public sealed class Orchestrator : IOrchestrator
         CapturedFrame before,
         IntPtr targetHwnd,
         IReadOnlyList<UIElement>? grounding,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? goal = null)
     {
         _runLog?.Log(
             "intent",
@@ -4149,6 +4299,19 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     Decision = PolicyDecision.NeedsConfirmation,
                     Reason = "This click targets the window Close (×) button. Confirm before proceeding."
+                };
+            }
+
+            // Never redirect an ordinary task into an AI chat box the user did
+            // not ask us to use. Clicking/typing on one requires confirmation.
+            if (policy is { Decision: PolicyDecision.Allowed } &&
+                intent.ActionType?.Trim().ToLowerInvariant() is "click_element" or "type_text" &&
+                IsUnrequestedAiChatTarget(goal, ResolveTargetName(intent, grounding) ?? intent.Target))
+            {
+                policy = new PolicyResult
+                {
+                    Decision = PolicyDecision.NeedsConfirmation,
+                    Reason = "This targets an AI chat box you didn't ask to use. Confirm before proceeding."
                 };
             }
             _runLog?.Log(
@@ -5173,6 +5336,26 @@ public sealed class Orchestrator : IOrchestrator
         CapturedFrame? before,
         CancellationToken ct)
     {
+        if (_executor is IUiaControlledActionExecutor uiaControlled)
+        {
+            var isBrowser = (before is not null &&
+                             ActionExecutor.IsBrowserProcess(before.ProcessName)) ||
+                            IsViewTargetIntent(intent);
+            var canvas = before is { Width: > 0, Height: > 0 } captureFrame
+                ? new CanvasRect(
+                    captureFrame.X,
+                    captureFrame.Y,
+                    captureFrame.Width,
+                    captureFrame.Height)
+                : (CanvasRect?)null;
+            return uiaControlled.ExecuteAsync(
+                intent,
+                grounding,
+                canvas,
+                !isBrowser,
+                ct);
+        }
+
         if (_executor is ICanvasAwareActionExecutor canvasAware &&
             before is { Width: > 0, Height: > 0 } frame)
         {

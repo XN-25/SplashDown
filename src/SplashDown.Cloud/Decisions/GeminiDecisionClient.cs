@@ -119,9 +119,6 @@ public sealed class GeminiDecisionClient : IGoalJudge
         CancellationToken ct = default,
         string? assistantAnswer = null)
     {
-        var historyText = history is { Count: > 0 }
-            ? string.Join("; ", history)
-            : "(none)";
         var answerContext = string.IsNullOrWhiteSpace(assistantAnswer)
             ? string.Empty
             : $"Assistant answer delivered to user: \"{assistantAnswer.Trim()}\"\n" +
@@ -129,14 +126,13 @@ public sealed class GeminiDecisionClient : IGoalJudge
         var prompt =
             "You are a visual goal judge for a Windows desktop assistant.\n" +
             $"User goal: {goal ?? string.Empty}\n" +
-            $"Completed steps: {historyText}\n" +
             answerContext +
             "Compare the BEFORE screenshot with the AFTER screenshot. " +
             "Decide whether the ENTIRE user goal is visibly achieved on the AFTER screenshot. " +
             "Only score high when the final result is clearly visible, not merely attempted. " +
             "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin. " +
-            "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread or Completed steps IS submitted. " +
-            "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window (see EARLIER WINDOW screenshots and Completed steps). Do NOT reject just because an earlier app like Word is now behind the final window. Note: a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused.";
+            "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread IS submitted. " +
+            "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window (see EARLIER WINDOW screenshots). Do NOT reject just because an earlier app like Word is now behind the final window. Note: a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused.";
         var questions = new Dictionary<string, object>
         {
             ["goal_achieved"] = new

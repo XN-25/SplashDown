@@ -151,7 +151,11 @@ public class HybridLiveOrchestratorTests
         }
     }
 
-    private sealed class FakeCanvasExecutor : IActionExecutor, ICancellableActionExecutor, ICanvasAwareActionExecutor
+    private sealed class FakeCanvasExecutor :
+        IActionExecutor,
+        ICancellableActionExecutor,
+        ICanvasAwareActionExecutor,
+        IUiaControlledActionExecutor
     {
         private readonly Queue<ActionReceipt>? _receipts;
         private readonly Action<ActionIntent>? _onExecute;
@@ -173,6 +177,7 @@ public class HybridLiveOrchestratorTests
         public ActionReceipt Receipt { get; set; }
         public List<ActionIntent> Intents { get; } = [];
         public List<CanvasRect?> CanvasRects { get; } = [];
+        public List<bool> AllowUiaValues { get; } = [];
         public List<IReadOnlyList<UIElement>?> Groundings { get; } = [];
 
         public Task<ActionReceipt> ExecuteAsync(ActionIntent intent)
@@ -199,10 +204,21 @@ public class HybridLiveOrchestratorTests
             CanvasRect? canvasRect,
             CancellationToken ct)
         {
+            return ExecuteAsync(intent, grounding, canvasRect, allowUia: true, ct);
+        }
+
+        public Task<ActionReceipt> ExecuteAsync(
+            ActionIntent intent,
+            IReadOnlyList<UIElement>? grounding,
+            CanvasRect? canvasRect,
+            bool allowUia,
+            CancellationToken ct)
+        {
             ct.ThrowIfCancellationRequested();
             Intents.Add(intent);
             Groundings.Add(grounding);
             CanvasRects.Add(canvasRect);
+            AllowUiaValues.Add(allowUia);
             _onExecute?.Invoke(intent);
             var receipt = _receipts is { Count: > 0 } ? _receipts.Dequeue() : Receipt;
             return Task.FromResult(receipt);
@@ -3932,5 +3948,281 @@ public class HybridLiveOrchestratorTests
         // Verify injected element was clickable by id
         var clicked = Assert.Single(executor.Intents);
         Assert.Equal("btn-deep-download", clicked.Target);
+    }
+
+    [Fact]
+    public async Task LiveGoal_BrowserCapture_DisablesUiaForActions()
+    {
+        var executor = new FakeCanvasExecutor();
+        var browserFrame = TestData.Frame([1, 2], processName: "msedge.exe");
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor,
+            window: TestData.Window(processName: "msedge.exe"),
+            frames: Enumerable.Repeat<CapturedFrame?>(browserFrame, 20).ToList());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.False(Assert.Single(executor.AllowUiaValues));
+    }
+
+    [Fact]
+    public async Task LiveGoal_NativeCapture_KeepsUiaEnabledForActions()
+    {
+        var executor = new FakeCanvasExecutor();
+        var nativeFrame = TestData.Frame([1, 2], processName: "notepad.exe");
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor,
+            frames: Enumerable.Repeat<CapturedFrame?>(nativeFrame, 20).ToList());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.True(Assert.Single(executor.AllowUiaValues));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ViewPrefixedTarget_DisablesUiaForActions()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"view_123"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click the view button");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("view_123", intent.Target);
+        Assert.False(Assert.Single(executor.AllowUiaValues));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SearchThrottle_BlocksThirdSearchInEightSeconds()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=one"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=two"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=three"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Searched."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search for greenwashing");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var blockedJson = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("\"throttled\":true", blockedJson, StringComparison.Ordinal);
+        Assert.Contains("\"ok\":false", blockedJson, StringComparison.Ordinal);
+        Assert.Contains(
+            "Search URL limit reached (max 2 searches in 8s).",
+            blockedJson,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "[guard] search-throttle blocked count=2 window=8s url=\"https://www.bing.com/search?q=three\"",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SearchThrottle_AllowsAgainAfterEightSeconds()
+    {
+        Harness? harness = null;
+        var executions = 0;
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ =>
+            {
+                executions++;
+                if (executions == 2)
+                {
+                    harness!.Now = harness.Now.AddSeconds(8);
+                }
+            });
+        harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=one"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=two"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=three"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Searched."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search for greenwashing");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("search-throttle blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_NonSearchUrls_AreNeverThrottled()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/one"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/two"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com/three"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open those pages");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("search-throttle blocked", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("https://www.google.com/search?q=test", true)]
+    [InlineData("https://google.co.uk/search?q=test", true)]
+    [InlineData("https://www.bing.com/search?q=test", true)]
+    [InlineData("https://duckduckgo.com/?q=test", true)]
+    [InlineData("https://html.duckduckgo.com/html/?q=test", true)]
+    [InlineData("https://search.yahoo.com/search?p=test", true)]
+    [InlineData("https://search.brave.com/search?q=test", true)]
+    [InlineData("https://www.google.com/maps", false)]
+    [InlineData("https://www.bing.com/", false)]
+    [InlineData("https://duckduckgo.com/", false)]
+    [InlineData("https://example.com/search?q=test", false)]
+    [InlineData("https://www.bing.com.evil.example/search?q=test", false)]
+    [InlineData("not a url", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsSearchEngineUrl_MatchesOnlySearchResultPages(string? url, bool expected)
+    {
+        Assert.Equal(expected, Orchestrator.IsSearchEngineUrl(url));
+    }
+
+    [Theory]
+    [InlineData("Message DeepSeek", "book a flight", true)]
+    [InlineData("Chat with ChatGPT", "summarize this document", true)]
+    [InlineData("Ask Claude", "write an email", true)]
+    [InlineData("Chat with duck.ai", "find a recipe", true)]
+    [InlineData("Message DeepSeek", "message DeepSeek saying hello", false)]
+    [InlineData("Chat with ChatGPT", "ask ChatGPT to summarize", false)]
+    [InlineData("Ask Claude", "use Claude for this", false)]
+    [InlineData("Chat with duck.ai", "ask duck.ai a question", false)]
+    [InlineData("Chat with duck.ai", "use AI chat for this", false)]
+    [InlineData("Save", "book a flight", false)]
+    [InlineData("Message Box", "book a flight", false)]
+    [InlineData(null, "book a flight", false)]
+    public void IsUnrequestedAiChatTarget_RequiresAnUnrequestedAiChatTarget(
+        string? target,
+        string? goal,
+        bool expected)
+    {
+        Assert.Equal(expected, Orchestrator.IsUnrequestedAiChatTarget(goal, target));
+    }
+
+    [Fact]
+    public async Task LiveGoal_UnrequestedAiChatTarget_RequiresConfirmation()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"ai-input"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor,
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "ai-input",
+                    Name = "Message DeepSeek",
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box(10, 20, 200, 30)
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("book a flight");
+        var description = await harness.Hud.ConfirmationShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(
+            "This targets an AI chat box you didn't ask to use. Confirm before proceeding.",
+            description);
+        Assert.Empty(executor.Intents);
+
+        harness.Hud.RaiseConfirmation(true);
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("ai-input", intent.Target);
+    }
+
+    [Fact]
+    public async Task LiveGoal_RequestedAiChatTarget_DoesNotRequireConfirmation()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"ai-input"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor,
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "ai-input",
+                    Name = "Message DeepSeek",
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box(10, 20, 200, 30)
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("message DeepSeek saying hello");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(harness.Hud.Confirmations);
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("ai-input", intent.Target);
     }
 }

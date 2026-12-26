@@ -518,4 +518,45 @@ public class SafetyPolicyTests
 
         Assert.Equal(PolicyDecision.Blocked, result.Decision);
     }
+
+    [Theory]
+    [InlineData("End Quiz")]
+    [InlineData("End Test")]
+    [InlineData("End Exam")]
+    [InlineData("Finish Quiz")]
+    [InlineData("Finish Test")]
+    [InlineData("Finish Attempt")]
+    [InlineData("Submit Quiz")]
+    [InlineData("Submit Test")]
+    [InlineData("Submit Exam")]
+    public void Evaluate_EndOrSubmitAssessmentLabels_ReturnNeedsConfirmation(string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.NeedsConfirmation, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("Next question")]
+    [InlineData("Question 2")]
+    [InlineData("Review answers")]
+    [InlineData("Attempt 1")]
+    public void Evaluate_OrdinaryAssessmentNavigation_ReturnsAllowed(string target)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = target
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
 }

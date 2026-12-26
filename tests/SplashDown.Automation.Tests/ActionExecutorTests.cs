@@ -924,6 +924,66 @@ public class ActionExecutorTests
         Assert.Null(wheel.At);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ClickElement_WithUiaBanned_SkipsUiaAndUsesSynthesizedInput()
+    {
+        var target = TestData.Button();
+        var uiaInvoker = new FakeMechanismInvoker(Mechanism.Uia);
+        var input = new FakeInputSimulator();
+        var synthInvoker = new SynthesizedInputInvoker(input);
+        var resolver = new MechanismResolver(
+            new FakeUiaProbe(available: true),
+            new ExecutionCapabilities(),
+            new IMechanismInvoker[]
+            {
+                new FakeMechanismInvoker(Mechanism.ApiOrCom),
+                new FakeMechanismInvoker(Mechanism.VettedLaunch),
+                uiaInvoker,
+                new FakeMechanismInvoker(Mechanism.Win32Message),
+                synthInvoker,
+                new FakeMechanismInvoker(Mechanism.VisionCoords)
+            });
+        var executor = new ActionExecutor(resolver, new SafeCatalog(), new FakeElementLookup(target));
+
+        var receipt = await executor.ExecuteAsync(
+            TestData.Intent("click_element", "btn-submit"),
+            Array.Empty<UIElement>(),
+            canvasRect: null,
+            allowUia: false,
+            CancellationToken.None);
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.Contains("Mechanism=SynthesizedInput", receipt.Message);
+        Assert.Equal(0, uiaInvoker.CallCount);
+        Assert.Equal(new Point(60, 35), Assert.Single(input.Clicks));
+    }
+
+    [Theory]
+    [InlineData("msedge.exe")]
+    [InlineData("chrome.exe")]
+    [InlineData("BRAVE")]
+    [InlineData("firefox.exe")]
+    [InlineData("Opera.exe")]
+    [InlineData("vivaldi.exe")]
+    [InlineData("arc.exe")]
+    [InlineData("  chrome.exe  ")]
+    public void IsBrowserProcess_BrowserProcessNames_ReturnsTrue(string processName)
+    {
+        Assert.True(ActionExecutor.IsBrowserProcess(processName));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("notepad.exe")]
+    [InlineData("WINWORD.EXE")]
+    [InlineData("explorer.exe")]
+    [InlineData("Code.exe")]
+    public void IsBrowserProcess_NonBrowserProcessNames_ReturnsFalse(string? processName)
+    {
+        Assert.False(ActionExecutor.IsBrowserProcess(processName));
+    }
+
     private static List<FakeMechanismInvoker> AllFakes()
     {
         return Enum.GetValues<Mechanism>()

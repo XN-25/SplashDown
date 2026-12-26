@@ -87,11 +87,11 @@ public sealed class MechanismResolver
         return _invokers.TryGetValue(mechanism, out invoker!);
     }
 
-    public MechanismDecision Resolve(SafeCommand command, UIElement? target)
+    public MechanismDecision Resolve(SafeCommand command, UIElement? target, bool allowUia = true)
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var mechanism = SelectMechanism(command, target);
+        var mechanism = SelectMechanism(command, target, allowUia);
         if (!_invokers.TryGetValue(mechanism, out var invoker))
         {
             throw new InvalidOperationException($"No invoker registered for mechanism '{mechanism}'.");
@@ -100,7 +100,7 @@ public sealed class MechanismResolver
         return new MechanismDecision(mechanism, invoker);
     }
 
-    public Mechanism SelectMechanism(SafeCommand command, UIElement? target)
+    public Mechanism SelectMechanism(SafeCommand command, UIElement? target, bool allowUia = true)
     {
         ArgumentNullException.ThrowIfNull(command);
 
@@ -125,7 +125,7 @@ public sealed class MechanismResolver
         // 3-5. Element-targeted interaction.
         if (target is not null)
         {
-            if (SupportsUia(command) && _uiaProbe.IsUiaAvailable(target))
+            if (allowUia && SupportsUia(command) && _uiaProbe.IsUiaAvailable(target))
             {
                 return Mechanism.Uia;
             }
