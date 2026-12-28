@@ -1,3 +1,4 @@
+using SplashDown.Automation;
 using SplashDown.Core.Models;
 
 namespace SplashDown.Screen.Tests;
@@ -303,6 +304,77 @@ public class UiaGrounderTests
         });
 
         Assert.Equal("Selected", grounded.StateSummary);
+    }
+
+    [Fact]
+    public void Ground_DisambiguatesDuplicateAutomationIds_AndPreservesUniqueIds()
+    {
+        static GroundedElement Node(string id, string name, double x) => new()
+        {
+            Id = id,
+            Name = name,
+            ControlType = "ControlType.TabItem",
+            BoundingBox = TestBoxes.Box(x, 0, 90, 28),
+            Confidence = 1d,
+            Source = "uia"
+        };
+
+        var source = new FakeUiaSource(
+            Node("view_24", "New tab", 400),
+            Node("btn-save", "Save", 10),
+            Node("view_24", "Tab 2", 500),
+            Node("view_24", "Tab 3", 600));
+
+        var elements = new UiaGrounder(source).Ground(new IntPtr(14));
+
+        Assert.Equal(
+            new[] { "view_24#1", "btn-save", "view_24#2", "view_24#3" },
+            elements.Select(element => element.Id).ToArray());
+
+        var catalog = new SafeCatalog();
+        foreach (var id in new[] { "view_24#1", "view_24#2", "view_24#3", "btn-save" })
+        {
+            Assert.True(
+                catalog.TryResolve(
+                    new ActionIntent
+                    {
+                        ActionType = "click_element",
+                        Target = id
+                    },
+                    out var command),
+                $"SafeCatalog rejected '{id}'.");
+            Assert.Equal(id, command.ElementId);
+        }
+    }
+
+    [Fact]
+    public void Ground_DisambiguatesDuplicateAutomationIds_CaseInsensitive()
+    {
+        var source = new FakeUiaSource(
+            new GroundedElement
+            {
+                Id = "view_24",
+                Name = "Tab 1",
+                ControlType = "ControlType.TabItem",
+                BoundingBox = TestBoxes.Box(0, 0, 80, 24),
+                Confidence = 1d,
+                Source = "uia"
+            },
+            new GroundedElement
+            {
+                Id = "VIEW_24",
+                Name = "Tab 2",
+                ControlType = "ControlType.TabItem",
+                BoundingBox = TestBoxes.Box(90, 0, 80, 24),
+                Confidence = 1d,
+                Source = "uia"
+            });
+
+        var elements = new UiaGrounder(source).Ground(new IntPtr(15));
+
+        Assert.Equal(new[] { "view_24#1", "VIEW_24#2" }, elements.Select(element => element.Id).ToArray());
+        Assert.Equal("Tab 1", elements[0].Name);
+        Assert.Equal("Tab 2", elements[1].Name);
     }
 
     [Fact]

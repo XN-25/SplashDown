@@ -211,7 +211,8 @@ public sealed class UiaGrounder : IUiElementFinder
         if (targetHwnd != IntPtr.Zero)
         {
             uiaElements = _source is Win32UiaSource win32
-                ? win32.Walk(targetHwnd, DeepSearchMaxElements, DeepSearchMaxElapsedMs)
+                ? DisambiguateDuplicateIds(
+                    win32.Walk(targetHwnd, DeepSearchMaxElements, DeepSearchMaxElapsedMs))
                 : Ground(targetHwnd);
         }
 
@@ -363,8 +364,87 @@ public sealed class UiaGrounder : IUiElementFinder
             });
         }
 
+        return DisambiguateDuplicateIds(result);
+    }
+
+    /// <summary>
+    /// Keeps unique AutomationIds verbatim and turns duplicate non-empty IDs
+    /// (for example Edge tab "view_24") into deterministic "id#1", "id#2", ...
+    /// so a later click_element target selects one exact control.
+    /// </summary>
+    private static IReadOnlyList<UIElement> DisambiguateDuplicateIds(
+        IReadOnlyList<UIElement> elements)
+    {
+        if (elements.Count == 0)
+        {
+            return elements;
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var element in elements)
+        {
+            var id = element?.Id;
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                continue;
+            }
+
+            counts[id] = counts.TryGetValue(id, out var count) ? count + 1 : 1;
+        }
+
+        var hasDuplicates = false;
+        foreach (var count in counts.Values)
+        {
+            if (count > 1)
+            {
+                hasDuplicates = true;
+                break;
+            }
+        }
+
+        if (!hasDuplicates)
+        {
+            return elements;
+        }
+
+        var occurrences = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<UIElement>(elements.Count);
+        foreach (var element in elements)
+        {
+            if (element is null)
+            {
+                continue;
+            }
+
+            var id = element.Id;
+            if (string.IsNullOrWhiteSpace(id) ||
+                !counts.TryGetValue(id, out var count) ||
+                count <= 1)
+            {
+                result.Add(element);
+                continue;
+            }
+
+            var occurrence = occurrences.TryGetValue(id, out var seen) ? seen + 1 : 1;
+            occurrences[id] = occurrence;
+            var suffix = $"#{occurrence}";
+            var baseId = id;
+            var maxBaseLength = MaxElementIdLength - suffix.Length;
+            if (baseId.Length > maxBaseLength)
+            {
+                baseId = baseId[..maxBaseLength];
+            }
+
+            var uniqueId = baseId + suffix;
+            result.Add(element is GroundedElement grounded
+                ? grounded with { Id = uniqueId }
+                : element);
+        }
+
         return result;
     }
+
+    private const int MaxElementIdLength = 128;
 
     internal static GroundedElement ToGroundedElement(UiaNode node)
     {

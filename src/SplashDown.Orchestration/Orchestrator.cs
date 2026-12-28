@@ -81,6 +81,12 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveWorkingNoteLength = 500;
     private const double BrowserTabBarMaxNormalizedY = 0.08d;
     private const double TabSwitchChangeThreshold = 0.20d;
+    private const double RepeatClickRadiusPixels = 15d;
+    private const int MaxConsecutiveIdenticalClicks = 2;
+    private const string LiveAlreadySelectedTabNote =
+        "That tab is already active/selected. Do NOT click it again — interact with controls inside the page or call wait(2) if loading.";
+    private const string LiveRepeatedClickError =
+        "You already clicked that exact control twice in a row. Stop clicking it — pick a different control, call wait(2) if the page is loading, or call done(summary) if finished.";
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
     private const int SameHostThrottleWindowSeconds = 60;
@@ -1124,8 +1130,55 @@ public sealed class Orchestrator : IOrchestrator
             var voiceTranscript = new StringBuilder();
             var searchOpenTimes = new List<DateTimeOffset>();
             var recentSiteOpens = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+            var lastClickSignature = string.Empty;
+            var lastClickWasCoords = false;
+            var lastClickPixelX = 0d;
+            var lastClickPixelY = 0d;
+            var repeatClickCount = 0;
             var turns = 0;
             var events = 0;
+
+            void ResetRepeatClick()
+            {
+                lastClickSignature = string.Empty;
+                lastClickWasCoords = false;
+                lastClickPixelX = 0d;
+                lastClickPixelY = 0d;
+                repeatClickCount = 0;
+            }
+
+            bool IsRepeatClickBlocked(ActionIntent intent)
+            {
+                if (!TryGetLiveClickSignature(
+                        intent,
+                        latestFrame,
+                        out var signature,
+                        out var isCoords,
+                        out var pixelX,
+                        out var pixelY))
+                {
+                    return false;
+                }
+
+                var same = lastClickSignature.Length > 0 &&
+                           string.Equals(
+                               lastClickSignature,
+                               signature,
+                               StringComparison.OrdinalIgnoreCase) &&
+                           lastClickWasCoords == isCoords &&
+                           (!isCoords ||
+                            ClickDistancePixels(
+                                lastClickPixelX,
+                                lastClickPixelY,
+                                pixelX,
+                                pixelY) <= RepeatClickRadiusPixels);
+                repeatClickCount = same ? repeatClickCount + 1 : 1;
+                lastClickSignature = signature;
+                lastClickWasCoords = isCoords;
+                lastClickPixelX = pixelX;
+                lastClickPixelY = pixelY;
+                return same && repeatClickCount > MaxConsecutiveIdenticalClicks;
+            }
 
             async Task<(bool Achieved, string? MissingReason)> TryTiebreakerAsync(
                 CapturedFrame afterFrame,
@@ -1945,6 +1998,11 @@ public sealed class Orchestrator : IOrchestrator
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
+                            if (!IsLiveClickToolAction(action))
+                            {
+                                ResetRepeatClick();
+                            }
+
                             switch (action.Kind)
                             {
                                 case LiveToolActionKind.Done:
@@ -2263,6 +2321,60 @@ public sealed class Orchestrator : IOrchestrator
                                         intent,
                                         latestFrame,
                                         groundings);
+
+                                    if (string.Equals(
+                                            intent.ActionType?.Trim(),
+                                            "click_element",
+                                            StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var clickedElement = FindGroundedElementById(
+                                            groundings,
+                                            intent.Target);
+                                        if (IsSelectedTabItem(clickedElement))
+                                        {
+                                            var selectedTarget = string.IsNullOrWhiteSpace(clickedElement!.Id)
+                                                ? (intent.Target ?? string.Empty).Trim()
+                                                : clickedElement.Id.Trim();
+                                            _runLog?.Log(
+                                                "guard",
+                                                $"tab-already-selected target={selectedTarget}");
+                                            await session.SendToolResponsesAsync(
+                                                [
+                                                    new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = true,
+                                                            alreadySelected = true,
+                                                            note = LiveAlreadySelectedTabNote
+                                                        })
+                                                ],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+                                    }
+
+                                    if (IsRepeatClickBlocked(intent))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            "repeat-click blocked count=3");
+                                        await session.SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        repeated = true,
+                                                        error = LiveRepeatedClickError
+                                                    })
+                                            ],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
 
                                     var result = await RunLiveIntentAsync(intent)
                                         .ConfigureAwait(false);
@@ -2592,6 +2704,30 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
+                                    if (IsSelectedTabItem(element))
+                                    {
+                                        var selectedTarget = string.IsNullOrWhiteSpace(element!.Id)
+                                            ? $"tag-{action.Tag}"
+                                            : element.Id.Trim();
+                                        _runLog?.Log(
+                                            "guard",
+                                            $"tab-already-selected target={selectedTarget}");
+                                        await session.SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = true,
+                                                        alreadySelected = true,
+                                                        note = LiveAlreadySelectedTabNote
+                                                    })
+                                            ],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
                                     var elementId = (element!.Id ?? string.Empty).Trim();
                                     ActionIntent clickIntent;
                                     if (elementId.Length > 0)
@@ -2622,6 +2758,27 @@ public sealed class Orchestrator : IOrchestrator
                                             normalizedX,
                                             normalizedY,
                                             action.ClickCount);
+                                    }
+
+                                    if (IsRepeatClickBlocked(clickIntent))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            "repeat-click blocked count=3");
+                                        await session.SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        repeated = true,
+                                                        error = LiveRepeatedClickError
+                                                    })
+                                            ],
+                                            ct).ConfigureAwait(false);
+                                        break;
                                     }
 
                                     var result = await RunLiveIntentAsync(clickIntent)
@@ -4703,6 +4860,132 @@ public sealed class Orchestrator : IOrchestrator
                !normalizedGoal.Contains("perplexity", StringComparison.Ordinal) &&
                !normalizedGoal.Contains("duck.ai", StringComparison.Ordinal) &&
                !normalizedGoal.Contains("ai chat", StringComparison.Ordinal);
+    }
+
+    private static bool IsLiveClickToolAction(LiveToolAction action)
+    {
+        if (action.Kind == LiveToolActionKind.ClickTag)
+        {
+            return true;
+        }
+
+        if (action.Kind != LiveToolActionKind.ExecuteIntent)
+        {
+            return false;
+        }
+
+        var actionType = action.Intent?.ActionType?.Trim().ToLowerInvariant();
+        return actionType is "click_element" or "click_coords" or "vision_click";
+    }
+
+    private static bool TryGetLiveClickSignature(
+        ActionIntent intent,
+        CapturedFrame? frame,
+        out string signature,
+        out bool isCoords,
+        out double pixelX,
+        out double pixelY)
+    {
+        signature = string.Empty;
+        isCoords = false;
+        pixelX = 0d;
+        pixelY = 0d;
+
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action == "click_element")
+        {
+            var target = (intent.Target ?? string.Empty).Trim();
+            if (target.Length > 0)
+            {
+                signature = "element:" + target.ToLowerInvariant();
+                return true;
+            }
+        }
+
+        if (action is not ("click_element" or "click_coords" or "vision_click"))
+        {
+            return false;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        if (!double.TryParse(
+                GetParameter(parameters, "x"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var normalizedX) ||
+            !double.TryParse(
+                GetParameter(parameters, "y"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var normalizedY) ||
+            !double.IsFinite(normalizedX) ||
+            !double.IsFinite(normalizedY))
+        {
+            return false;
+        }
+
+        var width = frame is { Width: > 0 } ? frame.Width : 1000d;
+        var height = frame is { Height: > 0 } ? frame.Height : 1000d;
+        signature = "coords";
+        isCoords = true;
+        pixelX = normalizedX * width;
+        pixelY = normalizedY * height;
+        return true;
+    }
+
+    private static double ClickDistancePixels(
+        double x1,
+        double y1,
+        double x2,
+        double y2)
+    {
+        var dx = x1 - x2;
+        var dy = y1 - y2;
+        return Math.Sqrt((dx * dx) + (dy * dy));
+    }
+
+    private static GroundedElement? FindGroundedElementById(
+        IReadOnlyList<UIElement>? groundings,
+        string? id)
+    {
+        if (groundings is null || string.IsNullOrWhiteSpace(id))
+        {
+            return null;
+        }
+
+        var target = id.Trim();
+        foreach (var element in groundings)
+        {
+            if (element is GroundedElement grounded &&
+                string.Equals(
+                    (grounded.Id ?? string.Empty).Trim(),
+                    target,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return grounded;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsSelectedTabItem(UIElement? element)
+    {
+        if (element is null)
+        {
+            return false;
+        }
+
+        var controlType = element.ControlType ?? string.Empty;
+        if (!controlType.Contains("TabItem", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var stateSummary = element is GroundedElement grounded
+            ? grounded.StateSummary ?? string.Empty
+            : string.Empty;
+        return stateSummary.Contains("Selected", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsBrowserTabSwitchCandidate(

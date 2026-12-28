@@ -1350,7 +1350,7 @@ public class HybridLiveOrchestratorTests
     {
         var executor = new FakeCanvasExecutor();
         var batch = Enumerable.Range(0, 35)
-            .Select(_ => Tool("click_element", """{"target":"btn-save"}"""))
+            .Select(index => Tool("click_element", $$"""{"target":"btn-save-{{index}}"}"""))
             .ToArray();
         var harness = new Harness(
             [
@@ -2878,9 +2878,9 @@ public class HybridLiveOrchestratorTests
             ]);
         var harness = new Harness(
             [
-                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
-                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
-                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save-1"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save-2"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save-3"}""")])
             ],
             executor: executor,
             judge: judge);
@@ -4800,5 +4800,189 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Empty(Assert.Single(judge.MilestoneCalls));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ClickElement_SelectedTabItem_SkipsExecutionAndReturnsAlreadySelected()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"tab-active"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Tab already active."}""")])
+            ],
+            executor: executor,
+            grounding:
+            [
+                new GroundedElement
+                {
+                    Id = "tab-active",
+                    Name = "Active tab",
+                    ControlType = "ControlType.TabItem",
+                    BoundingBox = TestData.Box(20, 0, 120, 28),
+                    Confidence = 1d,
+                    Source = "uia",
+                    StateSummary = "Selected"
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("use the active tab");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        var result = Assert.Single(harness.Live.ToolResponses);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result[0].Response));
+        Assert.True(document.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(document.RootElement.GetProperty("alreadySelected").GetBoolean());
+        Assert.Contains(
+            "already active",
+            document.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[guard] tab-already-selected target=tab-active", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ClickTag_SelectedTabItem_SkipsExecutionAndReturnsAlreadySelected()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Tab already active."}""")])
+            ],
+            executor: executor,
+            grounding:
+            [
+                new GroundedElement
+                {
+                    Id = "tab-active",
+                    Name = "Active tab",
+                    ControlType = "ControlType.TabItem",
+                    BoundingBox = TestData.Box(20, 0, 120, 28),
+                    Confidence = 1d,
+                    Source = "uia",
+                    StateSummary = "Selected"
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("use the active tab");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        var result = Assert.Single(harness.Live.ToolResponses);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result[0].Response));
+        Assert.True(document.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(document.RootElement.GetProperty("alreadySelected").GetBoolean());
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[guard] tab-already-selected target=tab-active", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_RepeatedClickElement_ThirdIdenticalClickBlocked()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("click_element", """{"target":"btn-save"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("btn-save", intent.Target));
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var blocked = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("\"ok\":false", blocked, StringComparison.Ordinal);
+        Assert.Contains("\"repeated\":true", blocked, StringComparison.Ordinal);
+        Assert.Contains(
+            "already clicked that exact control twice",
+            blocked,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[guard] repeat-click blocked count=3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_RepeatedClickCoordsWithin15Pixels_ThirdIdenticalClickBlocked()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_coords", """{"x":0.5,"y":0.5}"""),
+                    Tool("click_coords", """{"x":0.515625,"y":0.5}"""),
+                    Tool("click_coords", """{"x":0.53125,"y":0.5}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            grounding: Array.Empty<UIElement>());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click that spot");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("click_coords", intent.ActionType));
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var blocked = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("\"repeated\":true", blocked, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[guard] repeat-click blocked count=3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TypeTextBetweenRepeatedClicks_ResetsRepeatClickCount()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("type_text", """{"text":"hello"}"""),
+                    Tool("click_element", """{"target":"btn-save"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(4, executor.Intents.Count);
+        Assert.Equal(3, executor.Intents.Count(intent => intent.ActionType == "click_element"));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("repeat-click blocked", StringComparison.Ordinal));
     }
 }

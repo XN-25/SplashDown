@@ -66,6 +66,28 @@ public class MergerTests
     }
 
     [Fact]
+    public void Merge_PreservesDisambiguatedDuplicateAutomationIds()
+    {
+        var first = Uia(
+            "view_24#1",
+            "New tab",
+            "ControlType.TabItem",
+            TestBoxes.Box(400, 0, 90, 28));
+        var second = Uia(
+            "view_24#2",
+            "Other tab",
+            "ControlType.TabItem",
+            TestBoxes.Box(500, 0, 90, 28));
+        var ocr = Ocr("Other tab", TestBoxes.Box(502, 2, 86, 24));
+
+        var merged = _merger.Merge([first, second], [ocr]);
+
+        Assert.Equal(
+            new[] { "view_24#1", "view_24#2" },
+            merged.Select(element => element.Id).ToArray());
+    }
+
+    [Fact]
     public void Merge_Overlap_EmptyUiaName_AdoptsOcrText_KeepingUiaMeasurements()
     {
         var uia = Uia(

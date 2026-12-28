@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\SplashDown.Automation\SplashDown.Automation.csproj" />
     <ProjectReference Include="..\..\src\SplashDown.Screen\SplashDown.Screen.csproj" />
   </ItemGroup>
 
