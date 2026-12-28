@@ -401,6 +401,16 @@ public class HybridLiveOrchestratorTests
         return new LiveToolCall("call-" + name, name, Args(args));
     }
 
+    private static List<string> NotesOf(LiveToolResult result)
+    {
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
+        return document.RootElement
+            .GetProperty("workingNotes")
+            .EnumerateArray()
+            .Select(item => item.GetString() ?? string.Empty)
+            .ToList();
+    }
+
     private static ActionIntent SystemPowerIntent(string action)
     {
         return new ActionIntent
@@ -4451,6 +4461,13 @@ public class HybridLiveOrchestratorTests
     [InlineData("Ask Claude", "use Claude for this", false)]
     [InlineData("Chat with duck.ai", "ask duck.ai a question", false)]
     [InlineData("Chat with duck.ai", "use AI chat for this", false)]
+    [InlineData("Message the AI", "book a flight", true)]
+    [InlineData("Message DeepSeek", "ask the ai for a summary", false)]
+    [InlineData("Message DeepSeek", "ask ai what 2+2 is", false)]
+    [InlineData("Message DeepSeek", "send ai this message", false)]
+    [InlineData("Message DeepSeek", "send to ai: hello", false)]
+    [InlineData("Message DeepSeek", "send the ai a note", false)]
+    [InlineData("Message DeepSeek", "why is the ans for this question b", true)]
     [InlineData("Save", "book a flight", false)]
     [InlineData("Message Box", "book a flight", false)]
     [InlineData(null, "book a flight", false)]
@@ -4530,5 +4547,258 @@ public class HybridLiveOrchestratorTests
         Assert.Empty(harness.Hud.Confirmations);
         var intent = Assert.Single(executor.Intents);
         Assert.Equal("ai-input", intent.Target);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AskTheAi_DoesNotRequireConfirmation()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"ai-input"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked."}""")])
+            ],
+            executor: executor,
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "ai-input",
+                    Name = "Message DeepSeek",
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box(10, 20, 200, 30)
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("ask the ai what 2+2 is");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(harness.Hud.Confirmations);
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("ai-input", intent.Target);
+    }
+
+    [Fact]
+    public async Task LiveGoal_SaveNote_ReturnsWorkingNotesAndNeverFeedsJudge()
+    {
+        var judge = new FakeGoalJudge();
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("save_note", """{"note":"first note"}""")]),
+                new LiveToolCallEvent([Tool("save_note", """{"note":"first note"}""")]),
+                new LiveToolCallEvent([Tool("save_note", """{"note":"second note"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Final answer."}""")])
+            ],
+            executor: executor,
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("remember two notes");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        Assert.Equal(new[] { "first note" }, NotesOf(harness.Live.ToolResponses[0][0]));
+        Assert.Equal(new[] { "first note" }, NotesOf(harness.Live.ToolResponses[1][0]));
+        Assert.Equal(new[] { "first note", "second note" }, NotesOf(harness.Live.ToolResponses[2][0]));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] note saved count=1", StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] note saved count=2", StringComparison.Ordinal));
+        Assert.Equal(
+            2,
+            harness.RunLog.Lines.Count(line =>
+                line.Contains("[live] note saved count=", StringComparison.Ordinal)));
+
+        var call = Assert.Single(judge.Calls);
+        Assert.Equal("Final answer.", call.AssistantAnswer);
+        Assert.DoesNotContain("first note", call.AssistantAnswer ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            call.History,
+            entry => entry.Contains("first note", StringComparison.Ordinal) ||
+                     entry.Contains("second note", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SaveNote_TruncatesTo500CharsAndCapsAt8PerGoal()
+    {
+        var longNote = new string('x', 650);
+        var events = new List<LiveServerEvent?>
+        {
+            new LiveToolCallEvent([Tool("save_note", JsonSerializer.Serialize(new { note = longNote }))])
+        };
+        for (var index = 2; index <= 8; index++)
+        {
+            events.Add(new LiveToolCallEvent([Tool("save_note", $$"""{"note":"note-{{index}}"}""")]));
+        }
+
+        events.Add(new LiveToolCallEvent([Tool("save_note", """{"note":"note-9"}""")]));
+        events.Add(new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")]));
+
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(events, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("remember many notes");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(9, harness.Live.ToolResponses.Count);
+        var notes = NotesOf(harness.Live.ToolResponses[0][0]);
+        var first = Assert.Single(notes);
+        Assert.Equal(500, first.Length);
+        Assert.Equal(new string('x', 500), first);
+        Assert.Equal(8, NotesOf(harness.Live.ToolResponses[7][0]).Count);
+        var afterLimit = NotesOf(harness.Live.ToolResponses[8][0]);
+        Assert.Equal(8, afterLimit.Count);
+        Assert.DoesNotContain("note-9", afterLimit);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[live] note limit reached count=8", StringComparison.Ordinal));
+        Assert.Single(judge.Calls);
+    }
+
+    [Fact]
+    public async Task LiveGoal_SaveNote_IsClearedForNextGoal()
+    {
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("save_note", """{"note":"goal one note"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First done."}""")])
+            ],
+            judge: judge);
+        var secondSession = new FakeLiveSession();
+        secondSession.Enqueue(
+            new LiveToolCallEvent([Tool("save_note", """{"note":"goal two note"}""")]),
+            new LiveToolCallEvent([Tool("done", """{"summary":"Second done."}""")]));
+        harness.Factory.EnqueueNext(secondSession);
+
+        var first = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("first goal");
+        await first;
+
+        var second = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+        harness.Hud.RaisePrompt("second goal");
+        await second;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, harness.Factory.Created);
+        Assert.Single(harness.Live.ToolResponses);
+        Assert.Equal(new[] { "goal one note" }, NotesOf(harness.Live.ToolResponses[0][0]));
+        Assert.Single(secondSession.ToolResponses);
+        Assert.Equal(new[] { "goal two note" }, NotesOf(secondSession.ToolResponses[0][0]));
+        Assert.Equal(2, judge.Calls.Count);
+    }
+
+    [Fact]
+    public async Task LiveGoal_BrowserTabItemClick_WithLargeScreenChange_SnapshotsPreviousTab()
+    {
+        var provider = new RetargetWindowProvider();
+        var originalEdge = provider.EdgeBytes.ToArray();
+        var changedBytes = new byte[2048];
+        Array.Fill(changedBytes, (byte)0x5A);
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ => provider.EdgeBytes = changedBytes);
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"tab-2"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Switched tabs."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider,
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "tab-2",
+                    Name = "Example tab",
+                    ControlType = "ControlType.TabItem",
+                    BoundingBox = TestData.Box(10, 0, 120, 28)
+                }
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("switch to the second tab");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var milestone = Assert.Single(judge.MilestoneCalls);
+        var frame = Assert.Single(milestone);
+        Assert.Equal("msedge.exe (previous tab)", frame.Label);
+        Assert.Equal(originalEdge, frame.PngBytes);
+    }
+
+    [Fact]
+    public async Task LiveGoal_BrowserTopBarCoordClick_WithLargeScreenChange_SnapshotsPreviousTab()
+    {
+        var provider = new RetargetWindowProvider();
+        var originalEdge = provider.EdgeBytes.ToArray();
+        var changedBytes = new byte[2048];
+        Array.Fill(changedBytes, (byte)0x33);
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ => provider.EdgeBytes = changedBytes);
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.5,"y":0.05}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Switched tabs."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider,
+            grounding: Array.Empty<UIElement>());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("switch browser tabs");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var milestone = Assert.Single(judge.MilestoneCalls);
+        var frame = Assert.Single(milestone);
+        Assert.Equal("msedge.exe (previous tab)", frame.Label);
+        Assert.Equal(originalEdge, frame.PngBytes);
+    }
+
+    [Fact]
+    public async Task LiveGoal_BrowserMidPageClick_WithLargeScreenChange_DoesNotSnapshotTab()
+    {
+        var provider = new RetargetWindowProvider();
+        var changedBytes = new byte[2048];
+        Array.Fill(changedBytes, (byte)0x33);
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ => provider.EdgeBytes = changedBytes);
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.5,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked page."}""")])
+            ],
+            executor: executor,
+            judge: judge,
+            windowProvider: provider,
+            grounding: Array.Empty<UIElement>());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click in the page");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(Assert.Single(judge.MilestoneCalls));
     }
 }

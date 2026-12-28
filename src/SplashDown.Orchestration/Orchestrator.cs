@@ -77,6 +77,10 @@ public sealed class Orchestrator : IOrchestrator
     private const string TargetWindowClosedMessage = "Target window closed.";
     private const int MaxLivePlainTextNudges = 4;
     private const int MaxLiveJudgeRejections = 2;
+    private const int MaxLiveWorkingNotes = 8;
+    private const int MaxLiveWorkingNoteLength = 500;
+    private const double BrowserTabBarMaxNormalizedY = 0.08d;
+    private const double TabSwitchChangeThreshold = 0.20d;
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
     private const int SameHostThrottleWindowSeconds = 60;
@@ -97,6 +101,12 @@ public sealed class Orchestrator : IOrchestrator
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex ScreenInteractionVerbRegex = new(
         @"\b(?:click|tap|double-click|right-click|press|type|drag|scroll|select)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex ExplicitAiChatPermissionRegex = new(
+        @"\b(?:the\s+ai|ask\s+(?:the\s+)?ai|send\s+(?:to\s+)?(?:the\s+)?ai)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex GenericAiChatTargetRegex = new(
+        @"^(message|ask|chat with)\s+(the\s+)?ai\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConsultPlannerTimeout = TimeSpan.FromSeconds(18);
@@ -929,6 +939,10 @@ public sealed class Orchestrator : IOrchestrator
             var latestAnnotatedBytes = initialAnnotated.PngBytes;
             var latestAnnotatedMime = initialAnnotated.MimeType;
             var milestoneFrames = new List<JudgeEvidenceFrame>();
+            // Per-goal scratchpad: in-memory only, cleared automatically when
+            // this goal ends (it is a local variable), never passed to the
+            // Judge or written to disk.
+            var workingNotes = new List<string>();
 
             // Snapshot the window we are leaving so the Judge can still see the
             // work done there after switching to the final app.
@@ -945,6 +959,26 @@ public sealed class Orchestrator : IOrchestrator
                 var label = string.IsNullOrWhiteSpace(latestFrame.ProcessName)
                     ? $"0x{oldHwnd.ToInt64():X}"
                     : latestFrame.ProcessName;
+                milestoneFrames.RemoveAll(frame =>
+                    string.Equals(frame.Label, label, StringComparison.OrdinalIgnoreCase));
+                milestoneFrames.Add(new JudgeEvidenceFrame(label, bytes));
+                while (milestoneFrames.Count > 2)
+                {
+                    milestoneFrames.RemoveAt(0);
+                }
+            }
+
+            // A browser tab switch keeps the same window HWND, so keep the
+            // previous tab's screenshot as milestone evidence for the Judge.
+            void RememberBrowserTabMilestone(CapturedFrame previousFrame)
+            {
+                if (previousFrame.PngBytes is not { Length: >= MinUsableTargetCaptureBytes } bytes ||
+                    string.IsNullOrWhiteSpace(previousFrame.ProcessName))
+                {
+                    return;
+                }
+
+                var label = $"{previousFrame.ProcessName} (previous tab)";
                 milestoneFrames.RemoveAll(frame =>
                     string.Equals(frame.Label, label, StringComparison.OrdinalIgnoreCase));
                 milestoneFrames.Add(new JudgeEvidenceFrame(label, bytes));
@@ -1198,6 +1232,10 @@ public sealed class Orchestrator : IOrchestrator
                 plainTextNudges = 0;
                 var frameWidthBeforeAction = latestFrame!.Width;
                 var frameHeightBeforeAction = latestFrame!.Height;
+                var preActionFrame = latestFrame!;
+                var preActionHwnd = targetHwnd;
+                var browserTabSwitchCandidate =
+                    IsBrowserTabSwitchCandidate(intent, preActionFrame, groundings);
 
                 // If the app is already open, focus that window instead of
                 // spawning a second instance.
@@ -1388,7 +1426,19 @@ public sealed class Orchestrator : IOrchestrator
 
                 var frameUpdated = false;
                 var (after, afterHwnd) = CaptureTargetWindow(targetHwnd);
+                var stayedOnSameWindow = afterHwnd != IntPtr.Zero && afterHwnd == preActionHwnd;
                 RetargetTo(afterHwnd);
+
+                if (browserTabSwitchCandidate &&
+                    stayedOnSameWindow &&
+                    after is not null &&
+                    preActionFrame.PngBytes is { Length: >= MinUsableTargetCaptureBytes } previousTabBytes &&
+                    after.PngBytes is { } afterBytes &&
+                    SettleVerificationService.ComputeDifferenceRatio(previousTabBytes, afterBytes) >
+                        TabSwitchChangeThreshold)
+                {
+                    RememberBrowserTabMilestone(preActionFrame);
+                }
 
                 groundings = await GroundOrEmptyAsync(after ?? latestFrame, ct).ConfigureAwait(false);
                 _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
@@ -1492,6 +1542,7 @@ public sealed class Orchestrator : IOrchestrator
                     updatedTags = tagTable,
                     openWindows = BuildOpenWindowsSummary(),
                     completedSteps = history.TakeLast(10).ToArray(),
+                    workingNotes = workingNotes.ToArray(),
                     note = "Step recorded. Check completedSteps, openWindows, and the updated screenshot: do NOT repeat a search or click that already worked. Move straight to the NEXT unfinished part of the user's goal, or call done(summary) only when the ENTIRE goal is finished."
                 };
             }
@@ -2099,8 +2150,17 @@ public sealed class Orchestrator : IOrchestrator
                                     var consultGrounding =
                                         await GroundOrEmptyAsync(consultFrame ?? latestFrame, ct)
                                             .ConfigureAwait(false);
+                                    var plannerQuestion =
+                                        $"{goal}\nLive assistant question: {action.Text}";
+                                    if (workingNotes.Count > 0)
+                                    {
+                                        plannerQuestion +=
+                                            "\nLive scratchpad notes:\n- " +
+                                            string.Join("\n- ", workingNotes);
+                                    }
+
                                     var planned = await ConsultPlannerAsync(
-                                            $"{goal}\nLive assistant question: {action.Text}",
+                                            plannerQuestion,
                                             consultGrounding,
                                             consultFrame ?? latestFrame,
                                             history,
@@ -2219,6 +2279,50 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.SaveNote:
+                                {
+                                    var note = action.Text ?? string.Empty;
+                                    if (note.Length > MaxLiveWorkingNoteLength)
+                                    {
+                                        note = note[..MaxLiveWorkingNoteLength].TrimEnd();
+                                    }
+
+                                    note = note.Trim();
+                                    if (note.Length > 0 &&
+                                        !workingNotes.Contains(note, StringComparer.Ordinal))
+                                    {
+                                        if (workingNotes.Count < MaxLiveWorkingNotes)
+                                        {
+                                            workingNotes.Add(note);
+                                            _runLog?.Log(
+                                                "live",
+                                                $"note saved count={workingNotes.Count}");
+                                        }
+                                        else
+                                        {
+                                            _runLog?.Log(
+                                                "live",
+                                                $"note limit reached count={workingNotes.Count}");
+                                        }
+                                    }
+
+                                    await session.SendToolResponsesAsync(
+                                        [
+                                            new LiveToolResult(
+                                                call.Id,
+                                                call.Name,
+                                                new
+                                                {
+                                                    ok = true,
+                                                    workingNotes = workingNotes.ToArray(),
+                                                    completedSteps = history.TakeLast(10).ToArray(),
+                                                    tags = BuildLiveTagTable(latestTags, latestFrame)
+                                                })
+                                        ],
+                                        ct).ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.Wait:
                                 {
                                     var seconds = double.IsFinite(action.Seconds)
@@ -2273,7 +2377,8 @@ public sealed class Orchestrator : IOrchestrator
                                                         waitedSeconds = seconds,
                                                         tags = waitedTags,
                                                         openWindows = BuildOpenWindowsSummary(),
-                                                        completedSteps = history.TakeLast(10).ToArray()
+                                                        completedSteps = history.TakeLast(10).ToArray(),
+                                                        workingNotes = workingNotes.ToArray()
                                                     })
                                             ],
                                             ct)
@@ -2462,7 +2567,8 @@ public sealed class Orchestrator : IOrchestrator
                                             openWindows = BuildOpenWindowsSummary(),
                                             shortcuts = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
                                             updatedTags = BuildLiveTagTable(latestTags, latestFrame),
-                                            completedSteps = history.TakeLast(10).ToArray()
+                                            completedSteps = history.TakeLast(10).ToArray(),
+                                            workingNotes = workingNotes.ToArray()
                                         })],
                                         ct).ConfigureAwait(false);
                                     break;
@@ -4568,6 +4674,7 @@ public sealed class Orchestrator : IOrchestrator
                 target,
                 @"^(message|ask|chat with)\s+(deepseek|chatgpt|copilot|claude|gemini|perplexity)\b",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+            GenericAiChatTargetRegex.IsMatch(target) ||
             Regex.IsMatch(
                 target,
                 @"duck\.ai",
@@ -4582,6 +4689,11 @@ public sealed class Orchestrator : IOrchestrator
             return true;
         }
 
+        if (ExplicitAiChatPermissionRegex.IsMatch(goal))
+        {
+            return false;
+        }
+
         var normalizedGoal = goal.ToLowerInvariant();
         return !normalizedGoal.Contains("deepseek", StringComparison.Ordinal) &&
                !normalizedGoal.Contains("chatgpt", StringComparison.Ordinal) &&
@@ -4591,6 +4703,62 @@ public sealed class Orchestrator : IOrchestrator
                !normalizedGoal.Contains("perplexity", StringComparison.Ordinal) &&
                !normalizedGoal.Contains("duck.ai", StringComparison.Ordinal) &&
                !normalizedGoal.Contains("ai chat", StringComparison.Ordinal);
+    }
+
+    private static bool IsBrowserTabSwitchCandidate(
+        ActionIntent intent,
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? groundings)
+    {
+        if (!ActionExecutor.IsBrowserProcess(frame.ProcessName))
+        {
+            return false;
+        }
+
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action == "click_coords")
+        {
+            var parameters = intent.Parameters ?? new Dictionary<string, string>();
+            return double.TryParse(
+                       GetParameter(parameters, "y"),
+                       NumberStyles.Float,
+                       CultureInfo.InvariantCulture,
+                       out var normalizedY) &&
+                   double.IsFinite(normalizedY) &&
+                   normalizedY <= BrowserTabBarMaxNormalizedY;
+        }
+
+        if (action != "click_element")
+        {
+            return false;
+        }
+
+        var target = intent.Target?.Trim();
+        if (string.IsNullOrEmpty(target) || groundings is null)
+        {
+            return false;
+        }
+
+        foreach (var element in groundings)
+        {
+            if (element is null || string.IsNullOrWhiteSpace(element.ControlType))
+            {
+                continue;
+            }
+
+            if (!string.Equals(element.Id, target, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(element.Name, target, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (element.ControlType.Contains("TabItem", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsViewTargetIntent(ActionIntent intent)

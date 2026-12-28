@@ -257,6 +257,55 @@ public class UiaGrounderTests
     }
 
     [Fact]
+    public void BuildStateSummary_SelectedTabItem()
+    {
+        Assert.Equal(
+            "Selected",
+            UiaSemantics.BuildStateSummary(
+                isEnabled: true,
+                "ControlType.TabItem",
+                isSelected: true));
+        Assert.Equal(
+            "Selected",
+            UiaSemantics.BuildStateSummary(
+                isEnabled: true,
+                "ControlType.TabItem",
+                toggleState: "Off",
+                isSelected: true));
+        Assert.Null(
+            UiaSemantics.BuildStateSummary(
+                isEnabled: true,
+                "ControlType.TabItem",
+                isSelected: false));
+        Assert.Equal(
+            "Disabled",
+            UiaSemantics.BuildStateSummary(
+                isEnabled: false,
+                "ControlType.TabItem",
+                isSelected: true));
+        Assert.Null(
+            UiaSemantics.BuildStateSummary(
+                isEnabled: true,
+                "ControlType.Button",
+                isSelected: true));
+    }
+
+    [Fact]
+    public void ToGroundedElement_PreservesSelectedTabStateSummary()
+    {
+        var grounded = UiaGrounder.ToGroundedElement(new UiaNode
+        {
+            Id = "tab-2",
+            Name = "Example",
+            ControlType = "ControlType.TabItem",
+            BoundingBox = TestBoxes.Box(10, 0, 120, 28),
+            StateSummary = "Selected"
+        });
+
+        Assert.Equal("Selected", grounded.StateSummary);
+    }
+
+    [Fact]
     public void Ground_EmptySource_ReturnsEmptyList()
     {
         var elements = new UiaGrounder(new FakeUiaSource()).Ground(new IntPtr(8));

@@ -18,6 +18,7 @@ public enum LiveToolActionKind
     FindFiles,
     FindUi,
     Wait,
+    SaveNote,
     Invalid
 }
 
@@ -73,6 +74,8 @@ public static class SplashDownLiveTools
             "NEVER call launch_app(\"cmd.exe\"), \"powershell.exe\", or \"explorer.exe\" to switch windows/tabs or open URLs — use focus_window(app) for open windows (check openWindows) or open_url(url) for websites. " +
             "For web searches (e.g. \"search for greenwashing\"), ALWAYS call open_url with the direct search URL (e.g. open_url(\"https://www.bing.com/search?q=greenwashing\") using + or %20 for spaces) instead of opening a browser, clicking the search bar, typing, and pressing Enter. Only type into an on-page search box if the user explicitly asked to search inside the currently open website or app. " +
             "NEVER click or type into an AI chat box (DeepSeek, ChatGPT, Copilot, Claude, Gemini, Perplexity, or duck.ai) unless the user explicitly asked you to use that assistant — never redirect the user's task into an AI chat. " +
+            "If the user explicitly asks to send or ask 'the ai' / DeepSeek / ChatGPT / Claude / Copilot, type directly into its message box if that tab is already open — do NOT click the already-active tab heading or the New Tab (+) button. " +
+            "Use save_note(note) to keep short in-memory notes for the current goal (max 8 notes, 500 chars each, deduplicated); notes are cleared when the goal ends and are never shown to the Judge, so always put the full final answer in done(summary). " +
             "Search-engine URLs (Google, Bing, DuckDuckGo, Yahoo, Brave) are limited to 2 opens in any 8 seconds: after 2 search opens, do NOT open another search tab — read the current results, scroll, call find_ui(query), or click a link already on the page instead. " +
             "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again. " +
             "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation; never click it unless the user actually asked to finish or submit. " +
@@ -340,6 +343,15 @@ public static class SplashDownLiveTools
                     type = "object",
                     properties = new { seconds = new { type = "number" } },
                     required = Array.Empty<string>()
+                }),
+            new LiveFunctionDeclaration(
+                "save_note",
+                "Save a short note to your in-memory per-goal scratchpad (max 8 notes, 500 chars each). Notes are cleared when the goal ends and are never written to disk.",
+                new
+                {
+                    type = "object",
+                    properties = new { note = new { type = "string" } },
+                    required = new[] { "note" }
                 }),
             new LiveFunctionDeclaration(
                 "system_power",
@@ -723,6 +735,13 @@ public static class SplashDownLiveTools
 
                 seconds = Math.Clamp(seconds, WaitMinSeconds, WaitMaxSeconds);
                 return new LiveToolAction(LiveToolActionKind.Wait, Seconds: seconds);
+            }
+
+            case "save_note":
+            {
+                return TryString(args, "note", out var note)
+                    ? new LiveToolAction(LiveToolActionKind.SaveNote, Text: note)
+                    : Invalid("save_note requires note.");
             }
 
             case "system_power":

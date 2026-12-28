@@ -175,6 +175,21 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsSaveNote()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("save_note", """{"note":"  remembering this  "}"""));
+
+        Assert.Equal(LiveToolActionKind.SaveNote, mapped.Kind);
+        Assert.Equal("remembering this", mapped.Text);
+        Assert.Null(mapped.Intent);
+
+        var invalid = SplashDownLiveTools.MapToolCall(Call("save_note", """{"note":"   "}"""));
+        Assert.Equal(LiveToolActionKind.Invalid, invalid.Kind);
+        Assert.False(string.IsNullOrWhiteSpace(invalid.Error));
+    }
+
+    [Fact]
     public void MapsFocusWindow()
     {
         var focus = SplashDownLiveTools.MapToolCall(Call("focus_window", """{"app":"Stopwatch"}"""));
@@ -369,7 +384,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(24, tools.Count);
+        Assert.Equal(25, tools.Count);
         Assert.Contains(tools, tool => tool.Name == "click_element");
         Assert.Contains(tools, tool => tool.Name == "click_coords");
         Assert.Contains(tools, tool => tool.Name == "click_tag");
@@ -384,6 +399,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "open_file");
         Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "wait");
+        Assert.Contains(tools, tool => tool.Name == "save_note");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "system_power");
         Assert.Contains(tools, tool => tool.Name == "done");
@@ -440,6 +456,11 @@ public class SplashDownLiveToolsTests
         Assert.Contains("For games, you MUST use coordinate clicking", instruction, StringComparison.Ordinal);
         Assert.Contains("use find_ui only for websites, not for games", instruction, StringComparison.Ordinal);
         Assert.Contains("NEVER click or type into an AI chat box", instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "If the user explicitly asks to send or ask 'the ai' / DeepSeek / ChatGPT / Claude / Copilot, type directly into its message box if that tab is already open — do NOT click the already-active tab heading or the New Tab (+) button.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains("save_note(note)", instruction, StringComparison.Ordinal);
         Assert.Contains("limited to 2 opens in any 8 seconds", instruction, StringComparison.Ordinal);
         Assert.Contains(
             "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again.",

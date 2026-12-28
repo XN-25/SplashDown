@@ -77,19 +77,28 @@ public static class UiaSemantics
 
     /// <summary>
     /// Builds one compact state summary in priority order: Disabled wins,
-    /// then TogglePattern On/Off, then ExpandCollapsePattern Expanded/Collapsed,
-    /// then a short Value preview for Edit/ComboBox controls.
+    /// then active TabItem selection, then TogglePattern On/Off, then
+    /// ExpandCollapsePattern Expanded/Collapsed, then a short Value preview for
+    /// Edit/ComboBox controls.
     /// </summary>
     public static string? BuildStateSummary(
         bool isEnabled,
         string? controlType,
         string? toggleState = null,
         string? expandCollapseState = null,
-        string? value = null)
+        string? value = null,
+        bool isSelected = false)
     {
         if (!isEnabled)
         {
             return "Disabled";
+        }
+
+        if (isSelected &&
+            !string.IsNullOrWhiteSpace(controlType) &&
+            controlType.Contains("TabItem", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Selected";
         }
 
         if (!string.IsNullOrWhiteSpace(toggleState))
@@ -557,12 +566,16 @@ public sealed class Win32UiaSource : IUiaSource
             var toggleState = TryRead(() => ReadToggleState(current));
             var expandState = TryRead(() => ReadExpandCollapseState(current));
             var value = ReadValue(current, controlType);
+            var isSelectedTab =
+                controlType.Contains("TabItem", StringComparison.OrdinalIgnoreCase) &&
+                TryReadBool(() => ReadIsSelected(current), fallback: false);
             var stateSummary = UiaSemantics.BuildStateSummary(
                 isEnabled,
                 controlType,
                 toggleState,
                 expandState,
-                value);
+                value,
+                isSelectedTab);
 
             node = new UiaNode
             {
@@ -659,6 +672,26 @@ public sealed class Win32UiaSource : IUiaSource
             }
 
             return null;
+        }
+
+        private static bool ReadIsSelected(System.Windows.Automation.AutomationElement element)
+        {
+            try
+            {
+                if (element.TryGetCurrentPattern(
+                        System.Windows.Automation.SelectionItemPattern.Pattern,
+                        out var pattern) &&
+                    pattern is System.Windows.Automation.SelectionItemPattern selection)
+                {
+                    return selection.Current.IsSelected;
+                }
+            }
+            catch
+            {
+                // SelectionItemPattern unavailable for this control.
+            }
+
+            return false;
         }
 
         private static string? ReadValue(
