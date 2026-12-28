@@ -344,6 +344,50 @@ public class RestBatchingTests
     }
 
     [Fact]
+    public async Task RestRetryAttempt_EnablesThinkingOnSecondAttempt()
+    {
+        var planner = new ScriptedPlanner(call => call == 1
+            ? throw new HttpRequestException("Planner busy.")
+            : new PlannerResponse(Array.Empty<ActionIntent>(), false, "All done."));
+        var harness = new Harness(planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, planner.Calls);
+        Assert.False(planner.Requests[0].EnableThinking);
+        Assert.True(planner.Requests[1].EnableThinking);
+        Assert.Equal("All done.", harness.Hud.LastAnswer);
+    }
+
+    [Fact]
+    public async Task RestAfterFailure_EnablesThinkingOnNextPlanningCall()
+    {
+        var planner = new ScriptedPlanner(call => call <= 2
+            ? Plan(Intent("click_element", "btn-save"))
+            : new PlannerResponse(Array.Empty<ActionIntent>(), false, "All done."));
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2, 0.9, "Still not achieved.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93, 0.9, "Achieved.", WasEvaluated: true));
+        var harness = new Harness(planner, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, planner.Calls);
+        Assert.False(planner.Requests[0].EnableThinking);
+        Assert.False(planner.Requests[1].EnableThinking);
+        Assert.True(planner.Requests[2].EnableThinking);
+        Assert.Equal("All done.", harness.Hud.LastAnswer);
+    }
+
+    [Fact]
     public async Task RestEmptyIntents_WithNoHistory_ReturnsEmptyPlanWithoutJudgeCheck()
     {
         var planner = new ScriptedPlanner(_ =>

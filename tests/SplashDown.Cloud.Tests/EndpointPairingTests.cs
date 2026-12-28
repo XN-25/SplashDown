@@ -8,9 +8,38 @@ public class EndpointPairingTests
     [InlineData("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/models")]
     [InlineData("gemini", "gemma-4-31b-it", "https://generativelanguage.googleapis.com/v1beta/models")]
     [InlineData("groq", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1")]
+    [InlineData("groq", "qwen/qwen3.8-27b", "https://api.groq.com/openai/v1")]
     public void ValidProviderModelHostPairs_AreAccepted(string provider, string model, string baseUrl)
     {
         EndpointPairing.Validate(provider, new ProviderEndpoint(provider, model, baseUrl));
+    }
+
+    [Fact]
+    public void QwenModel_OnGeminiHost_IsRejected()
+    {
+        var ex = Assert.Throws<ArgumentException>(() => EndpointPairing.Validate(
+            "gemini",
+            new ProviderEndpoint(
+                "gemini",
+                EndpointPairing.QwenModel,
+                "https://generativelanguage.googleapis.com/v1beta/models")));
+
+        Assert.Contains("only be sent to provider 'groq'", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QwenModel_OnGroqHost_IsPairedAndVisionCapable()
+    {
+        var adapter = new Adapters.GroqProviderAdapter(
+            new RecordingTransport(TestSupport.PlanJson),
+            new ProviderEndpoint(
+                "groq",
+                EndpointPairing.QwenModel,
+                "https://api.groq.com/openai/v1"),
+            new FakeSecretStore("k"));
+
+        Assert.True(adapter.Capabilities.SupportsImages);
+        Assert.Equal("qwen/qwen3.8-27b", adapter.Model);
     }
 
     [Fact]

@@ -23,6 +23,12 @@ public sealed record PlannerRequest(
     /// empty plan is not reported as a scary failure.
     /// </summary>
     public bool IsDiagnosticPing { get; init; }
+
+    /// <summary>
+    /// Request a light reasoning pass on retries when the provider supports
+    /// reasoning effort (for example Groq Qwen on fallback/retry).
+    /// </summary>
+    public bool EnableThinking { get; init; }
 }
 
 /// <summary>

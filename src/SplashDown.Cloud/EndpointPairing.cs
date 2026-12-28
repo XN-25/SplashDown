@@ -9,6 +9,7 @@ public static class EndpointPairing
 {
     public const string HydrogenModel = "gemini-4-hydrogen";
     public const string GroqModel = "openai/gpt-oss-120b";
+    public const string QwenModel = "qwen/qwen3.8-27b";
 
     private static readonly Dictionary<string, string> Hosts =
         new(StringComparer.OrdinalIgnoreCase)
@@ -83,10 +84,11 @@ public static class EndpointPairing
         }
 
         if (!string.Equals(providerId, "groq", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(model, GroqModel, StringComparison.OrdinalIgnoreCase))
+            (string.Equals(model, GroqModel, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(model, QwenModel, StringComparison.OrdinalIgnoreCase)))
         {
             throw new ArgumentException(
-                $"Groq model '{GroqModel}' can only be sent to provider 'groq'.",
+                $"Groq model '{model}' can only be sent to provider 'groq'.",
                 nameof(endpoint));
         }
 

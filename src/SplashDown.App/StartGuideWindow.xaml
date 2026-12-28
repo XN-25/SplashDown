@@ -851,7 +851,7 @@
                                     </Grid>
                                     <TextBlock
                                         Style="{StaticResource GuideBodyStyle}"
-                                        Text="Fast backup planner when Google is busy." />
+                                        Text="Primary fast fallback &amp; escalation vision planner (qwen/qwen3.8-27b)." />
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />

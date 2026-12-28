@@ -24,6 +24,7 @@ public static class ModelCatalog
             ],
             ["groq"] =
             [
+                "qwen/qwen3.8-27b",
                 "openai/gpt-oss-120b"
             ]
         };

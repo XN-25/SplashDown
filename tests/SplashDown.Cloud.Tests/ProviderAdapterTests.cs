@@ -41,6 +41,117 @@ public class ProviderAdapterTests
     }
 
     [Fact]
+    public async Task Groq_Qwen_DeclaresVision_AttachesOneScreenshot_AndSendsReasoningEffortNone()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroqQwen(transport, new FakeSecretStore("groq-key"));
+        var secondScreenshot = new byte[] { 5, 6, 7, 8 };
+        var request = TestSupport.Request(TestSupport.VideoBytes) with
+        {
+            Screenshots = [TestSupport.ScreenshotBytes, secondScreenshot]
+        };
+
+        var response = await adapter.PlanAsync(request, CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        Assert.True(adapter.Capabilities.SupportsImages);
+        Assert.False(adapter.Capabilities.SupportsVideo);
+        Assert.Equal("qwen/qwen3.8-27b", adapter.Model);
+        var body = transport.LastRequestBody!;
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        Assert.Equal("qwen/qwen3.8-27b", root.GetProperty("model").GetString());
+        Assert.Equal("none", root.GetProperty("reasoning_effort").GetString());
+        var imageParts = root.GetProperty("messages")[1]
+            .GetProperty("content")
+            .EnumerateArray()
+            .Where(part => part.TryGetProperty("type", out var type) &&
+                           type.GetString() == "image_url")
+            .ToList();
+        var image = Assert.Single(imageParts);
+        Assert.Contains(
+            Convert.ToBase64String(TestSupport.ScreenshotBytes),
+            image.GetProperty("image_url").GetProperty("url").GetString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            Convert.ToBase64String(secondScreenshot),
+            body,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            Convert.ToBase64String(TestSupport.VideoBytes),
+            body,
+            StringComparison.Ordinal);
+        Assert.Equal("Bearer groq-key", transport.LastRequest!.Headers["Authorization"]);
+    }
+
+    [Fact]
+    public async Task Groq_Qwen_WithEnableThinking_SendsLowReasoningEffort()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroqQwen(transport, new FakeSecretStore("groq-key"));
+        var request = TestSupport.Request() with { EnableThinking = true };
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        Assert.Equal(
+            "low",
+            document.RootElement.GetProperty("reasoning_effort").GetString());
+    }
+
+    [Fact]
+    public async Task Groq_GptOss_RemainsTextOnly_WithoutReasoningEffort()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroq(transport, new FakeSecretStore("groq-key"));
+        var request = TestSupport.Request() with { EnableThinking = true };
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        Assert.False(adapter.Capabilities.SupportsImages);
+        var body = transport.LastRequestBody!;
+        Assert.DoesNotContain("image_url", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(TestSupport.ScreenshotBytes), body);
+        using var document = JsonDocument.Parse(body);
+        Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Groq_Models_SendResponseFormatWithoutToolsOrToolChoice(bool qwen)
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        GroqProviderAdapter adapter = qwen
+            ? CreateGroqQwen(transport, new FakeSecretStore("groq-key"))
+            : CreateGroq(transport, new FakeSecretStore("groq-key"));
+
+        await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var root = document.RootElement;
+        Assert.True(root.TryGetProperty("response_format", out var responseFormat));
+        Assert.False(root.TryGetProperty("tools", out _));
+        Assert.False(root.TryGetProperty("tool_choice", out _));
+
+        var schema = responseFormat.GetProperty("json_schema").GetProperty("schema");
+        Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+        var required = schema
+            .GetProperty("properties")
+            .GetProperty("intents")
+            .GetProperty("items")
+            .GetProperty("required")
+            .EnumerateArray()
+            .Select(item => item.GetString())
+            .ToArray();
+        Assert.Equal(["actionType", "target", "parameters"], required);
+    }
+
+    [Fact]
     public async Task Gemini_AttachesVideo_AndDeclaresResponseSchema()
     {
         var transport = new RecordingTransport(TestSupport.PlanJson);
@@ -436,6 +547,16 @@ public class ProviderAdapterTests
         return new GroqProviderAdapter(
             transport,
             TestSupport.GroqEndpoint,
+            secretStore ?? new FakeSecretStore("groq-key"));
+    }
+
+    private static GroqProviderAdapter CreateGroqQwen(
+        RecordingTransport transport,
+        FakeSecretStore? secretStore = null)
+    {
+        return new GroqProviderAdapter(
+            transport,
+            TestSupport.GroqQwenEndpoint,
             secretStore ?? new FakeSecretStore("groq-key"));
     }
 }

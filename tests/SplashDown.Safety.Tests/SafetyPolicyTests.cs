@@ -31,6 +31,66 @@ public class SafetyPolicyTests
     }
 
     [Theory]
+    [InlineData("format", "c:", "")]
+    [InlineData("launch_app", "format", "")]
+    [InlineData("click_element", "FORMAT", "")]
+    [InlineData("type_text", "editor", "format c:")]
+    [InlineData("type_text", "editor", "format /q")]
+    [InlineData("type_text", "editor", "format-volume")]
+    public void Evaluate_FormatDiskCommandsAndExactTarget_ReturnBlocked(
+        string actionType,
+        string target,
+        string paramValue)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = actionType,
+            Target = target,
+            Parameters = string.IsNullOrEmpty(paramValue)
+                ? new()
+                : new Dictionary<string, string> { ["cmd"] = paramValue }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Blocked, result.Decision);
+        Assert.Contains("format", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("cbse format")]
+    [InlineData("make it cbse format")]
+    [InlineData("format paragraph")]
+    [InlineData("formatting")]
+    public void Evaluate_FormatAsOrdinaryText_ReturnsAllowed(string text)
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "type_text",
+            Target = "editor",
+            Parameters = new Dictionary<string, string> { ["text"] = text }
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Fact]
+    public void Evaluate_FormatWordInsideTargetPhrase_ReturnsAllowed()
+    {
+        var intent = new ActionIntent
+        {
+            ActionType = "click_element",
+            Target = "Format Paragraph"
+        };
+
+        var result = _policy.Evaluate(intent);
+
+        Assert.Equal(PolicyDecision.Allowed, result.Decision);
+    }
+
+    [Theory]
     [InlineData("delete_file", "delete notes.txt")]
     [InlineData("click_element", "rmdir temp")]
     [InlineData("click_element", "taskkill /IM app.exe")]

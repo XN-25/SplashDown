@@ -99,11 +99,11 @@ public class BootstrapperTests : IDisposable
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
         Assert.True(bootstrapper.IsPlannerAvailable);
         Assert.Equal("groq", planner.Router.ProviderIds[0]);
-        Assert.Equal("openai/gpt-oss-120b", AiProviderCatalog.DefaultModel("groq"));
+        Assert.Equal("qwen/qwen3.8-27b", AiProviderCatalog.DefaultModel("groq"));
     }
 
     [Fact]
-    public void GeminiAndGroqKeys_WithCrossProviderFallback_KeepsGroqAfterGemini()
+    public void GeminiAndGroqKeys_WithCrossProviderFallback_OrdersQwenFirstThenGeminiThenGptOss()
     {
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
@@ -115,12 +115,28 @@ public class BootstrapperTests : IDisposable
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
         Assert.Equal(
-            ["gemini", "gemini", "gemini", "groq"],
+            ["groq", "gemini", "gemini", "gemini", "groq"],
             planner.Router.ProviderIds);
     }
 
     [Fact]
-    public void SelectedProvider_AppearsFirstInFallbackChain()
+    public void GeminiOnlyKey_NoGroqKey_KeepsGeminiFallbackOrder()
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-gemini-test");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("{}"));
+
+        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        Assert.Equal(
+            ["gemini", "gemini", "gemini"],
+            planner.Router.ProviderIds);
+    }
+
+    [Fact]
+    public void SelectedGroq_WithCrossProviderFallback_StillPrioritizesQwenThenGemini()
     {
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
@@ -131,7 +147,9 @@ public class BootstrapperTests : IDisposable
             transport: new FakeTransport("{}"));
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
-        Assert.Equal(["groq", "gemini", "gemini", "gemini"], planner.Router.ProviderIds);
+        Assert.Equal(
+            ["groq", "gemini", "gemini", "gemini", "groq"],
+            planner.Router.ProviderIds);
     }
 
     [Fact]
@@ -159,18 +177,31 @@ public class BootstrapperTests : IDisposable
         var secrets = new FakeProviderSecretStore();
         secrets.Save("gemini", "sk-gemini-test");
         secrets.Save("groq", "sk-groq-test");
-        var settings = NewSettings("groq");
-        settings.Settings.AllowCrossProviderFallback = false;
-        settings.Save();
-        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+        var groqSettings = NewSettings("groq");
+        groqSettings.Settings.AllowCrossProviderFallback = false;
+        groqSettings.Save();
+        var groqBootstrapper = OrchestratorBootstrapper.CreateForTesting(
             secrets,
-            settings,
+            groqSettings,
             transport: new FakeTransport("{}"));
 
-        var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);
+        var groqPlanner = Assert.IsType<CloudPlanner>(groqBootstrapper.CurrentPlanner);
         Assert.All(
-            planner.Router.ProviderIds,
+            groqPlanner.Router.ProviderIds,
             providerId => Assert.Equal("groq", providerId));
+
+        var geminiSettings = NewSettings("gemini");
+        geminiSettings.Settings.AllowCrossProviderFallback = false;
+        geminiSettings.Save();
+        var geminiBootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            geminiSettings,
+            transport: new FakeTransport("{}"));
+
+        var geminiPlanner = Assert.IsType<CloudPlanner>(geminiBootstrapper.CurrentPlanner);
+        Assert.All(
+            geminiPlanner.Router.ProviderIds,
+            providerId => Assert.Equal("gemini", providerId));
     }
 
     [Fact]
@@ -268,6 +299,66 @@ public class BootstrapperTests : IDisposable
         Assert.Equal("sk-existing", oldKey);
     }
 
+    [Theory]
+    [InlineData("gemini", "gsk_test", "That looks like a Groq key (gsk_...), not a Gemini key (AIza...).")]
+    [InlineData("groq", "AIzaTest", "That looks like a Gemini key (AIza...), not a Groq key (gsk_...).")]
+    public void SaveAiSettings_MismatchedKeyPrefix_RejectsWithoutOverwritingStoredKeys(
+        string provider,
+        string enteredKey,
+        string expectedMessage)
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-existing-gemini");
+        secrets.Save("groq", "gsk_existing-groq");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: new FakeTransport("{}"));
+
+        var result = bootstrapper.SaveAiSettings(
+            provider,
+            AiProviderCatalog.DefaultModel(provider),
+            enteredKey);
+
+        Assert.False(result.Success);
+        Assert.Equal(expectedMessage, result.Message);
+        Assert.True(secrets.TryRead("gemini", out var geminiKey));
+        Assert.Equal("sk-existing-gemini", geminiKey);
+        Assert.True(secrets.TryRead("groq", out var groqKey));
+        Assert.Equal("gsk_existing-groq", groqKey);
+    }
+
+    [Theory]
+    [InlineData("gemini", "gsk_test", "That looks like a Groq key (gsk_...), not a Gemini key (AIza...).")]
+    [InlineData("groq", "AIzaTest", "That looks like a Gemini key (AIza...), not a Groq key (gsk_...).")]
+    public async Task TestConnection_MismatchedKeyPrefix_RejectsWithoutCallingTransportOrOverwritingKeys(
+        string provider,
+        string enteredKey,
+        string expectedMessage)
+    {
+        var secrets = new FakeProviderSecretStore();
+        secrets.Save("gemini", "sk-existing-gemini");
+        secrets.Save("groq", "gsk_existing-groq");
+        var transport = new FakeTransport("{}");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings("gemini"),
+            transport: transport);
+
+        var result = await bootstrapper.TestConnectionAsync(
+            provider,
+            AiProviderCatalog.DefaultModel(provider),
+            enteredKey);
+
+        Assert.False(result.Success);
+        Assert.Equal(expectedMessage, result.Message);
+        Assert.Empty(transport.Requests);
+        Assert.True(secrets.TryRead("gemini", out var geminiKey));
+        Assert.Equal("sk-existing-gemini", geminiKey);
+        Assert.True(secrets.TryRead("groq", out var groqKey));
+        Assert.Equal("gsk_existing-groq", groqKey);
+    }
+
     [Fact]
     public async Task TestConnection_Success_UsesSelectedProviderAndReturnsConnected()
     {
@@ -286,6 +377,48 @@ public class BootstrapperTests : IDisposable
         Assert.Contains("reply ok", request.Body, StringComparison.Ordinal);
         Assert.Contains("gemini-test-model", request.Endpoint.ToString(), StringComparison.Ordinal);
         Assert.Equal("sk-typed-key", request.Headers["x-goog-api-key"]);
+    }
+
+    [Theory]
+    [InlineData("gemini", "gemini-3.8-flash", "AIzaTest-key")]
+    [InlineData("groq", "qwen/qwen3.8-27b", "gsk_test-key")]
+    public async Task TestConnection_BothProviders_SucceedWithFastThinkingAndStrictPayload(
+        string provider,
+        string model,
+        string apiKey)
+    {
+        var secrets = new FakeProviderSecretStore();
+        var transport = new FakeTransport("""{"intents":[]}""");
+        var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
+            secrets,
+            NewSettings(provider),
+            transport: transport);
+
+        var result = await bootstrapper.TestConnectionAsync(provider, model, apiKey);
+
+        Assert.True(result.Success);
+        Assert.Equal("Connected.", result.Message);
+        var request = Assert.Single(transport.Requests);
+        Assert.Contains("reply ok", request.Body, StringComparison.Ordinal);
+        using var document = System.Text.Json.JsonDocument.Parse(request.Body);
+        var root = document.RootElement;
+        if (provider == "gemini")
+        {
+            Assert.Equal(
+                "low",
+                root.GetProperty("generationConfig")
+                    .GetProperty("thinkingConfig")
+                    .GetProperty("thinkingLevel")
+                    .GetString());
+            Assert.Equal(apiKey, request.Headers["x-goog-api-key"]);
+        }
+        else
+        {
+            Assert.True(root.TryGetProperty("response_format", out _));
+            Assert.False(root.TryGetProperty("tools", out _));
+            Assert.False(root.TryGetProperty("tool_choice", out _));
+            Assert.Equal($"Bearer {apiKey}", request.Headers["Authorization"]);
+        }
     }
 
     [Fact]

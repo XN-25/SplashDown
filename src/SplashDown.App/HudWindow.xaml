@@ -852,7 +852,7 @@
                                             HorizontalAlignment="Stretch"
                                             SelectionChanged="AiProviderComboBox_SelectionChanged">
                                             <ComboBoxItem Content="Gemini (Required)" Tag="gemini" />
-                                            <ComboBoxItem Content="Groq (Optional &#xB7; Recommended)" Tag="groq" />
+                                            <ComboBoxItem Content="Groq (Optional &#xB7; Fast Fallback &#xB7; qwen/qwen3.8-27b)" Tag="groq" />
                                         </ComboBox>
                                     </Grid>
                                     <Grid ColumnSpacing="8">

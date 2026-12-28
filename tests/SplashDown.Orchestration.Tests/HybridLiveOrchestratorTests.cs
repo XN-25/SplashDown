@@ -4287,7 +4287,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_SameHostThrottle_AllowsFirstOpen_BlocksSecondWithin15s_AllowsAfter15s()
+    public async Task LiveGoal_SameHostThrottle_AllowsFirstOpen_BlocksSecondWithin60s_AllowsAfter60s()
     {
         var start = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var executedUrls = new List<string>();
@@ -4308,11 +4308,11 @@ public class HybridLiveOrchestratorTests
             receiveCount++;
             if (receiveCount == 2)
             {
-                harness.Now = start.AddSeconds(5);
+                harness.Now = start.AddSeconds(59);
             }
             else if (receiveCount == 3)
             {
-                harness.Now = start.AddSeconds(16);
+                harness.Now = start.AddSeconds(61);
             }
         };
         var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
@@ -4342,7 +4342,7 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains(
-                "[guard] same-host-throttle blocked host=mail.google.com window=15s url=\"https://mail.google.com/mail/u/0/#inbox?compose=new\"",
+                "[guard] same-host-throttle blocked host=mail.google.com window=60s url=\"https://mail.google.com/mail/u/0/#inbox?compose=new\"",
                 StringComparison.Ordinal));
     }
 

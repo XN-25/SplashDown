@@ -33,7 +33,7 @@ public class ProviderFallbackTests : IDisposable
     }
 
     [Fact]
-    public async Task GeminiExhausted_CrossProviderFallback_ReachesGroqWhenGroundingExists()
+    public async Task GeminiExhausted_CrossProviderFallback_UsesQwenFirstThenGeminiThenGptOss()
     {
         var secrets = new FakeSecrets();
         secrets.Save("gemini", "gemini-key");
@@ -42,7 +42,7 @@ public class ProviderFallbackTests : IDisposable
         settings.Settings.SelectedProvider = "gemini";
         settings.Settings.AllowCrossProviderFallback = true;
         settings.Save();
-        var transport = new SequencedTransport(failuresBeforeSuccess: 3);
+        var transport = new SequencedTransport(failuresBeforeSuccess: 4);
         var runLog = new FileRunLog(Path.Combine(_directory, "logs"));
         var bootstrapper = OrchestratorBootstrapper.CreateForTesting(
             secrets,
@@ -67,25 +67,48 @@ public class ProviderFallbackTests : IDisposable
                 null),
             CancellationToken.None);
 
-        Assert.Equal(4, transport.Requests.Count);
-        Assert.Contains("gemini-3.8-flash", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
-        Assert.Contains("gemini-3.5-flash-lite", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
-        Assert.Contains("gemma-4-31b-it", transport.Requests[2].Endpoint.AbsoluteUri, StringComparison.Ordinal);
-        Assert.Contains("api.groq.com", transport.Requests[3].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Equal(5, transport.Requests.Count);
+        Assert.Contains("api.groq.com", transport.Requests[0].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains(
+            "\"model\":\"qwen/qwen3.8-27b\"",
+            transport.Requests[0].Body,
+            StringComparison.Ordinal);
+        Assert.Equal("none", ReasoningEffort(transport.Requests[0].Body));
+        Assert.Contains("gemini-3.8-flash", transport.Requests[1].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("gemini-3.5-flash-lite", transport.Requests[2].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("gemma-4-31b-it", transport.Requests[3].Endpoint.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("api.groq.com", transport.Requests[4].Endpoint.AbsoluteUri, StringComparison.Ordinal);
         Assert.Contains(
             "\"model\":\"openai/gpt-oss-120b\"",
-            transport.Requests[3].Body,
+            transport.Requests[4].Body,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("image_url", transport.Requests[4].Body, StringComparison.Ordinal);
 
         var tail = runLog.ReadTail(100);
         Assert.Contains(
+            "hop groq/qwen/qwen3.8-27b -> gemini/gemini-3.8-flash reason=429",
+            tail,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "hop gemini/gemini-3.8-flash -> gemini/gemini-3.5-flash-lite reason=429",
+            tail,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "hop gemini/gemini-3.5-flash-lite -> gemini/gemma-4-31b-it reason=429",
             tail,
             StringComparison.Ordinal);
         Assert.Contains(
             "hop gemini/gemma-4-31b-it -> groq/openai/gpt-oss-120b reason=429",
             tail,
             StringComparison.Ordinal);
+    }
+
+    private static string? ReasoningEffort(string body)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(body);
+        return document.RootElement.TryGetProperty("reasoning_effort", out var effort)
+            ? effort.GetString()
+            : null;
     }
 
     [Fact]

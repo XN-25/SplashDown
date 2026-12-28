@@ -17,7 +17,7 @@ public class ModelCatalogTests
     }
 
     [Theory]
-    [InlineData("groq", "openai/gpt-oss-120b")]
+    [InlineData("groq", "qwen/qwen3.8-27b")]
     public void EveryProvider_HasFreeModels_AndDefaultIsFirst(string providerId, string expectedDefault)
     {
         var models = ModelCatalog.ModelsFor(providerId);
@@ -25,6 +25,15 @@ public class ModelCatalogTests
         Assert.NotEmpty(models);
         Assert.Equal(expectedDefault, ModelCatalog.DefaultModel(providerId));
         Assert.Equal(expectedDefault, models[0]);
+    }
+
+    [Fact]
+    public void Groq_Models_AreOrderedQwenFirstThenGptOss()
+    {
+        Assert.Equal(
+            ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
+            ModelCatalog.ModelsFor("groq"));
+        Assert.Equal("qwen/qwen3.8-27b", ModelCatalog.DefaultModel("groq"));
     }
 
     [Fact]

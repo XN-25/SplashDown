@@ -79,7 +79,20 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
         }
     }
 
-    private object BuildRequestBody(PlannerRequest request)
+    /// <summary>Hard cap on screenshots attached to one request.</summary>
+    protected virtual int MaxScreenshots => int.MaxValue;
+
+    /// <summary>
+    /// Hook for provider/model-specific request fields (for example Groq's
+    /// Qwen reasoning effort). Default leaves the OpenAI-compatible body intact.
+    /// </summary>
+    protected virtual void AddExtraRequestFields(
+        IDictionary<string, object> body,
+        PlannerRequest request)
+    {
+    }
+
+    private Dictionary<string, object> BuildRequestBody(PlannerRequest request)
     {
         var content = new List<object>
         {
@@ -88,7 +101,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
 
         if (Capabilities.SupportsImages)
         {
-            foreach (var screenshot in request.Screenshots)
+            foreach (var screenshot in request.Screenshots.Take(MaxScreenshots))
             {
                 var mimeType = ScreenshotCompressor.DetectMimeType(screenshot, "image/png");
                 content.Add(new
@@ -101,15 +114,15 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
 
         var schema = BuildPlanSchema();
 
-        return new
+        var body = new Dictionary<string, object>
         {
-            model = Endpoint.Model,
-            messages = new object[]
+            ["model"] = Endpoint.Model,
+            ["messages"] = new object[]
             {
                 new { role = "system", content = SystemInstructions },
                 new { role = "user", content }
             },
-            tools = new object[]
+            ["tools"] = new object[]
             {
                 new
                 {
@@ -123,12 +136,12 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
                     }
                 }
             },
-            tool_choice = new
+            ["tool_choice"] = new
             {
                 type = "function",
                 function = new { name = FunctionName }
             },
-            response_format = new
+            ["response_format"] = new
             {
                 type = "json_schema",
                 json_schema = new
@@ -138,8 +151,10 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
                     schema
                 }
             },
-            temperature = 0
+            ["temperature"] = 0
         };
+        AddExtraRequestFields(body, request);
+        return body;
     }
 
     private static object BuildPlanSchema()
@@ -176,7 +191,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
                                 }
                             }
                         },
-                        required = new[] { "actionType", "target" },
+                        required = new[] { "actionType", "target", "parameters" },
                         additionalProperties = false
                     }
                 }

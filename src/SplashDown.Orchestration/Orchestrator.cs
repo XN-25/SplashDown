@@ -79,7 +79,7 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveJudgeRejections = 2;
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
-    private const int SameHostThrottleWindowSeconds = 15;
+    private const int SameHostThrottleWindowSeconds = 60;
     private const double WhitespaceClickSnapRadiusPixels = 18d;
     private const string LivePlainTextNudge =
         "Tool step completed. Inspect the new screenshot and updated tags: either call the next tool (such as type_into_tag/type_text) OR call done(summary) if the entire goal is visibly complete.";
@@ -3909,6 +3909,7 @@ public sealed class Orchestrator : IOrchestrator
                     groundings,
                     planningFrame,
                     history,
+                    restFailures,
                     ct)
                 .ConfigureAwait(false);
             if (planned is null)
@@ -5441,6 +5442,7 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
         IReadOnlyList<string>? history,
+        int restFailures,
         CancellationToken ct)
     {
         for (var attempt = 1; attempt <= MaxPlannerAttempts; attempt++)
@@ -5464,7 +5466,13 @@ public sealed class Orchestrator : IOrchestrator
 
             try
             {
-                var outcome = await PlanAsync(command, grounding, before, history, attemptCts.Token)
+                var outcome = await PlanAsync(
+                        command,
+                        grounding,
+                        before,
+                        history,
+                        attemptCts.Token,
+                        enableThinking: restFailures > 0 || attempt > 1)
                     .ConfigureAwait(false);
 
                 if (outcome.AnswerText is { } answer)
@@ -5573,7 +5581,8 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<UIElement>? grounding,
         CapturedFrame before,
         IReadOnlyList<string>? history,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool enableThinking = false)
     {
         var context = grounding?.ToList() ?? new List<UIElement>();
 
@@ -5588,7 +5597,8 @@ public sealed class Orchestrator : IOrchestrator
                 new[] { before.PngBytes },
                 null)
             {
-                History = history ?? Array.Empty<string>()
+                History = history ?? Array.Empty<string>(),
+                EnableThinking = enableThinking
             };
             var response = await detailed.PlanDetailedAsync(request, ct).ConfigureAwait(false);
             return new PlanOutcome(

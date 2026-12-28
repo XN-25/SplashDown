@@ -105,7 +105,11 @@ public class PersistenceTests : IDisposable
             explicitApiKey: "sk-explicit-fallback",
             transport: transport);
 
-        Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", savedKey).Success);
+        Assert.True(bootstrapper.SaveAiSettings(
+            "groq",
+            "openai/gpt-oss-120b",
+            savedKey,
+            allowCrossProviderFallback: false).Success);
         Assert.True(bootstrapper.SaveAiSettings("groq", "openai/gpt-oss-120b", string.Empty).Success);
 
         var planner = Assert.IsType<CloudPlanner>(bootstrapper.CurrentPlanner);

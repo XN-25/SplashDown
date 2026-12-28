@@ -6,15 +6,23 @@ namespace SplashDown.Safety;
 
 public partial class SafetyPolicy : ISafetyPolicy
 {
+    private const string FormatKeyword = "format";
+
     private static readonly string[] BlockedKeywords =
     [
-        "format",
         "diskpart",
         "shutdown",
         "reg delete",
         "drop database",
         "rm -rf"
     ];
+
+    // "format" is a common word ("cbse format", "format paragraph",
+    // "formatting"). Only actual disk-format commands, format executable/script
+    // names, or an exact "format" target/action stay catastrophic.
+    private static readonly Regex FormatCommandRegex = new(
+        @"\bformat(?:\s+[a-z]:|\s+/|-volume\b|\.(?:exe|com|bat|cmd|ps1|vbs|scr|lnk)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly string[] ConfirmationKeywords =
     [
@@ -151,18 +159,17 @@ public partial class SafetyPolicy : ISafetyPolicy
 
         // 1. Blocked keywords. Conservative substring scan across every field,
         // including ActionType: a blocked action must fail closed.
+        if (string.Equals(intent.ActionType?.Trim(), FormatKeyword, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(intent.Target?.Trim(), FormatKeyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return BlockedKeyword(FormatKeyword);
+        }
+
         foreach (var value in GetSearchableStrings(intent, includeActionType: true))
         {
-            foreach (var keyword in BlockedKeywords)
+            if (TryFindBlockedKeyword(value, out var keyword))
             {
-                if (value.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new PolicyResult
-                    {
-                        Decision = PolicyDecision.Blocked,
-                        Reason = $"Blocked due to prohibited keyword '{keyword}'."
-                    };
-                }
+                return BlockedKeyword(keyword);
             }
         }
 
@@ -170,16 +177,13 @@ public partial class SafetyPolicy : ISafetyPolicy
         // when the intent target is an opaque id like "uia-12".
         if (!string.IsNullOrWhiteSpace(resolvedTargetName))
         {
-            foreach (var keyword in BlockedKeywords)
+            if (TryFindBlockedKeyword(resolvedTargetName, out var keyword))
             {
-                if (resolvedTargetName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return new PolicyResult
                 {
-                    return new PolicyResult
-                    {
-                        Decision = PolicyDecision.Blocked,
-                        Reason = $"Blocked due to prohibited keyword '{keyword}' in '{resolvedTargetName}'."
-                    };
-                }
+                    Decision = PolicyDecision.Blocked,
+                    Reason = $"Blocked due to prohibited keyword '{keyword}' in '{resolvedTargetName}'."
+                };
             }
         }
 
@@ -399,6 +403,12 @@ public partial class SafetyPolicy : ISafetyPolicy
                 keyword = candidate;
                 return true;
             }
+        }
+
+        if (FormatCommandRegex.IsMatch(value))
+        {
+            keyword = FormatKeyword;
+            return true;
         }
 
         return false;

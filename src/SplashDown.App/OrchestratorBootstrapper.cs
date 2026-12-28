@@ -196,6 +196,28 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
     private const string ConnectedMessage = "Connected.";
     private const string ConnectionFailedMessage = "Couldn't connect. Check the key/provider.";
 
+    private static string? ProviderKeyMismatchMessage(string provider, string? trimmedKey)
+    {
+        if (string.IsNullOrWhiteSpace(trimmedKey))
+        {
+            return null;
+        }
+
+        if (string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase) &&
+            trimmedKey.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
+        {
+            return "That looks like a Groq key (gsk_...), not a Gemini key (AIza...).";
+        }
+
+        if (string.Equals(provider, AiProviderCatalog.Groq, StringComparison.OrdinalIgnoreCase) &&
+            trimmedKey.StartsWith("AIza", StringComparison.OrdinalIgnoreCase))
+        {
+            return "That looks like a Gemini key (AIza...), not a Groq key (gsk_...).";
+        }
+
+        return null;
+    }
+
     private readonly IOrchestrator? _inner;
     private readonly SwitchablePlanner _planner;
     private readonly IProviderSecretStore _secretStore;
@@ -642,6 +664,13 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         }
 
         var trimmedKey = apiKey?.Trim();
+        var keyMismatch = ProviderKeyMismatchMessage(provider, trimmedKey);
+        if (keyMismatch is not null)
+        {
+            _runLog.Log("settings", $"save rejected provider={provider} reason=key-prefix-mismatch");
+            return new AiSaveResult(false, IsPlannerAvailable, keyMismatch);
+        }
+
         _runLog.RegisterSecret(trimmedKey);
 
         var hasExistingKey = false;
@@ -718,6 +747,13 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
         var provider = AiProviderCatalog.Normalize(providerId);
         var key = apiKey?.Trim();
+        var keyMismatch = ProviderKeyMismatchMessage(provider, key);
+        if (keyMismatch is not null)
+        {
+            _runLog.Log("test", $"provider={provider} rejected reason=key-prefix-mismatch");
+            return new AiTestResult(false, keyMismatch);
+        }
+
         _runLog.RegisterSecret(key);
         if (string.IsNullOrWhiteSpace(key))
         {
@@ -730,6 +766,12 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
 
             key = storedKey!.Trim();
             _runLog.RegisterSecret(key);
+            var storedKeyMismatch = ProviderKeyMismatchMessage(provider, key);
+            if (storedKeyMismatch is not null)
+            {
+                _runLog.Log("test", $"provider={provider} rejected reason=key-prefix-mismatch");
+                return new AiTestResult(false, storedKeyMismatch);
+            }
         }
 
         var model = modelId?.Trim() ?? string.Empty;
@@ -745,13 +787,17 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                             new HttpClient { Timeout = TimeSpan.FromSeconds(20) },
                             _runLog);
         var tracking = new TrackingTransport(transport);
+        var pingThinkingLevel =
+            string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase)
+                ? "low"
+                : _settingsStore.Settings.ThinkingLevel;
         var adapter = CreateAdapter(
             provider,
             tracking,
             BuildEndpoint(provider, model),
             new StaticSecretStore(key),
             _runLog,
-            _settingsStore.Settings.ThinkingLevel);
+            pingThinkingLevel);
 
         try
         {
@@ -798,14 +844,27 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var allowCrossProvider = settings.AllowCrossProviderFallback;
 
         var hasUsableKey = false;
+        var hasGroqKey = false;
         foreach (var provider in ModelCatalog.ProviderIds)
         {
             if (secretStore.TryRead(provider, out var stored) &&
                 !string.IsNullOrWhiteSpace(stored))
             {
                 hasUsableKey = true;
+                if (string.Equals(provider, AiProviderCatalog.Groq, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasGroqKey = true;
+                }
+
                 runLog.RegisterSecret(stored);
             }
+        }
+
+        if (!hasGroqKey &&
+            explicitKey is not null &&
+            string.Equals(selected, AiProviderCatalog.Groq, StringComparison.OrdinalIgnoreCase))
+        {
+            hasGroqKey = true;
         }
 
         if (!hasUsableKey && explicitKey is null)
@@ -821,45 +880,33 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         var adapters = new List<IProviderAdapter>();
         var adapterSummary = new List<string>();
 
-        // Uniform chain for every selection: the selected provider's FREE
-        // models first, then every other keyed provider's free models. The
-        // router fails over on 429/5xx/timeout and no paid id can enter this
-        // chain because it only reads ModelCatalog.
-        var providerOrder = new List<string> { selected };
-        foreach (var provider in ModelCatalog.ProviderIds)
+        ISecretStore? ResolveKeyStore(string providerId)
         {
-            if (!providerOrder.Contains(provider, StringComparer.OrdinalIgnoreCase))
-            {
-                providerOrder.Add(provider);
-            }
-        }
-
-        if (!allowCrossProvider)
-        {
-            providerOrder = new List<string> { selected };
-        }
-
-        foreach (var providerId in providerOrder)
-        {
-            ISecretStore keyStore;
             if (secretStore.TryRead(providerId, out var candidate) &&
                 !string.IsNullOrWhiteSpace(candidate))
             {
-                keyStore = new ProviderScopedSecretStore(secretStore, providerId);
                 runLog.RegisterSecret(candidate);
-            }
-            else if (providerId == selected && explicitKey is not null)
-            {
-                keyStore = new StaticSecretStore(explicitKey);
-            }
-            else
-            {
-                continue;
+                return new ProviderScopedSecretStore(secretStore, providerId);
             }
 
-            foreach (var freeModel in FreeModelsInOrder(
-                         providerId,
-                         settings.GetModelId(providerId)))
+            if (string.Equals(providerId, selected, StringComparison.OrdinalIgnoreCase) &&
+                explicitKey is not null)
+            {
+                return new StaticSecretStore(explicitKey);
+            }
+
+            return null;
+        }
+
+        void AddModelsForProvider(string providerId, IEnumerable<string> models)
+        {
+            var keyStore = ResolveKeyStore(providerId);
+            if (keyStore is null)
+            {
+                return;
+            }
+
+            foreach (var freeModel in models)
             {
                 adapters.Add(
                     CreateAdapter(
@@ -870,6 +917,57 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
                         runLog,
                         settings.ThinkingLevel));
                 adapterSummary.Add($"{providerId}:{freeModel}");
+            }
+        }
+
+        if (allowCrossProvider && hasGroqKey)
+        {
+            // When Groq is keyed, Qwen vision is the fast first fallback and
+            // consult_planner escalation target, followed by Gemini's vision
+            // chain, with text-only gpt-oss last.
+            var groqModels = FreeModelsInOrder(
+                AiProviderCatalog.Groq,
+                settings.GetModelId(AiProviderCatalog.Groq));
+            var qwenModel = groqModels.FirstOrDefault(model =>
+                string.Equals(model, EndpointPairing.QwenModel, StringComparison.OrdinalIgnoreCase));
+            if (qwenModel is not null)
+            {
+                AddModelsForProvider(AiProviderCatalog.Groq, [qwenModel]);
+            }
+
+            AddModelsForProvider(
+                AiProviderCatalog.Gemini,
+                FreeModelsInOrder(AiProviderCatalog.Gemini, settings.GetModelId(AiProviderCatalog.Gemini)));
+
+            AddModelsForProvider(
+                AiProviderCatalog.Groq,
+                groqModels.Where(model =>
+                    !string.Equals(model, qwenModel, StringComparison.OrdinalIgnoreCase)));
+        }
+        else
+        {
+            // No keyed Groq fallback: preserve the exact existing order
+            // (selected provider's free models first, then other keyed
+            // providers), or only the selected provider when fallback is off.
+            var providerOrder = new List<string> { selected };
+            foreach (var provider in ModelCatalog.ProviderIds)
+            {
+                if (!providerOrder.Contains(provider, StringComparer.OrdinalIgnoreCase))
+                {
+                    providerOrder.Add(provider);
+                }
+            }
+
+            if (!allowCrossProvider)
+            {
+                providerOrder = new List<string> { selected };
+            }
+
+            foreach (var providerId in providerOrder)
+            {
+                AddModelsForProvider(
+                    providerId,
+                    FreeModelsInOrder(providerId, settings.GetModelId(providerId)));
             }
         }
 

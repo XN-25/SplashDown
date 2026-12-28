@@ -15,7 +15,7 @@ public sealed class ProviderConfig
     private static readonly ProviderEndpoint[] DefaultProviders =
     [
         new("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
-        new("groq", "openai/gpt-oss-120b", "https://api.groq.com/openai/v1")
+        new("groq", "qwen/qwen3.8-27b", "https://api.groq.com/openai/v1")
     ];
 
     public static ProviderConfig Default { get; } = new();

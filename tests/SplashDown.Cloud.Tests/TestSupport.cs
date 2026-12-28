@@ -12,6 +12,9 @@ internal static class TestSupport
     public static readonly ProviderEndpoint GroqEndpoint =
         new("groq", EndpointPairing.GroqModel, "https://api.groq.com/openai/v1");
 
+    public static readonly ProviderEndpoint GroqQwenEndpoint =
+        new("groq", EndpointPairing.QwenModel, "https://api.groq.com/openai/v1");
+
     public static readonly byte[] ScreenshotBytes =
         [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];
 

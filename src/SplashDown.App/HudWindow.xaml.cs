@@ -1289,6 +1289,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        if (AiApiKeyPasswordBox is not null)
+        {
+            AiApiKeyPasswordBox.Password = string.Empty;
+        }
+
         var provider = SelectedProviderFromCombo();
         if (provider is not null)
         {
@@ -1373,7 +1378,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 var label = id switch
                 {
                     AiProviderCatalog.Gemini => "Gemini (Required)",
-                    AiProviderCatalog.Groq => "Groq (Optional \u00B7 Recommended)",
+                    AiProviderCatalog.Groq => "Groq (Optional \u00B7 Fast Fallback \u00B7 qwen/qwen3.8-27b)",
                     _ => name
                 };
                 comboItem.Content = HasStoredKey(id)
@@ -1401,7 +1406,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             AiKeyStatusText.Text = hasKey
                 ? "Key saved."
-                : "Optional backup (Recommended for UI-text steps). No key saved.";
+                : "Optional primary fast fallback & escalation vision planner (qwen/qwen3.8-27b). No key saved.";
         }
         else
         {

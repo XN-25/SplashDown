@@ -15,7 +15,7 @@ public class DefaultModelTests
     }
 
     [Theory]
-    [InlineData("groq", "openai/gpt-oss-120b")]
+    [InlineData("groq", "qwen/qwen3.8-27b")]
     public void EveryProvider_HasCatalogDefaultModel(string providerId, string expected)
     {
         Assert.Equal(expected, AiProviderCatalog.DefaultModel(providerId));
@@ -41,7 +41,7 @@ public class DefaultModelTests
             var loaded = new SettingsStore(path).Load();
 
             Assert.Equal("gemini-3.8-flash", loaded.GetModelId("gemini"));
-            Assert.Equal("openai/gpt-oss-120b", loaded.GetModelId("groq"));
+            Assert.Equal("qwen/qwen3.8-27b", loaded.GetModelId("groq"));
             Assert.True(loaded.ModelIds.ContainsKey("gemini"));
             Assert.True(loaded.ModelIds.ContainsKey("groq"));
             Assert.False(loaded.ModelIds.ContainsKey("openrouter"));

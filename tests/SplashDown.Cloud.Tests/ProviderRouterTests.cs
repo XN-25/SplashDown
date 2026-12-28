@@ -1,3 +1,4 @@
+using SplashDown.Cloud.Adapters;
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 
@@ -259,6 +260,54 @@ public class ProviderRouterTests
         Assert.Empty(sent.Screenshots);
         Assert.Null(sent.VideoClip);
         Assert.Single(sent.Grounding);
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_RoutesScreenshotsToQwen_AndStripsThemForGptOssFallback()
+    {
+        var qwenTransport = new RecordingTransport(new HttpRequestException("qwen busy"));
+        var gptTransport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var qwen = new GroqProviderAdapter(
+            qwenTransport,
+            TestSupport.GroqQwenEndpoint,
+            new FakeSecretStore("groq-key"));
+        var gpt = new GroqProviderAdapter(
+            gptTransport,
+            TestSupport.GroqEndpoint,
+            new FakeSecretStore("groq-key"));
+        var router = new ProviderRouter(new IProviderAdapter[] { qwen, gpt });
+
+        var response = await router.PlanDetailedAsync(
+            TestSupport.Request(TestSupport.VideoBytes),
+            CancellationToken.None);
+
+        Assert.Single(response.Intents);
+        var qwenBody = Assert.Single(qwenTransport.Requests).Body;
+        Assert.Contains("image_url", qwenBody, StringComparison.Ordinal);
+        using (var document = System.Text.Json.JsonDocument.Parse(qwenBody))
+        {
+            var imageUrl = document.RootElement
+                .GetProperty("messages")[1]
+                .GetProperty("content")
+                .EnumerateArray()
+                .Single(part => part.GetProperty("type").GetString() == "image_url")
+                .GetProperty("image_url")
+                .GetProperty("url")
+                .GetString()!;
+            Assert.Contains(
+                Convert.ToBase64String(TestSupport.ScreenshotBytes),
+                imageUrl,
+                StringComparison.Ordinal);
+        }
+
+        var gptBody = Assert.Single(gptTransport.Requests).Body;
+        Assert.DoesNotContain("image_url", gptBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            Convert.ToBase64String(TestSupport.ScreenshotBytes),
+            gptBody,
+            StringComparison.Ordinal);
+        Assert.Contains("Submit", gptBody, StringComparison.Ordinal);
     }
 
     [Fact]
