@@ -817,14 +817,12 @@
                                             Grid.Column="1"
                                             Padding="7,2"
                                             VerticalAlignment="Center"
-                                            Background="Transparent"
-                                            BorderBrush="{ThemeResource HudHairline}"
-                                            BorderThickness="1"
+                                            Background="{ThemeResource HudAccentBlue}"
                                             CornerRadius="8">
                                             <TextBlock
-                                                Foreground="{ThemeResource HudTextSecondary}"
+                                                Foreground="{ThemeResource HudAccentForeground}"
                                                 Style="{StaticResource GuidePillTextStyle}"
-                                                Text="Optional &#xB7; Recommended" />
+                                                Text="Required" />
                                         </Border>
                                         <Border
                                             x:Name="GroqSavedPill"
@@ -851,7 +849,28 @@
                                     </Grid>
                                     <TextBlock
                                         Style="{StaticResource GuideBodyStyle}"
-                                        Text="Primary fast fallback &amp; escalation vision planner (qwen/qwen3.8-27b)." />
+                                        Text="Required for the best, fastest experience &#x2014; powers instant fallback &amp; escalation when Google is busy." />
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon
+                                            Grid.Column="0"
+                                            Margin="0,2,0,0"
+                                            VerticalAlignment="Top"
+                                            FontFamily="Segoe MDL2 Assets"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource HudAccentBlue}"
+                                            Glyph="&#xE946;" />
+                                        <TextBlock
+                                            Grid.Column="1"
+                                            FontFamily="Segoe UI Variable"
+                                            FontSize="11"
+                                            Foreground="{ThemeResource HudTextSecondary}"
+                                            TextWrapping="Wrap"
+                                            Text="Tip: Sign in to Groq using 'Continue with Google' (or GitHub) &#x2014; email-only signup can fail with 'doesn't belong to any org'." />
+                                    </Grid>
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />

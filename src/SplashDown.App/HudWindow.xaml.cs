@@ -288,7 +288,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     public void InitializeKeyPresence(Func<string, bool>? hasKey)
     {
         _hasKey = hasKey;
-        UpdateProviderKeyIndicators();
+        ApplySettingsToUi();
         if (SelectedProviderFromCombo() is { } provider)
         {
             UpdateAiKeyStatus(provider);
@@ -996,12 +996,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
         UpdateProviderKeyIndicators();
         SelectProviderInCombo(provider);
-        LoadModelChoices(provider);
         LoadThinkingChoices(provider);
-        if (AiCrossProviderFallbackToggle is not null)
-        {
-            AiCrossProviderFallbackToggle.IsOn = _settings.AllowCrossProviderFallback;
-        }
 
         AiApiKeyPasswordBox.Password = string.Empty;
         AiConnectionResultText.Text = string.Empty;
@@ -1297,45 +1292,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var provider = SelectedProviderFromCombo();
         if (provider is not null)
         {
-            LoadModelChoices(provider);
             LoadThinkingChoices(provider);
             UpdateAiKeyStatus(provider);
         }
 
         AiConnectionResultText.Text = string.Empty;
         AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
-    }
-
-    /// <summary>
-    /// Reloads the editable model combo for the provider and selects the saved
-    /// model (or the catalog default). A saved custom id stays as typed text.
-    /// </summary>
-    private void LoadModelChoices(string provider)
-    {
-        if (AiModelComboBox is null)
-        {
-            return;
-        }
-
-        var models = ModelCatalog.ModelsFor(provider).ToList();
-        AiModelComboBox.ItemsSource = models;
-
-        var saved = _settings.GetModelId(provider);
-        if (string.IsNullOrWhiteSpace(saved))
-        {
-            saved = ModelCatalog.DefaultModel(provider);
-        }
-
-        if (!string.IsNullOrWhiteSpace(saved) &&
-            models.Contains(saved, StringComparer.Ordinal))
-        {
-            AiModelComboBox.SelectedItem = saved;
-        }
-        else
-        {
-            AiModelComboBox.SelectedItem = null;
-            AiModelComboBox.Text = saved;
-        }
     }
 
     /// <summary>
@@ -1378,7 +1340,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 var label = id switch
                 {
                     AiProviderCatalog.Gemini => "Gemini (Required)",
-                    AiProviderCatalog.Groq => "Groq (Optional \u00B7 Fast Fallback \u00B7 qwen/qwen3.8-27b)",
+                    AiProviderCatalog.Groq => "Groq (Required)",
                     _ => name
                 };
                 comboItem.Content = HasStoredKey(id)
@@ -1406,7 +1368,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             AiKeyStatusText.Text = hasKey
                 ? "Key saved."
-                : "Optional primary fast fallback & escalation vision planner (qwen/qwen3.8-27b). No key saved.";
+                : "Required for instant fallback & escalation when Google is busy. No key saved.";
         }
         else
         {
@@ -1472,11 +1434,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private void AiSaveButton_Click(object sender, RoutedEventArgs e)
     {
         var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
-        var model = (AiModelComboBox.Text ?? string.Empty).Trim();
+        var model = ModelCatalog.DefaultModel(provider);
         var thinking = AiThinkingRow?.Visibility == Visibility.Visible
             ? AiThinkingComboBox.SelectedItem as string
             : null;
-        var allowBackup = AiCrossProviderFallbackToggle?.IsOn;
         var apiKey = AiApiKeyPasswordBox.Password;
         var handler = AiSaveRequested;
 
@@ -1489,7 +1450,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                result = handler(provider, model, apiKey, thinking, allowBackup);
+                // Cross-provider backup is compulsory in the UI.
+                result = handler(provider, model, apiKey, thinking, true);
             }
             catch (Exception ex)
             {
@@ -1505,13 +1467,22 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         AiApiKeyPasswordBox.Password = string.Empty;
-        var needsGeminiReminder =
+        var missingGemini =
             !string.Equals(provider, AiProviderCatalog.Gemini, StringComparison.OrdinalIgnoreCase) &&
             !HasStoredKey(AiProviderCatalog.Gemini);
-        if (needsGeminiReminder)
+        var missingGroq =
+            !string.Equals(provider, AiProviderCatalog.Groq, StringComparison.OrdinalIgnoreCase) &&
+            !HasStoredKey(AiProviderCatalog.Groq);
+        if (missingGemini)
         {
             AiConnectionResultText.Text =
                 "Saved. Add a Gemini key too for Live voice & visual verification.";
+            AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
+        }
+        else if (missingGroq)
+        {
+            AiConnectionResultText.Text =
+                "Saved. Add a Groq key too for instant fallback & escalation.";
             AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
         }
         else
@@ -1546,7 +1517,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         var provider = SelectedProviderFromCombo() ?? AiProviderCatalog.Normalize(_settings.SelectedProvider);
-        var model = (AiModelComboBox.Text ?? string.Empty).Trim();
+        var model = ModelCatalog.DefaultModel(provider);
         var apiKey = AiApiKeyPasswordBox.Password;
         var handler = TestConnectionRequested;
         if (handler is null)
@@ -2003,7 +1974,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         {
             var provider = AiProviderCatalog.Normalize(_settings.SelectedProvider);
             YourAiValueText.Text =
-                $"{AiProviderCatalog.DisplayName(provider)} \u00B7 {_settings.GetModelId(provider)}";
+                HasStoredKey(AiProviderCatalog.Gemini) &&
+                HasStoredKey(AiProviderCatalog.Groq)
+                    ? "Gemini + Groq"
+                    : AiProviderCatalog.DisplayName(provider);
             VoiceValueText.Text = _settings.VoiceEnabled ? "On" : "Off";
             SpeakRepliesValueText.Text = SpeakRepliesMode.Normalize(_settings.SpeakReplies);
             ShortcutValueText.Text = _settings.Shortcut;

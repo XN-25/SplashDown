@@ -851,22 +851,9 @@
                                             Grid.Column="1"
                                             HorizontalAlignment="Stretch"
                                             SelectionChanged="AiProviderComboBox_SelectionChanged">
-                                            <ComboBoxItem Content="Gemini (Required)" Tag="gemini" />
-                                            <ComboBoxItem Content="Groq (Optional &#xB7; Fast Fallback &#xB7; qwen/qwen3.8-27b)" Tag="groq" />
+                                            <ComboBoxItem Content="Gemini (Primary Voice &amp; Screen)" Tag="gemini" />
+                                            <ComboBoxItem Content="Groq (Fast Fallback &amp; Escalation)" Tag="groq" />
                                         </ComboBox>
-                                    </Grid>
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="64" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Model" />
-                                        <ComboBox
-                                            x:Name="AiModelComboBox"
-                                            Grid.Column="1"
-                                            HorizontalAlignment="Stretch"
-                                            IsEditable="True"
-                                            PlaceholderText="Model id" />
                                     </Grid>
                                     <Grid
                                         x:Name="AiThinkingRow"
@@ -881,21 +868,6 @@
                                             x:Name="AiThinkingComboBox"
                                             Grid.Column="1"
                                             HorizontalAlignment="Stretch" />
-                                    </Grid>
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="64" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Backup" />
-                                        <ToggleSwitch
-                                            x:Name="AiCrossProviderFallbackToggle"
-                                            Grid.Column="1"
-                                            HorizontalAlignment="Left"
-                                            AutomationProperties.Name="Use backup providers"
-                                            IsOn="True"
-                                            OffContent="Selected provider only"
-                                            OnContent="Other providers too" />
                                     </Grid>
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>

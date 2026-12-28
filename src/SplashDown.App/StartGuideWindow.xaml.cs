@@ -67,6 +67,7 @@ public sealed partial class StartGuideWindow : Window
         ConfigureWindow();
         InitializeUi();
         GeminiKeyBox.PasswordChanged += GeminiKeyBox_PasswordChanged;
+        GroqKeyBox.PasswordChanged += GroqKeyBox_PasswordChanged;
         Closed += OnWindowClosed;
     }
 
@@ -282,27 +283,72 @@ public sealed partial class StartGuideWindow : Window
         UpdateReadiness();
     }
 
-    /// <summary>
-    /// Keeps the footer readiness pill and the sidebar AI indicator in sync
-    /// with the credential vault and whatever key is currently typed.
-    /// </summary>
-    private void UpdateReadiness()
+    private void GroqKeyBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
-        if (FooterReadyText is null || GeminiKeyBox is null)
+        if (_loading)
         {
             return;
         }
 
-        var saved = HasSavedKey(AiProviderCatalog.Gemini);
-        var entered = ReadEnteredKey(GeminiKeyBox) is not null;
-        var ready = saved || entered;
-        FooterReadyText.Text = saved
-            ? "\u25CF Ready \u2014 Gemini key saved"
-            : entered
-                ? "\u25CF Ready \u2014 Gemini key entered"
-                : "\u25CB Add your Gemini key in AI & Keys to continue";
+        UpdateReadiness();
+    }
 
-        if (ready && SuccessBrushProbe.Background is Brush success)
+    /// <summary>
+    /// Pure readiness policy for the setup guide: both Gemini and Groq keys
+    /// are required before setup can finish.
+    /// </summary>
+    public static StartGuideReadiness ComputeReadiness(
+        bool geminiSaved,
+        bool geminiEntered,
+        bool groqSaved,
+        bool groqEntered)
+    {
+        var geminiReady = geminiSaved || geminiEntered;
+        var groqReady = groqSaved || groqEntered;
+        if (!geminiReady)
+        {
+            return new StartGuideReadiness(
+                IsReady: false,
+                GeminiMissing: true,
+                GroqMissing: !groqReady,
+                FooterText: "\u25CB Add your Gemini key in AI & Keys to continue");
+        }
+
+        if (!groqReady)
+        {
+            return new StartGuideReadiness(
+                IsReady: false,
+                GeminiMissing: false,
+                GroqMissing: true,
+                FooterText: "\u25CB Add your Groq key in AI & Keys to continue");
+        }
+
+        return new StartGuideReadiness(
+            IsReady: true,
+            GeminiMissing: false,
+            GroqMissing: false,
+            FooterText: "\u25CF Ready \u2014 Gemini & Groq keys ready");
+    }
+
+    /// <summary>
+    /// Keeps the footer readiness pill and the sidebar AI indicator in sync
+    /// with the credential vault and whatever keys are currently typed.
+    /// </summary>
+    private void UpdateReadiness()
+    {
+        if (FooterReadyText is null || GeminiKeyBox is null || GroqKeyBox is null)
+        {
+            return;
+        }
+
+        var readiness = ComputeReadiness(
+            HasSavedKey(AiProviderCatalog.Gemini),
+            ReadEnteredKey(GeminiKeyBox) is not null,
+            HasSavedKey(AiProviderCatalog.Groq),
+            ReadEnteredKey(GroqKeyBox) is not null);
+        FooterReadyText.Text = readiness.FooterText;
+
+        if (readiness.IsReady && SuccessBrushProbe.Background is Brush success)
         {
             FooterReadyText.Foreground = success;
         }
@@ -313,7 +359,9 @@ public sealed partial class StartGuideWindow : Window
 
         if (NavAiStatusGlyph is not null)
         {
-            NavAiStatusGlyph.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+            NavAiStatusGlyph.Visibility = readiness.IsReady
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         }
     }
 
@@ -474,6 +522,36 @@ public sealed partial class StartGuideWindow : Window
         }
 
         var newGroq = ReadEnteredKey(GroqKeyBox);
+        if (newGroq is null && !HasSavedKey(AiProviderCatalog.Groq))
+        {
+            SetFooterStatus("Add a Groq API key to finish setup.", error: true);
+            NavAiKeys.IsChecked = true;
+            GroqKeyBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (newGemini is not null &&
+            newGemini.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
+        {
+            SetFooterStatus(
+                "That looks like a Groq key (gsk_...), not a Gemini key (AIza...).",
+                error: true);
+            NavAiKeys.IsChecked = true;
+            GeminiKeyBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (newGroq is not null &&
+            newGroq.StartsWith("AIza", StringComparison.OrdinalIgnoreCase))
+        {
+            SetFooterStatus(
+                "That looks like a Gemini key (AIza...), not a Groq key (gsk_...).",
+                error: true);
+            NavAiKeys.IsChecked = true;
+            GroqKeyBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
         var requestedOpenAtLogin = OpenAtLoginToggle.IsOn;
         var appliedOpenAtLogin = HudOutcome.ApplyOpenAtLogin(
             _startupRegistration,
@@ -871,6 +949,15 @@ public sealed partial class StartGuideWindow : Window
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 }
+
+/// <summary>
+/// Pure readiness state for the setup guide footer.
+/// </summary>
+public readonly record struct StartGuideReadiness(
+    bool IsReady,
+    bool GeminiMissing,
+    bool GroqMissing,
+    string FooterText);
 
 /// <summary>
 /// Pure footer button hierarchy for the setup guide. Tabs 1-3 make Next the
