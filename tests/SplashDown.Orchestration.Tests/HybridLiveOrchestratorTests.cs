@@ -312,7 +312,8 @@ public class HybridLiveOrchestratorTests
             TimeSpan? turnStallTimeout = null,
             IUiElementFinder? uiElementFinder = null,
             IShortcutCatalog? shortcutCatalog = null,
-            Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+            Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+            Func<(string Name, string ControlType)?>? focusedControlReader = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -367,7 +368,8 @@ public class HybridLiveOrchestratorTests
                 turnStallTimeout: turnStallTimeout,
                 uiElementFinder: uiElementFinder,
                 shortcutCatalog: shortcutCatalog,
-                delayAsync: delayAsync);
+                delayAsync: delayAsync,
+                focusedControlReader: focusedControlReader);
         }
 
         public FakeHud Hud { get; }
@@ -410,6 +412,11 @@ public class HybridLiveOrchestratorTests
             .EnumerateArray()
             .Select(item => item.GetString() ?? string.Empty)
             .ToList();
+    }
+
+    private static JsonDocument ResponseDocument(LiveToolResult result)
+    {
+        return JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
     }
 
     private static ActionIntent SystemPowerIntent(string action)
@@ -2277,6 +2284,164 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("Open windows: Time.exe: Clock | WINWORD.EXE: Report - Microsoft Word", context, StringComparison.Ordinal);
         Assert.DoesNotContain("WindowsTerminal", context, StringComparison.Ordinal);
         Assert.DoesNotContain("SplashDown", context, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ToggleLabelTransition_IsPassedToJudgeHistory()
+    {
+        var grounding = new FakeGrounding(
+        [
+            new GroundedElement
+            {
+                Id = "StopwatchPlayPauseButton",
+                Name = "Pause",
+                ControlType = "ControlType.Button",
+                StateSummary = "On",
+                BoundingBox = TestData.Box(20, 30, 100, 30)
+            }
+        ]);
+        var executor = new FakeCanvasExecutor(onExecute: intent =>
+        {
+            if (string.Equals(intent.Target, "StopwatchPlayPauseButton", StringComparison.Ordinal))
+            {
+                grounding.Elements[0] = new GroundedElement
+                {
+                    Id = "StopwatchPlayPauseButton",
+                    Name = "Start",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(20, 30, 100, 30),
+                    StateSummary = "Off"
+                };
+            }
+        });
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"StopwatchPlayPauseButton"}""")]),
+                TextTurn("The stopwatch is stopped.")
+            ],
+            groundingService: grounding,
+            executor: executor,
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("stop the stopwatch");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            Assert.Single(judge.Calls).History,
+            line => line.Contains("\"Pause\" [On] -> \"Start\" [Off]", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveActionResponse_EchoesFocusedControlForClickAndType()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.3,"y":0.4}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("type_text", """{"text":"quick search"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            grounding: [new UIElement
+            {
+                Id = "btn-save",
+                Name = "Save",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box()
+            }],
+            focusedControlReader: () => ("Search", "ControlType.Edit"));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search quickly");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var clickResponse = harness.Live.ToolResponses
+            .SelectMany(results => results)
+            .Single(result => result.Name == "click_coords");
+        using var clickDocument = ResponseDocument(clickResponse);
+        Assert.Equal("Search [Edit]", clickDocument.RootElement.GetProperty("focusedControl").GetString());
+
+        var elementClickResponse = harness.Live.ToolResponses
+            .SelectMany(results => results)
+            .Single(result => result.Name == "click_element");
+        using var elementClickDocument = ResponseDocument(elementClickResponse);
+        Assert.Equal("Search [Edit]", elementClickDocument.RootElement.GetProperty("focusedControl").GetString());
+
+        var typeResponse = harness.Live.ToolResponses
+            .SelectMany(results => results)
+            .Single(result => result.Name == "type_text");
+        using var typeDocument = ResponseDocument(typeResponse);
+        Assert.Equal("Search [Edit]", typeDocument.RootElement.GetProperty("focusedControl").GetString());
+    }
+
+    [Fact]
+    public async Task LiveActionResponse_OmitsFocusedControlWhenReaderReturnsNullOrEmpty()
+    {
+        foreach (var focusedControl in new (string Name, string ControlType)?[]
+                 {
+                     null,
+                     (string.Empty, string.Empty)
+                 })
+        {
+            var harness = new Harness(
+                [
+                    new LiveToolCallEvent([Tool("click_coords", """{"x":0.3,"y":0.4}""")]),
+                    new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+                ],
+                focusedControlReader: () => focusedControl);
+            var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+            await harness.Orchestrator.StartAsync(CancellationToken.None);
+            harness.Hud.RaisePrompt("click the control");
+            await done;
+            await harness.Orchestrator.StopAsync();
+
+            var clickResponse = harness.Live.ToolResponses
+                .SelectMany(results => results)
+                .Single(result => result.Name == "click_coords");
+            using var document = ResponseDocument(clickResponse);
+            Assert.False(document.RootElement.TryGetProperty("focusedControl", out _));
+        }
+    }
+
+    [Theory]
+    [InlineData("Search", "ControlType.Edit", 55, true)]
+    [InlineData("Search", "ControlType.Edit", 40, false)]
+    [InlineData("Document", "ControlType.Edit", 55, false)]
+    public async Task LiveTypeText_SearchBoxWarning_IsNonBlockingAndOnlyForLongSearchInput(
+        string focusedName,
+        string focusedType,
+        int textLength,
+        bool expectWarning)
+    {
+        var text = new string('x', textLength);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.32,"y":0.4}""")]),
+                new LiveToolCallEvent([Tool("type_text", JsonSerializer.Serialize(new { text }))]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            focusedControlReader: () => (focusedName, focusedType));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type this text");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var typeResponse = harness.Live.ToolResponses
+            .SelectMany(results => results)
+            .Single(result => result.Name == "type_text");
+        using var document = ResponseDocument(typeResponse);
+        var response = document.RootElement;
+        Assert.Equal("Success", response.GetProperty("status").GetString());
+        Assert.Equal(expectWarning, response.GetProperty("note").GetString()!.Contains(
+            "Warning: text landed in a Search/Find box", StringComparison.Ordinal));
     }
 
     [Fact]

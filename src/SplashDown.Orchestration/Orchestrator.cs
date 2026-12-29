@@ -46,6 +46,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IFileLookup _fileLookup;
     private readonly IUiElementFinder? _uiElementFinder;
     private readonly IShortcutCatalog? _shortcutCatalog;
+    private readonly Func<(string Name, string ControlType)?>? _focusedControlReader;
     private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
     private readonly TimeSpan _minPostActionSettle;
@@ -170,7 +171,8 @@ public sealed class Orchestrator : IOrchestrator
         TimeSpan? turnStallTimeout = null,
         IUiElementFinder? uiElementFinder = null,
         IShortcutCatalog? shortcutCatalog = null,
-        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        Func<(string Name, string ControlType)?>? focusedControlReader = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -196,6 +198,7 @@ public sealed class Orchestrator : IOrchestrator
         _fileLookup = fileLookup ?? new LocalFileLookup();
         _uiElementFinder = uiElementFinder;
         _shortcutCatalog = shortcutCatalog;
+        _focusedControlReader = focusedControlReader;
         _turnStallTimeout = turnStallTimeout ?? TimeSpan.FromSeconds(25);
         if (_turnStallTimeout <= TimeSpan.Zero)
         {
@@ -941,6 +944,7 @@ public sealed class Orchestrator : IOrchestrator
         double executeMs = 0;
         double settleMs = 0;
         double verifyMs = 0;
+        var lastActionWasClickCoords = false;
         IReadOnlySet<string>? latestNewlyAppearedKeys = null;
         HashSet<string>? trackedElementKeys = null;
         IntPtr trackedKeysHwnd = IntPtr.Zero;
@@ -1608,6 +1612,17 @@ public sealed class Orchestrator : IOrchestrator
                 bool allowGroundingReuseAfterType = false)
             {
                 lastActionHadMajorScreenChange = false;
+                var actionType = intent.ActionType?.Trim() ?? string.Empty;
+                var preActionTarget = string.Equals(
+                    actionType,
+                    "click_element",
+                    StringComparison.OrdinalIgnoreCase)
+                    ? FindGroundedElementById(groundings, intent.Target)
+                    : null;
+                (string Name, string StateSummary)? preActionLabel = preActionTarget is null
+                    ? null
+                    : (preActionTarget.Name ?? string.Empty, GetElementStateSummary(preActionTarget));
+                var historyEntryIndex = -1;
                 if (actionAttempts >= MaxLiveActions)
                 {
                     var limit = StatusNarrator.For(StatusPhase.StepLimit);
@@ -1774,6 +1789,7 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     consecutiveFailures = 0;
                     history.Add(DescribeHistoryEntry(intent, receipt, latestFrame, groundings));
+                    historyEntryIndex = history.Count - 1;
                     actionsTaken++;
                     lastActionFailed = false;
                     if (receipt.Verified)
@@ -1919,6 +1935,29 @@ public sealed class Orchestrator : IOrchestrator
                     _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
                 }
 
+                string? targetLabelTransition = null;
+                if (preActionLabel is { } beforeLabel && stayedOnSameWindow)
+                {
+                    var sameElement = FindGroundedElementById(groundings, intent.Target);
+                    if (sameElement is not null)
+                    {
+                        var afterLabel = (
+                            Name: sameElement.Name ?? string.Empty,
+                            StateSummary: GetElementStateSummary(sameElement));
+                        if (!string.Equals(beforeLabel.Name, afterLabel.Name, StringComparison.Ordinal) ||
+                            !string.Equals(beforeLabel.StateSummary, afterLabel.StateSummary, StringComparison.Ordinal))
+                        {
+                            targetLabelTransition =
+                                $"({FormatTargetLabel(beforeLabel.Name, beforeLabel.StateSummary)} -> " +
+                                $"{FormatTargetLabel(afterLabel.Name, afterLabel.StateSummary)})";
+                        }
+                    }
+                }
+                if (historyEntryIndex >= 0 && !string.IsNullOrWhiteSpace(targetLabelTransition))
+                {
+                    history[historyEntryIndex] = $"{history[historyEntryIndex]} {targetLabelTransition}";
+                }
+
                 if (after is not null)
                 {
                     latestFrame = after;
@@ -2013,6 +2052,11 @@ public sealed class Orchestrator : IOrchestrator
                     latestTags,
                     latestFrame,
                     latestNewlyAppearedKeys);
+                var actionType = receipt.Intent.ActionType?.Trim() ?? string.Empty;
+                var previousWasClickCoords = lastActionWasClickCoords;
+                var note = lastActionHadMajorScreenChange
+                    ? "Screen changed significantly — inspect the new state before clicking the same spot again."
+                    : "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished.";
                 var response = new Dictionary<string, object?>
                 {
                     ["status"] = receipt.Status.ToString(),
@@ -2021,10 +2065,29 @@ public sealed class Orchestrator : IOrchestrator
                     ["tags"] = tagTable,
                     ["openWindows"] = BuildOpenWindowsSummary(),
                     ["completedSteps"] = history.TakeLast(10).ToArray(),
-                    ["note"] = lastActionHadMajorScreenChange
-                        ? "Screen changed significantly — inspect the new state before clicking the same spot again."
-                        : "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished."
+                    ["note"] = note
                 };
+                if (IsFocusedControlEchoAction(actionType) &&
+                    TryReadFocusedControl(out var focusedName, out var focusedType, out var focusedLabel))
+                {
+                    response["focusedControl"] = focusedLabel;
+                    if (string.Equals(actionType, "type_text", StringComparison.OrdinalIgnoreCase) &&
+                        (GetParameter(receipt.Intent.Parameters ?? new Dictionary<string, string>(), "text")?.Length ?? 0) > 40 &&
+                        (!HasExplicitGroundedTarget(receipt.Intent, groundings) || previousWasClickCoords) &&
+                        (ContainsSearchHint(focusedName) || ContainsSearchHint(focusedType)))
+                    {
+                        var displayName = string.IsNullOrWhiteSpace(focusedName)
+                            ? "the focused control"
+                            : $"'{focusedName}'";
+                        note += $" Warning: text landed in a Search/Find box ({displayName}) — verify this is the intended field, not a document or message editor.";
+                        response["note"] = note;
+                    }
+                }
+
+                lastActionWasClickCoords = string.Equals(
+                    actionType,
+                    "click_coords",
+                    StringComparison.OrdinalIgnoreCase);
                 if (taskContext.Checklist.Count > 1)
                 {
                     response["goalSteps"] = taskContext.FormatChecklist();
@@ -7801,6 +7864,80 @@ public sealed class Orchestrator : IOrchestrator
             StringComparison.OrdinalIgnoreCase);
     }
 
+    private bool TryReadFocusedControl(out string name, out string controlType, out string label)
+    {
+        name = string.Empty;
+        controlType = string.Empty;
+        label = string.Empty;
+        if (_focusedControlReader is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var focused = _focusedControlReader();
+            if (focused is null)
+            {
+                return false;
+            }
+
+            name = CompactFocusedPart(focused.Value.Name, 42);
+            controlType = CompactFocusedPart(
+                focused.Value.ControlType.Replace("ControlType.", string.Empty, StringComparison.OrdinalIgnoreCase),
+                14);
+            label = name.Length == 0
+                ? (controlType.Length == 0 ? string.Empty : $"[{controlType}]")
+                : controlType.Length == 0
+                    ? name
+                    : $"{name} [{controlType}]";
+            if (label.Length > 64)
+            {
+                label = label[..64];
+            }
+
+            return label.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string CompactFocusedPart(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var compact = string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return compact.Length <= maxLength ? compact : compact[..maxLength].TrimEnd();
+    }
+
+    private static bool IsFocusedControlEchoAction(string actionType)
+    {
+        return actionType.Equals("click_coords", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Equals("click_element", StringComparison.OrdinalIgnoreCase) ||
+               actionType.Equals("type_text", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasExplicitGroundedTarget(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? groundings)
+    {
+        return !string.IsNullOrWhiteSpace(intent.Target) &&
+               groundings?.Any(element =>
+                   element is not null &&
+                   string.Equals(element.Id, intent.Target, StringComparison.OrdinalIgnoreCase)) == true;
+    }
+
+    private static bool ContainsSearchHint(string value)
+    {
+        return value.Contains("search", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("find", StringComparison.OrdinalIgnoreCase);
+    }
+
     private void OnStopRequested()
     {
         _audioPlayer?.Stop();
@@ -8359,5 +8496,19 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return $"{actionType} {intent.Target} in {processName}";
+    }
+
+    private static string FormatTargetLabel(string? name, string? stateSummary)
+    {
+        var compactName = Truncate(name?.Trim(), 36);
+        var compactState = Truncate(stateSummary?.Trim(), 20);
+        if (compactName.Length == 0)
+        {
+            return compactState.Length == 0 ? "<unnamed>" : compactState;
+        }
+
+        return compactState.Length == 0
+            ? $"\"{compactName}\""
+            : $"\"{compactName}\" [{compactState}]";
     }
 }

@@ -19,6 +19,42 @@ public interface IUiaTextReader
 /// reads state (ValuePattern/TextPattern/Name) and never mutates the UI.
 /// </summary>
 public sealed class UiaTextReader : IUiaTextReader{
+    /// <summary>
+    /// Best-effort compact label for the currently focused control. UIA can
+    /// throw when focus changes during a read, so this helper always fails
+    /// closed to null and caps the combined label at 64 characters.
+    /// </summary>
+    public (string Name, string ControlType)? ReadFocusedControl()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused is null)
+            {
+                return null;
+            }
+
+            var name = focused.Current.Name ?? string.Empty;
+            var controlType = (focused.Current.ControlType?.ProgrammaticName ?? string.Empty)
+                .Replace("ControlType.", string.Empty, StringComparison.OrdinalIgnoreCase);
+            name = Compact(name, 42);
+            controlType = Compact(controlType, 14);
+            return name.Length == 0 && controlType.Length == 0
+                ? null
+                : (name, controlType);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string Compact(string value, int maxLength)
+    {
+        var compact = string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return compact.Length <= maxLength ? compact : compact[..maxLength].TrimEnd();
+    }
+
     public bool TryReadFocusedText(out string text)
     {
         text = string.Empty;

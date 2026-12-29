@@ -376,9 +376,10 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         // TODO(S-004 follow-up): Replace the placeholder frame source with real
         // target-window sampling when available.
         var settleWatcher = new SplashDown.SettleWatcher.SettleWatcher(new NoopFrameSource());
+        var uiaTextReader = new UiaTextReader();
         var verification = new SettleVerificationService(
             uiaStateProbe: new UiaStateProbe(),
-            uiaTextReader: new UiaTextReader());
+            uiaTextReader: uiaTextReader);
         var hud = new HudOrchestratorAdapter(hudWindow);
 
         IGoalJudge? judge = null;
@@ -484,7 +485,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             getSpeakRepliesMode: () => settings.Settings.SpeakReplies,
             judgeTiebreaker: judgeTiebreaker,
             uiElementFinder: uiElementFinder,
-            shortcutCatalog: shortcutCatalog);
+            shortcutCatalog: shortcutCatalog,
+            focusedControlReader: uiaTextReader.ReadFocusedControl);
         hudWindow.VoiceAudioSubmitted += pcm => orchestrator.SubmitVoiceAudio(pcm);
 
         return new OrchestratorBootstrapper(
