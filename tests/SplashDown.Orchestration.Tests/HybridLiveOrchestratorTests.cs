@@ -1248,6 +1248,30 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_DoneOnUnvisitedDestination_NudgesOnceBeforeJudge()
+    {
+        var judge = new FakeGoalJudge(new GoalJudgment(true, 0.95d, 0.9d, "Payment history is open.", WasEvaluated: true));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the billing portal and open payment history");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Single(harness.Live.ToolResponses);
+        var nudgeJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("incomplete", nudgeJson, StringComparison.Ordinal);
+        Assert.Contains("open the billing portal", nudgeJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task LiveGoal_DoneAfterLastFailedAction_IsNudgedThenFinishesExecuteFailed()
     {
         var executor = new FakeCanvasExecutor(
@@ -2290,7 +2314,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_ShellHotkeyWinX_NextActionDoesNotForceOldTargetForeground()
+    public async Task LiveGoal_ShellHotkeyWinX_NextActionPinsBackToOriginalTargetAfterUnexpectedDrift()
     {
         var provider = new FocusableWindowProvider();
         var shellHwnd = new IntPtr(0x500);
@@ -2320,7 +2344,7 @@ public class HybridLiveOrchestratorTests
         await harness.Orchestrator.StopAsync();
 
         Assert.Equal(2, executor.Intents.Count);
-        Assert.Empty(provider.Focused);
+        Assert.Contains(FocusableWindowProvider.MainHwnd, provider.Focused);
     }
 
     private static LiveServerContentEvent Narration(string text)
@@ -4283,6 +4307,61 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("search-throttle blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SearchQueryDedup_NormalizesCaseAndEncoding()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.google.com/search?q=blue+whale"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://google.com/search?q=BLUE%20WHALE"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Searched."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search for blue whale");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("search-duplicate blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_SearchQueryCap_AllowsThreeDistinctQueriesPerGoal()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=alpha"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=bravo"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=charlie"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://www.bing.com/search?q=delta"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Searched."}""")])
+            ],
+            executor: executor);
+        var received = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            received++;
+            if (received > 1)
+            {
+                harness.Now = harness.Now.AddSeconds(9);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("search alpha, then bravo, then charlie, then delta");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.Contains(harness.RunLog.Lines, line => line.Contains("search-goal-cap blocked", StringComparison.Ordinal));
     }
 
     [Fact]

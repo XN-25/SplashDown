@@ -931,6 +931,9 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var initialFrame = captured;
+        var taskContext = TaskContext.Create(goal, targetHwnd, initialFrame.ProcessName);
+        CapturedFrame latestFrame = initialFrame;
+        var lastActionWindowPinChanged = false;
         ILiveSession? session = null;
         double groundMs = 0;
         double annotateMs = 0;
@@ -1038,7 +1041,6 @@ public sealed class Orchestrator : IOrchestrator
                     targetHwnd,
                     isBaseline: true)
                 .ConfigureAwait(false);
-            var latestFrame = initialFrame;
             var latestTags = initialAnnotated.Tags;
             var latestAnnotatedBytes = initialAnnotated.PngBytes;
             var latestAnnotatedMime = initialAnnotated.MimeType;
@@ -1093,6 +1095,210 @@ public sealed class Orchestrator : IOrchestrator
                 }
             }
 
+            string GetCurrentWindowTitle(IntPtr hwnd)
+            {
+                return FindWindowByHwnd(hwnd)?.Title ?? string.Empty;
+            }
+
+            string GetActiveDestinationText(IntPtr hwnd)
+            {
+                return string.Join(
+                    ' ',
+                    new[]
+                    {
+                        GetCurrentWindowTitle(hwnd),
+                        taskContext.CurrentUrl,
+                        latestFrame.ProcessName
+                    }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            }
+
+            void UpdateChecklistAfterAction(
+                ActionIntent intent,
+                ExecutionReceipt receipt,
+                string? resolvedTargetName,
+                CapturedFrame? afterFrame,
+                IntPtr afterHwnd)
+            {
+                if (receipt.Status != ActionStatus.Success)
+                {
+                    return;
+                }
+
+                var actionType = intent.ActionType?.Trim().ToLowerInvariant();
+                if (!receipt.Verified && actionType is not ("open_url" or "launch_app" or "open_file" or "focus_window"))
+                {
+                    return;
+                }
+                var parameters = intent.Parameters ?? new Dictionary<string, string>();
+                if (actionType == "open_url")
+                {
+                    taskContext.CurrentUrl = GetParameter(parameters, "url") ?? intent.Target;
+                }
+
+                var actionAliases = actionType == "key_combo" &&
+                                    string.Equals(GetParameter(parameters, "keys"), "enter", StringComparison.OrdinalIgnoreCase)
+                    ? " submit send"
+                    : actionType == "key_combo" &&
+                      string.Equals(GetParameter(parameters, "keys"), "win+x", StringComparison.OrdinalIgnoreCase)
+                        ? " open quick link menu"
+                    : string.Empty;
+
+                var matchedText = string.Join(
+                    ' ',
+                    new[]
+                    {
+                        resolvedTargetName,
+                        actionType,
+                        actionAliases,
+                        intent.Target,
+                        string.Join(' ', parameters.Values),
+                        GetParameter(parameters, "url"),
+                        GetParameter(parameters, "app"),
+                        GetParameter(parameters, "path"),
+                        taskContext.CurrentUrl,
+                        GetCurrentWindowTitle(afterHwnd),
+                        afterFrame?.ProcessName
+                    }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                for (var index = 0; index < taskContext.Checklist.Count; index++)
+                {
+                    var item = taskContext.Checklist[index];
+                    if (item.Completed || TaskContext.IsReadOrAnswerItem(item))
+                    {
+                        continue;
+                    }
+
+                    if (taskContext.HasKeywordMatch(item, matchedText))
+                    {
+                        taskContext.CompleteChecklistItem(index);
+                    }
+                }
+
+                if (actionType == "open_url")
+                {
+                    var firstPendingDestination = taskContext.Checklist.FindIndex(item =>
+                        !item.Completed && TaskContext.IsDestinationItem(item));
+                    taskContext.CompleteChecklistItem(firstPendingDestination);
+                }
+            }
+
+            string GetOutcomeTargetOrPixelBucket(ActionIntent intent, CapturedFrame? frame)
+            {
+                var target = (intent.Target ?? string.Empty).Trim();
+                if (target.Length > 0)
+                {
+                    return "id:" + target;
+                }
+
+                var parameters = intent.Parameters ?? new Dictionary<string, string>();
+                var rawUrl = GetParameter(parameters, "url");
+                if (!string.IsNullOrWhiteSpace(rawUrl))
+                {
+                    return "url:" + rawUrl.Trim().ToLowerInvariant();
+                }
+
+                if (double.TryParse(
+                        GetParameter(parameters, "x"),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out var normalizedX) &&
+                    double.TryParse(
+                        GetParameter(parameters, "y"),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out var normalizedY) &&
+                    double.IsFinite(normalizedX) && double.IsFinite(normalizedY))
+                {
+                    var x = normalizedX * (frame is { Width: > 0 } ? frame.Width : 1000d);
+                    var y = normalizedY * (frame is { Height: > 0 } ? frame.Height : 1000d);
+                    return $"px:{Math.Floor(x / 16d):0},{Math.Floor(y / 16d):0}";
+                }
+
+                return "none";
+            }
+
+            async Task CheckUnexpectedWindowDriftAsync()
+            {
+                if (taskContext.PinnedHwnd == IntPtr.Zero ||
+                    _windowProvider is not IForegroundWindowSource foregroundSource)
+                {
+                    return;
+                }
+
+                IntPtr actualHwnd;
+                try
+                {
+                    actualHwnd = foregroundSource.GetForegroundHwnd();
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (actualHwnd == IntPtr.Zero || actualHwnd == taskContext.PinnedHwnd)
+                {
+                    return;
+                }
+
+                var actualWindow = FindWindowByHwnd(actualHwnd);
+                if (actualWindow is not null &&
+                    !string.IsNullOrWhiteSpace(actualWindow.ProcessName) &&
+                    string.Equals(
+                        actualWindow.ProcessName,
+                        taskContext.PinnedProcessName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    // Same-process popups and dialogs are part of the pinned app.
+                    return;
+                }
+
+                _runLog?.Log(
+                    "guard",
+                    $"window-drift pinned=0x{taskContext.PinnedHwnd.ToInt64():X} actual=0x{actualHwnd.ToInt64():X}");
+                var pinnedWindow = FindWindowByHwnd(taskContext.PinnedHwnd);
+                if (pinnedWindow is not null)
+                {
+                    targetHwnd = taskContext.PinnedHwnd;
+                    if (_windowProvider is IWindowFocuser focuser)
+                    {
+                        focuser.EnsureForeground(taskContext.PinnedHwnd);
+                    }
+
+                    groundings = await GroundLiveAsync(latestFrame, taskContext.PinnedHwnd)
+                        .ConfigureAwait(false);
+                    var pinnedAnnotated = await AnnotateLiveAsync(
+                            latestFrame,
+                            groundings,
+                            taskContext.PinnedHwnd)
+                        .ConfigureAwait(false);
+                    latestTags = pinnedAnnotated.Tags;
+                    latestAnnotatedBytes = pinnedAnnotated.PngBytes;
+                    latestAnnotatedMime = pinnedAnnotated.MimeType;
+                    return;
+                }
+
+                // The pinned window is gone. Adopt the active target and surface
+                // the change in the next action response.
+                var (newFrame, newHwnd) = CaptureTargetWindow(actualHwnd);
+                var adoptedHwnd = newHwnd != IntPtr.Zero ? newHwnd : actualHwnd;
+                targetHwnd = adoptedHwnd;
+                taskContext.PinnedHwnd = adoptedHwnd;
+                taskContext.PinnedProcessName = FindWindowByHwnd(adoptedHwnd)?.ProcessName ??
+                                                actualWindow?.ProcessName ??
+                                                latestFrame.ProcessName;
+                lastActionWindowPinChanged = true;
+                if (newFrame is not null)
+                {
+                    latestFrame = newFrame;
+                }
+
+                groundings = await GroundLiveAsync(latestFrame, adoptedHwnd).ConfigureAwait(false);
+                var adoptedAnnotated = await AnnotateLiveAsync(latestFrame, groundings, adoptedHwnd)
+                    .ConfigureAwait(false);
+                latestTags = adoptedAnnotated.Tags;
+                latestAnnotatedBytes = adoptedAnnotated.PngBytes;
+                latestAnnotatedMime = adoptedAnnotated.MimeType;
+            }
+
             void RetargetTo(IntPtr newHwnd)
             {
                 if (newHwnd == IntPtr.Zero)
@@ -1102,6 +1308,42 @@ public sealed class Orchestrator : IOrchestrator
 
                 RememberMilestone(targetHwnd, newHwnd);
                 targetHwnd = newHwnd;
+            }
+
+            CapturedWindow? FindWindowByHwnd(IntPtr hwnd)
+            {
+                if (hwnd == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                try
+                {
+                    return _windowProvider.Enumerate()
+                        .FirstOrDefault(window => window is not null && window.Hwnd == hwnd);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            void RetargetContextTo(IntPtr newHwnd)
+            {
+                if (newHwnd == IntPtr.Zero)
+                {
+                    return;
+                }
+
+                RetargetTo(newHwnd);
+                taskContext.PinnedHwnd = newHwnd;
+                taskContext.PinnedProcessName = FindWindowByHwnd(newHwnd)?.ProcessName ?? latestFrame?.ProcessName ?? string.Empty;
+            }
+
+            bool IsExplicitContextSwitch(ActionIntent intent)
+            {
+                return intent.ActionType?.Trim().ToLowerInvariant() is
+                    "launch_app" or "open_url" or "open_file";
             }
 
             session = sessionTask is not null
@@ -1141,7 +1383,8 @@ public sealed class Orchestrator : IOrchestrator
                             groundings,
                             latestTags,
                             BuildOpenWindowsSummary(),
-                            shortcuts),
+                            shortcuts,
+                            taskContext),
                         true,
                         ct)
                     .ConfigureAwait(false);
@@ -1235,6 +1478,7 @@ public sealed class Orchestrator : IOrchestrator
             var lastClickPixelY = 0d;
             var repeatClickCount = 0;
             var lastActionHadMajorScreenChange = false;
+            var lastActionStrategyHint = string.Empty;
             var turns = 0;
             var events = 0;
 
@@ -1392,6 +1636,11 @@ public sealed class Orchestrator : IOrchestrator
                 var frameHeightBeforeAction = latestFrame!.Height;
                 var preActionFrame = latestFrame!;
                 var preActionHwnd = targetHwnd;
+                var outcomeTarget = GetOutcomeTargetOrPixelBucket(intent, preActionFrame);
+                lastActionStrategyHint = taskContext.FindStrategyHint(
+                    intent.ActionType ?? string.Empty,
+                    outcomeTarget) ?? string.Empty;
+                var resolvedTargetName = ResolveTargetName(intent, groundings);
                 var browserTabSwitchCandidate =
                     IsBrowserTabSwitchCandidate(intent, preActionFrame, groundings);
 
@@ -1411,7 +1660,7 @@ public sealed class Orchestrator : IOrchestrator
                     _lastWasShellHotkey = false;
                     appFocuser.EnsureForeground(alreadyOpen.Hwnd);
                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
-                    RetargetTo(alreadyOpen.Hwnd);
+                    RetargetContextTo(alreadyOpen.Hwnd);
 
                     groundings = await GroundLiveAsync(latestFrame, targetHwnd).ConfigureAwait(false);
                     var (focusedFrame, focusedHwnd) = CaptureTargetWindow(targetHwnd);
@@ -1433,6 +1682,13 @@ public sealed class Orchestrator : IOrchestrator
                         "FocusExisting",
                         null,
                         Verified: true);
+                    taskContext.RecordOutcome(new TaskActionOutcome(
+                        intent.ActionType ?? string.Empty,
+                        outcomeTarget,
+                        Changed: focusedUpdated,
+                        Verified: true,
+                        StateHash: HashCode.Combine(groundings.Count, GetCurrentWindowTitle(targetHwnd))));
+                    UpdateChecklistAfterAction(intent, focusReceipt, alreadyOpen.Title, latestFrame, targetHwnd);
                     RecordReceipt(focusReceipt);
                     consecutiveFailures = 0;
                     history.Add(
@@ -1588,7 +1844,14 @@ public sealed class Orchestrator : IOrchestrator
                             "window",
                             $"retarget action={intent.ActionType} " +
                             $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
-                        RetargetTo(newHwnd);
+                        if (IsExplicitContextSwitch(intent))
+                        {
+                            RetargetContextTo(newHwnd);
+                        }
+                        else
+                        {
+                            RetargetTo(newHwnd);
+                        }
                         if (retargetedFrame is not null)
                         {
                             latestFrame = retargetedFrame;
@@ -1599,7 +1862,14 @@ public sealed class Orchestrator : IOrchestrator
                 var frameUpdated = false;
                 var (after, afterHwnd) = CaptureTargetWindow(targetHwnd);
                 var stayedOnSameWindow = afterHwnd != IntPtr.Zero && afterHwnd == preActionHwnd;
-                RetargetTo(afterHwnd);
+                if (IsExplicitContextSwitch(intent))
+                {
+                    RetargetContextTo(afterHwnd);
+                }
+                else
+                {
+                    RetargetTo(afterHwnd);
+                }
 
                 if (browserTabSwitchCandidate &&
                     stayedOnSameWindow &&
@@ -1618,6 +1888,13 @@ public sealed class Orchestrator : IOrchestrator
                     ? SettleVerificationService.ComputeDifferenceRatio(beforeBytes, afterBytesForDiff)
                     : 0d;
                 lastActionHadMajorScreenChange = screenChangeRatio >= 0.5d;
+                taskContext.RecordOutcome(new TaskActionOutcome(
+                    intent.ActionType ?? string.Empty,
+                    outcomeTarget,
+                    Changed: screenChangeRatio > 0d,
+                    Verified: receipt.Verified,
+                    StateHash: HashCode.Combine(groundings.Count, GetCurrentWindowTitle(afterHwnd))));
+                UpdateChecklistAfterAction(intent, receipt, resolvedTargetName, after, afterHwnd);
 
                 var isPureType = allowGroundingReuseAfterType &&
                                  receipt.Status == ActionStatus.Success &&
@@ -1748,6 +2025,21 @@ public sealed class Orchestrator : IOrchestrator
                         ? "Screen changed significantly — inspect the new state before clicking the same spot again."
                         : "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished."
                 };
+                if (taskContext.Checklist.Count > 1)
+                {
+                    response["goalSteps"] = taskContext.FormatChecklist();
+                }
+
+                if (!string.IsNullOrWhiteSpace(lastActionStrategyHint))
+                {
+                    response["strategyHint"] = lastActionStrategyHint;
+                }
+
+                if (lastActionWindowPinChanged)
+                {
+                    response["windowPinNote"] = "The previous target window is no longer available; continuing in the newly active window.";
+                }
+
                 if (workingNotes.Count > 0)
                 {
                     response["workingNotes"] = workingNotes.ToArray();
@@ -2159,6 +2451,16 @@ public sealed class Orchestrator : IOrchestrator
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
+                            lastActionWindowPinChanged = false;
+                            lastActionStrategyHint = string.Empty;
+                            var explicitlySwitchesContext = action.Kind == LiveToolActionKind.FocusWindow ||
+                                action.Intent?.ActionType?.Trim().ToLowerInvariant() is
+                                    "launch_app" or "open_url" or "open_file";
+                            if (!explicitlySwitchesContext)
+                            {
+                                await CheckUnexpectedWindowDriftAsync().ConfigureAwait(false);
+                            }
+
                             if (!IsLiveClickToolAction(action))
                             {
                                 ResetRepeatClick();
@@ -2167,6 +2469,36 @@ public sealed class Orchestrator : IOrchestrator
                             switch (action.Kind)
                             {
                                 case LiveToolActionKind.Done:
+                                    var pendingStepIndex = taskContext.Checklist.FindIndex(item =>
+                                        !item.Completed &&
+                                        !TaskContext.IsReadOrAnswerItem(item) &&
+                                        TaskContext.IsDestinationItem(item));
+                                    if (taskContext.Checklist.Count > 1 &&
+                                        pendingStepIndex >= 0 &&
+                                        taskContext.ChecklistNudgesUsed.GetValueOrDefault(pendingStepIndex) == 0)
+                                    {
+                                        var pendingStep = taskContext.Checklist[pendingStepIndex];
+                                        if (!taskContext.HasKeywordMatch(
+                                                pendingStep,
+                                                GetActiveDestinationText(taskContext.PinnedHwnd)))
+                                        {
+                                            taskContext.ChecklistNudgesUsed[pendingStepIndex] = 1;
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        incomplete = true,
+                                                        pendingStep = pendingStep.Text,
+                                                        note = $"Step still appears incomplete ('{pendingStep.Text}'). Look on screen or call find_ui before calling done."
+                                                    })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+                                    }
+
                                     if (anyActionAttempted && (actionsTaken == 0 || lastActionFailed))
                                     {
                                         if (!completionNudged)
@@ -2638,6 +2970,41 @@ public sealed class Orchestrator : IOrchestrator
                                     if (searchUrl is not null)
                                     {
                                         var now = _utcNow();
+                                        var normalizedSearchKey = NormalizeSearchQueryKey(searchUrl);
+                                        if (taskContext.SearchedQueries.Contains(normalizedSearchKey))
+                                        {
+                                            _runLog?.Log("guard", $"search-duplicate blocked key=\"{normalizedSearchKey}\"");
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        throttled = true,
+                                                        error = "This search query was already opened for the current goal. Reuse the current results, scroll, or call find_ui(query)."
+                                                    })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        if (taskContext.TotalSearchOpens >= TaskContext.MaxSearchOpens)
+                                        {
+                                            _runLog?.Log("guard", $"search-goal-cap blocked count={taskContext.TotalSearchOpens} key=\"{normalizedSearchKey}\"");
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        throttled = true,
+                                                        error = "The current goal has reached its search limit. Reuse the current results or call find_ui(query)."
+                                                    })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
                                         searchOpenTimes.RemoveAll(
                                             timestamp => now - timestamp >=
                                                 TimeSpan.FromSeconds(SearchThrottleWindowSeconds));
@@ -2666,6 +3033,8 @@ public sealed class Orchestrator : IOrchestrator
                                         }
 
                                         searchOpenTimes.Add(now);
+                                        taskContext.SearchedQueries.Add(normalizedSearchKey);
+                                        taskContext.TotalSearchOpens++;
                                     }
                                     else
                                     {
@@ -3166,7 +3535,7 @@ public sealed class Orchestrator : IOrchestrator
                                     }
 
                                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
-                                    RetargetTo(matched.Hwnd);
+                                    RetargetContextTo(matched.Hwnd);
                                     history.Add(
                                         $"focus_window {matched.ProcessName}: " +
                                         $"{Truncate(matched.Title, 40)}");
@@ -3858,7 +4227,8 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<UIElement>? groundings,
         IReadOnlyList<TaggedElement>? tags,
         IReadOnlyList<string>? openWindows,
-        IReadOnlyDictionary<string, string>? shortcuts = null)
+        IReadOnlyDictionary<string, string>? shortcuts = null,
+        TaskContext? taskContext = null)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null && IsLiveInteractiveElement(element))
@@ -3876,9 +4246,11 @@ public sealed class Orchestrator : IOrchestrator
             : $"{frame.ProcessName} size={frame.Width}x{frame.Height}";
         var shortcutLine = FormatShortcutsLine(frame.ProcessName, shortcuts);
         var shortcutSection = shortcutLine is null ? string.Empty : $"{shortcutLine}\n";
+        var goalSteps = taskContext is null ? string.Empty : $"{taskContext.FormatChecklist()}\n";
 
         return $"Goal: {goal}\n" +
                $"Window context: {windowContext}\n" +
+               goalSteps +
                shortcutSection +
                $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
                $"{windowLines}\n" +
@@ -5321,6 +5693,37 @@ public sealed class Orchestrator : IOrchestrator
         var parameters = intent.Parameters ?? new Dictionary<string, string>();
         var url = GetParameter(parameters, "url") ?? intent.Target;
         return IsSearchEngineUrl(url) ? url!.Trim() : null;
+    }
+
+    private static string NormalizeSearchQueryKey(string searchUrl)
+    {
+        if (!Uri.TryCreate(searchUrl, UriKind.Absolute, out var uri))
+        {
+            return searchUrl.Trim().ToLowerInvariant();
+        }
+
+        var queryValue = string.Empty;
+        foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pieces = pair.Split('=', 2);
+            var key = Uri.UnescapeDataString(pieces[0].Replace('+', ' '));
+            if (!string.Equals(key, "q", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(key, "p", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            queryValue = pieces.Length > 1
+                ? Uri.UnescapeDataString(pieces[1].Replace('+', ' '))
+                : string.Empty;
+            break;
+        }
+
+        var normalizedQuery = string.Join(' ', queryValue.Split(
+            (char[]?)null,
+            StringSplitOptions.RemoveEmptyEntries)).Trim().ToLowerInvariant();
+        var normalizedHost = NormalizeSiteHost(uri.ToString()) ?? uri.Host.ToLowerInvariant();
+        return $"{normalizedHost}|{normalizedQuery}";
     }
 
     private static string? GetOpenUrlForThrottle(ActionIntent intent)

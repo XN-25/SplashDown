@@ -133,6 +133,7 @@ public sealed class GeminiDecisionClient : IGoalJudge
             "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space — do NOT reject simply because a zoomed or scrolled window clips lines near the window margin. " +
             "On chat/AI-chat sites like duck.ai, ChatGPT, Copilot, Slido, WhatsApp, pressing Enter/Send clears the input box and moves the message to the thread; a cleared box with the message in the thread IS submitted. " +
             "If the user asked for a specific chat, group, person, or tab by name, confirm that exact conversation/tab header is open in the main view (do NOT mark achieved just because its name appears as a preview in a sidebar while a different chat is open). " +
+            "Verify the entire goal including any specific subpage, section, portal tab, or follow-up action requested — do NOT mark achieved if only a homepage, login screen, search results page, or intermediate dashboard is open when the user asked for a specific section or action inside it. " +
             "For multi-app tasks, earlier steps may have occurred in other windows now hidden behind the final window (see EARLIER WINDOW screenshots). Do NOT reject just because an earlier app like Word is now behind the final window. Note: a stopwatch/timer showing non-zero elapsed time (> 00:00) with a Start/Resume button visible IS stopped/paused.";
         var questions = new Dictionary<string, object>
         {

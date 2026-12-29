@@ -248,6 +248,29 @@ public class GeminiDecisionClientTests
     }
 
     [Fact]
+    public async Task VerifyGoalAsync_PromptRequiresRequestedSubpageOrSection()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        await client.VerifyGoalAsync(
+            "open the tax portal and go to payment history",
+            [1],
+            [2],
+            null,
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var prompt = document.RootElement
+            .GetProperty("input")[0]
+            .GetProperty("text")
+            .GetString();
+        Assert.Contains("specific subpage, section, portal tab, or follow-up action", prompt!, StringComparison.Ordinal);
+        Assert.Contains("do NOT mark achieved if only a homepage, login screen, search results page", prompt!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task VerifyGoalAsync_PromptIsSnipAndAnswerOnly_WithoutHistoryOrUiaReferences()
     {
         var transport = new RecordingTransport(
