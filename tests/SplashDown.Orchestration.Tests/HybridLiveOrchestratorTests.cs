@@ -2513,6 +2513,104 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_SameProcessForegroundSwitch_UpdatesPinnedWindowWithoutDrift()
+    {
+        var provider = new RetargetWindowProvider
+        {
+            Foreground = new IntPtr(RetargetWindowProvider.EdgeHwnd)
+        };
+        provider.Windows[0] = provider.Windows[0] with { ProcessName = "WINWORD.EXE" };
+        provider.Windows[1] = provider.Windows[1] with { ProcessName = "WINWORD.EXE" };
+        var executor = new FakeCanvasExecutor(
+            onExecute: _ => provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"open-document"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the document");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(harness.RunLog.Lines, line =>
+            line.Contains("sync-foreground", StringComparison.Ordinal) &&
+            line.Contains("to=0x200", StringComparison.Ordinal));
+        Assert.DoesNotContain(harness.RunLog.Lines, line =>
+            line.Contains("window-drift", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_MinimizedPinnedWindow_FollowsNewForegroundWindow()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(onExecute: _ =>
+        {
+            provider.Windows.RemoveAll(window => window.Hwnd == new IntPtr(RetargetWindowProvider.EdgeHwnd));
+            provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+        });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"minimize"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("minimize this window");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(harness.RunLog.Lines, line =>
+            line.Contains("sync-foreground", StringComparison.Ordinal) &&
+            line.Contains("to=0x200", StringComparison.Ordinal));
+        Assert.DoesNotContain(harness.RunLog.Lines, line =>
+            line.Contains("window-drift", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ValidPinnedWindowBlocksUnexpectedCrossProcessForegroundDrift()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider);
+        var receives = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            if (++receives == 2)
+            {
+                provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(harness.RunLog.Lines, line =>
+            line.Contains("window-drift", StringComparison.Ordinal) &&
+            line.Contains("pinned=0x100", StringComparison.Ordinal) &&
+            line.Contains("actual=0x200", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task LiveGoal_ContextAndToolReplies_IncludeOpenWindowsAndCompletedSteps()
     {
         var harness = new Harness(

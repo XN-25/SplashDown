@@ -967,6 +967,7 @@ public sealed class Orchestrator : IOrchestrator
         var taskContext = TaskContext.Create(goal, targetHwnd, initialFrame.ProcessName);
         CapturedFrame latestFrame = initialFrame;
         var lastActionWindowPinChanged = false;
+        var framesSent = 0;
         ILiveSession? session = null;
         double groundMs = 0;
         double annotateMs = 0;
@@ -1274,29 +1275,62 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 var actualWindow = FindWindowByHwnd(actualHwnd);
-                if (actualWindow is not null &&
-                    !string.IsNullOrWhiteSpace(actualWindow.ProcessName) &&
-                    string.Equals(
-                        actualWindow.ProcessName,
-                        taskContext.PinnedProcessName,
-                        StringComparison.OrdinalIgnoreCase))
+                var pinnedWindow = FindWindowByHwnd(taskContext.PinnedHwnd);
+                var pinnedProcessName = string.IsNullOrWhiteSpace(taskContext.PinnedProcessName)
+                    ? pinnedWindow?.ProcessName
+                    : taskContext.PinnedProcessName;
+                var sameProcess = actualWindow is not null &&
+                                  !string.IsNullOrWhiteSpace(actualWindow.ProcessName) &&
+                                  string.Equals(
+                                      actualWindow.ProcessName,
+                                      pinnedProcessName,
+                                      StringComparison.OrdinalIgnoreCase);
+                if (sameProcess && IsWindowCapturable(actualHwnd))
                 {
-                    // Same-process popups and dialogs are part of the pinned app.
+                    var sameProcessFrame = CaptureExactWindow(actualHwnd)!;
+                    _runLog?.Log(
+                        "window",
+                        $"sync-foreground from=0x{taskContext.PinnedHwnd.ToInt64():X} " +
+                        $"to=0x{actualHwnd.ToInt64():X} reason=same-process-window");
+                    RetargetContextTo(actualHwnd);
+                    lastActionWindowPinChanged = true;
+                    latestFrame = sameProcessFrame;
+                    groundings = await GroundLiveAsync(sameProcessFrame, actualHwnd).ConfigureAwait(false);
+                    var sameProcessAnnotated = await AnnotateLiveAsync(
+                            sameProcessFrame,
+                            groundings,
+                            actualHwnd)
+                        .ConfigureAwait(false);
+                    latestTags = sameProcessAnnotated.Tags;
+                    latestAnnotatedBytes = sameProcessAnnotated.PngBytes;
+                    latestAnnotatedMime = sameProcessAnnotated.MimeType;
+                    if (latestAnnotatedBytes is { Length: > 0 } && framesSent < MaxLiveFrames)
+                    {
+                        await SendLiveFrameAsync(
+                                session!,
+                                latestAnnotatedBytes,
+                                latestAnnotatedMime,
+                                ct)
+                            .ConfigureAwait(false);
+                        framesSent++;
+                    }
+
                     return;
                 }
 
-                _runLog?.Log(
-                    "guard",
-                    $"window-drift pinned=0x{taskContext.PinnedHwnd.ToInt64():X} actual=0x{actualHwnd.ToInt64():X}");
-                var pinnedWindow = FindWindowByHwnd(taskContext.PinnedHwnd);
-                if (pinnedWindow is not null)
+                var pinnedFrame = CaptureExactWindow(taskContext.PinnedHwnd);
+                if (pinnedWindow is not null && IsUsableTargetFrame(pinnedFrame))
                 {
+                    _runLog?.Log(
+                        "guard",
+                        $"window-drift pinned=0x{taskContext.PinnedHwnd.ToInt64():X} actual=0x{actualHwnd.ToInt64():X}");
                     targetHwnd = taskContext.PinnedHwnd;
                     if (_windowProvider is IWindowFocuser focuser)
                     {
                         focuser.EnsureForeground(taskContext.PinnedHwnd);
                     }
 
+                    latestFrame = pinnedFrame!;
                     groundings = await GroundLiveAsync(latestFrame, taskContext.PinnedHwnd)
                         .ConfigureAwait(false);
                     var pinnedAnnotated = await AnnotateLiveAsync(
@@ -1310,27 +1344,41 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
-                // The pinned window is gone. Adopt the active target and surface
-                // the change in the next action response.
-                var (newFrame, newHwnd) = CaptureTargetWindow(actualHwnd);
-                var adoptedHwnd = newHwnd != IntPtr.Zero ? newHwnd : actualHwnd;
-                targetHwnd = adoptedHwnd;
-                taskContext.PinnedHwnd = adoptedHwnd;
-                taskContext.PinnedProcessName = FindWindowByHwnd(adoptedHwnd)?.ProcessName ??
-                                                actualWindow?.ProcessName ??
-                                                latestFrame.ProcessName;
-                lastActionWindowPinChanged = true;
-                if (newFrame is not null)
+                // A closed, minimized, or otherwise uncapturable pin is no
+                // longer a safe target. Adopt the valid foreground window.
+                var foregroundFrame = CaptureExactWindow(actualHwnd);
+                if (!IsUsableTargetFrame(foregroundFrame) || actualWindow is null)
                 {
-                    latestFrame = newFrame;
+                    taskContext.PinnedHwnd = IntPtr.Zero;
+                    taskContext.PinnedProcessName = string.Empty;
+                    targetHwnd = IntPtr.Zero;
+                    return;
                 }
 
+                _runLog?.Log(
+                    "window",
+                    $"sync-foreground from=0x{taskContext.PinnedHwnd.ToInt64():X} " +
+                    $"to=0x{actualHwnd.ToInt64():X} reason=pinned-unavailable");
+                RetargetContextTo(actualHwnd);
+                var adoptedHwnd = actualHwnd;
+                latestFrame = foregroundFrame!;
+                lastActionWindowPinChanged = true;
                 groundings = await GroundLiveAsync(latestFrame, adoptedHwnd).ConfigureAwait(false);
                 var adoptedAnnotated = await AnnotateLiveAsync(latestFrame, groundings, adoptedHwnd)
                     .ConfigureAwait(false);
                 latestTags = adoptedAnnotated.Tags;
                 latestAnnotatedBytes = adoptedAnnotated.PngBytes;
                 latestAnnotatedMime = adoptedAnnotated.MimeType;
+                if (latestAnnotatedBytes is { Length: > 0 } && framesSent < MaxLiveFrames)
+                {
+                    await SendLiveFrameAsync(
+                            session!,
+                            latestAnnotatedBytes,
+                            latestAnnotatedMime,
+                            ct)
+                        .ConfigureAwait(false);
+                    framesSent++;
+                }
             }
 
             void RetargetTo(IntPtr newHwnd)
@@ -1342,6 +1390,54 @@ public sealed class Orchestrator : IOrchestrator
 
                 RememberMilestone(targetHwnd, newHwnd);
                 targetHwnd = newHwnd;
+                var nextWindow = FindWindowByHwnd(newHwnd);
+                if (nextWindow is null || newHwnd == taskContext.PinnedHwnd)
+                {
+                    return;
+                }
+
+                // RetargetTo is used after a successful, intentional window
+                // transition. The drift guard handles unrelated foreground
+                // changes separately and can still restore a valid pin.
+                SyncTaskContextPin(newHwnd);
+            }
+
+            bool IsWindowCapturable(IntPtr hwnd)
+            {
+                var window = FindWindowByHwnd(hwnd);
+                if (window is null ||
+                    window.Width < MinUsableTargetWidth ||
+                    window.Height < MinUsableTargetHeight)
+                {
+                    return false;
+                }
+
+                return IsUsableTargetFrame(CaptureExactWindow(hwnd));
+            }
+
+            CapturedFrame? CaptureExactWindow(IntPtr hwnd)
+            {
+                try
+                {
+                    return _windowProvider.CaptureTarget(candidate =>
+                        candidate.Hwnd == hwnd && !_exclusion.IsExcluded(candidate));
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            void SyncTaskContextPin(IntPtr hwnd)
+            {
+                var window = FindWindowByHwnd(hwnd);
+                if (window is null)
+                {
+                    return;
+                }
+
+                taskContext.PinnedHwnd = hwnd;
+                taskContext.PinnedProcessName = window.ProcessName;
             }
 
             CapturedWindow? FindWindowByHwnd(IntPtr hwnd)
@@ -1354,7 +1450,9 @@ public sealed class Orchestrator : IOrchestrator
                 try
                 {
                     return _windowProvider.Enumerate()
-                        .FirstOrDefault(window => window is not null && window.Hwnd == hwnd);
+                        .FirstOrDefault(window => window is not null &&
+                                                  window.Hwnd == hwnd &&
+                                                  !_exclusion.IsExcluded(window));
                 }
                 catch
                 {
@@ -1370,8 +1468,7 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 RetargetTo(newHwnd);
-                taskContext.PinnedHwnd = newHwnd;
-                taskContext.PinnedProcessName = FindWindowByHwnd(newHwnd)?.ProcessName ?? latestFrame?.ProcessName ?? string.Empty;
+                SyncTaskContextPin(newHwnd);
             }
 
             bool IsExplicitContextSwitch(ActionIntent intent)
@@ -1389,7 +1486,6 @@ public sealed class Orchestrator : IOrchestrator
                 "live",
                 $"connected target=0x{targetHwnd.ToInt64():X} grounding={groundings.Count}");
 
-            var framesSent = 0;
             async Task SendStartupAsync()
             {
                 framesSent = 0;

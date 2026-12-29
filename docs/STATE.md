@@ -161,3 +161,6 @@ S-038d: From clean S-038c commit bf094f3, added one optional Ctrl+F / built-in s
 
 
 S-038e: From clean S-038d commit 686b411, fixed the text-only live-completed branch: it previously accepted a second text turn after a generic prompt without checking whether an actionable goal had executed any actions. The branch now logs an exact reason and action count, keeps pure answers and explicit clarification/refusal responses, and gives actionable zero-action goals one bounded nudge before unresolved cases fall back. Build: 0 warnings/0 errors; offline suite: 1166/1166 tests pass. No new tools or packages.
+
+
+S-038f: From clean S-038e commit cd241d7, Live now updates its pinned HWND/process on same-process foreground transitions and adopts a valid foreground target when the prior pin is no longer capturable. A still-valid pin continues to block unexpected cross-process drift. Three offline regressions cover same-process sync, minimized-window replacement, and guarded cross-process drift. Build: 0 warnings/0 errors; offline suite: 1169/1169 tests pass. No new tools or packages.
