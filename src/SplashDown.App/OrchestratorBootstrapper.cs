@@ -357,7 +357,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             windowProvider,
             uiaSource,
             ocrProcessor,
-            exclusion);
+            exclusion,
+            timingLog: message => diagnostics.Log("ground-timing", message));
         var grounding = new ScreenGroundingServiceAdapter(groundingService);
         var uiElementFinder = new UiaGrounder(uiaSource, ocrProcessor);
 
@@ -437,54 +438,10 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string>>>? discoverShortcuts = null;
         if (judgeKeyStore is not null)
         {
-            var shortcutTransport = transport ?? new HttpCloudTransport(httpClient, diagnostics);
-            var shortcutAdapter = new GeminiProviderAdapter(
-                shortcutTransport,
-                new ProviderEndpoint(
-                    AiProviderCatalog.Gemini,
-                    GeminiProviderAdapter.TiebreakModelId,
-                    ProviderConfig.Default.Get(AiProviderCatalog.Gemini).BaseUrl),
-                judgeKeyStore,
-                diagnostics,
-                thinkingLevel: "low");
-            discoverShortcuts = async (processName, ct) =>
-            {
-                try
-                {
-                    var prompt =
-                        $"List up to 8 safe, common keyboard shortcuts for the Windows app '{processName}'. " +
-                        "Reply ONLY as a compact JSON object mapping short action label to lowercase shortcut " +
-                        "(e.g. {\"Save\":\"ctrl+s\",\"Find\":\"ctrl+f\"}). Exclude alt+f4, ctrl+w, and delete.";
-                    var response = await shortcutAdapter
-                        .PlanAsync(
-                            new PlannerRequest(prompt, Array.Empty<UIElement>(), Array.Empty<byte[]>(), null)
-                            {
-                                IsDiagnosticPing = true
-                            },
-                            ct)
-                        .ConfigureAwait(false);
-                    var text = response.AnswerText ?? response.RawText;
-                    if (string.IsNullOrWhiteSpace(text))
-                    {
-                        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    }
-
-                    var start = text.IndexOf('{');
-                    var end = text.LastIndexOf('}');
-                    if (start < 0 || end <= start)
-                    {
-                        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    }
-
-                    var json = text[start..(end + 1)];
-                    var parsed = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-                    return parsed ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                }
-                catch
-                {
-                    return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                }
-            };
+            var shortcutDiscovery = transport is null
+                ? new GeminiShortcutDiscoveryClient(httpClient, judgeKeyStore)
+                : new GeminiShortcutDiscoveryClient(transport, judgeKeyStore);
+            discoverShortcuts = shortcutDiscovery.DiscoverAsync;
         }
 
         var shortcutCatalog = new FileShortcutCatalog(

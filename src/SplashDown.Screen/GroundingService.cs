@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SplashDown.Core.Models;
 
 namespace SplashDown.Screen;
@@ -15,6 +16,7 @@ public sealed class GroundingService
     private readonly GroundingMerger _merger;
     private readonly ExclusionList _exclusion;
     private readonly Func<CapturedWindow, bool>? _targetFilter;
+    private readonly Action<string>? _timingLog;
 
     public GroundingService(
         IWindowProvider windowProvider,
@@ -22,7 +24,8 @@ public sealed class GroundingService
         IOcrProcessor ocrProcessor,
         ExclusionList? exclusionList = null,
         GroundingMerger? merger = null,
-        Func<CapturedWindow, bool>? targetFilter = null)
+        Func<CapturedWindow, bool>? targetFilter = null,
+        Action<string>? timingLog = null)
     {
         _windowProvider = windowProvider ?? throw new ArgumentNullException(nameof(windowProvider));
         _uiaGrounder = new UiaGrounder(uiaSource ?? throw new ArgumentNullException(nameof(uiaSource)));
@@ -30,12 +33,14 @@ public sealed class GroundingService
         _exclusion = exclusionList ?? new ExclusionList();
         _merger = merger ?? new GroundingMerger();
         _targetFilter = targetFilter;
+        _timingLog = timingLog;
     }
 
     public async Task<(CapturedFrame Frame, IReadOnlyList<UIElement> Elements)> GroundAsync(
         CancellationToken ct = default,
         IntPtr preferredHwnd = default)
     {
+        var totalWatch = Stopwatch.StartNew();
         ct.ThrowIfCancellationRequested();
 
         var candidates = _windowProvider
@@ -88,13 +93,55 @@ public sealed class GroundingService
         // same captured frame; run them together so startup latency is the
         // slower of the two instead of the sum. UIA is synchronous so it runs
         // on a worker thread while OCR maps asynchronously.
-        var uiaTask = Task.Run(() => _uiaGrounder.Ground(target.Hwnd));
-        var ocrTask = _screenMapper.MapAsync(frame.PngBytes);
+        var uiaMs = 0d;
+        var ocrMs = 0d;
+        var uiaTask = Task.Run(() =>
+        {
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                return _uiaGrounder.Ground(target.Hwnd);
+            }
+            finally
+            {
+                watch.Stop();
+                uiaMs = watch.Elapsed.TotalMilliseconds;
+            }
+        });
+        async Task<IReadOnlyList<UIElement>> MapOcrAndMeasureAsync()
+        {
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                return await _screenMapper.MapAsync(frame.PngBytes).ConfigureAwait(false);
+            }
+            finally
+            {
+                watch.Stop();
+                ocrMs = watch.Elapsed.TotalMilliseconds;
+            }
+        }
+
+        var ocrTask = MapOcrAndMeasureAsync();
         await Task.WhenAll(uiaTask, ocrTask).ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
 
+        var mergeWatch = Stopwatch.StartNew();
         var merged = _merger.Merge(uiaTask.Result, ocrTask.Result);
+        mergeWatch.Stop();
+        totalWatch.Stop();
+        try
+        {
+            _timingLog?.Invoke(
+                $"uia={uiaMs:0}ms ocr={ocrMs:0}ms merge={mergeWatch.Elapsed.TotalMilliseconds:0}ms " +
+                $"total={totalWatch.Elapsed.TotalMilliseconds:0}ms elements={merged.Count}");
+        }
+        catch
+        {
+            // Diagnostics must not change the grounding result.
+        }
+
         return (frame, merged);
     }
 

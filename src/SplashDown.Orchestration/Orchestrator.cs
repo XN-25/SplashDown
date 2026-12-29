@@ -949,6 +949,12 @@ public sealed class Orchestrator : IOrchestrator
                 $"ground={groundMs:0}ms annotate={annotateMs:0}ms " +
                 $"turn={turnMs:0}ms execute={executeMs:0}ms " +
                 $"settle={settleMs:0}ms verify={verifyMs:0}ms");
+            groundMs = 0;
+            annotateMs = 0;
+            turnMs = 0;
+            executeMs = 0;
+            settleMs = 0;
+            verifyMs = 0;
         }
 
         async Task<IReadOnlyList<UIElement>> GroundLiveAsync(
@@ -1223,18 +1229,19 @@ public sealed class Orchestrator : IOrchestrator
             var voiceTranscript = new StringBuilder();
             var searchOpenTimes = new List<DateTimeOffset>();
             var recentSiteOpens = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-            var lastClickSignature = string.Empty;
-            var lastClickWasCoords = false;
+            var lastClickTargetId = string.Empty;
+            var lastClickHasPixelPoint = false;
             var lastClickPixelX = 0d;
             var lastClickPixelY = 0d;
             var repeatClickCount = 0;
+            var lastActionHadMajorScreenChange = false;
             var turns = 0;
             var events = 0;
 
             void ResetRepeatClick()
             {
-                lastClickSignature = string.Empty;
-                lastClickWasCoords = false;
+                lastClickTargetId = string.Empty;
+                lastClickHasPixelPoint = false;
                 lastClickPixelX = 0d;
                 lastClickPixelY = 0d;
                 repeatClickCount = 0;
@@ -1245,29 +1252,31 @@ public sealed class Orchestrator : IOrchestrator
                 if (!TryGetLiveClickSignature(
                         intent,
                         latestFrame,
-                        out var signature,
-                        out var isCoords,
+                        groundings,
+                        out var targetId,
+                        out var hasPixelPoint,
                         out var pixelX,
                         out var pixelY))
                 {
                     return false;
                 }
 
-                var same = lastClickSignature.Length > 0 &&
-                           string.Equals(
-                               lastClickSignature,
-                               signature,
-                               StringComparison.OrdinalIgnoreCase) &&
-                           lastClickWasCoords == isCoords &&
-                           (!isCoords ||
-                            ClickDistancePixels(
-                                lastClickPixelX,
-                                lastClickPixelY,
-                                pixelX,
-                                pixelY) <= RepeatClickRadiusPixels);
+                var sameTarget = targetId.Length > 0 &&
+                                 string.Equals(
+                                     lastClickTargetId,
+                                     targetId,
+                                     StringComparison.OrdinalIgnoreCase);
+                var samePoint = hasPixelPoint && lastClickHasPixelPoint &&
+                                ClickDistancePixels(
+                                    lastClickPixelX,
+                                    lastClickPixelY,
+                                    pixelX,
+                                    pixelY) <= RepeatClickRadiusPixels;
+                var same = (lastClickTargetId.Length > 0 || lastClickHasPixelPoint) &&
+                           (sameTarget || samePoint);
                 repeatClickCount = same ? repeatClickCount + 1 : 1;
-                lastClickSignature = signature;
-                lastClickWasCoords = isCoords;
+                lastClickTargetId = targetId;
+                lastClickHasPixelPoint = hasPixelPoint;
                 lastClickPixelX = pixelX;
                 lastClickPixelY = pixelY;
                 return same && repeatClickCount > MaxConsecutiveIdenticalClicks;
@@ -1350,8 +1359,11 @@ public sealed class Orchestrator : IOrchestrator
                     .ConfigureAwait(false);
             }
 
-            async Task<LiveIntentResult> RunLiveIntentAsync(ActionIntent intent)
+            async Task<LiveIntentResult> RunLiveIntentAsync(
+                ActionIntent intent,
+                bool allowGroundingReuseAfterType = false)
             {
+                lastActionHadMajorScreenChange = false;
                 if (actionAttempts >= MaxLiveActions)
                 {
                     var limit = StatusNarrator.For(StatusPhase.StepLimit);
@@ -1600,8 +1612,36 @@ public sealed class Orchestrator : IOrchestrator
                     RememberBrowserTabMilestone(preActionFrame);
                 }
 
-                groundings = await GroundLiveAsync(after ?? latestFrame, afterHwnd).ConfigureAwait(false);
-                _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
+                var screenChangeRatio = after is not null &&
+                                        preActionFrame.PngBytes is { Length: > 0 } beforeBytes &&
+                                        after.PngBytes is { Length: > 0 } afterBytesForDiff
+                    ? SettleVerificationService.ComputeDifferenceRatio(beforeBytes, afterBytesForDiff)
+                    : 0d;
+                lastActionHadMajorScreenChange = screenChangeRatio >= 0.5d;
+
+                var isPureType = allowGroundingReuseAfterType &&
+                                 receipt.Status == ActionStatus.Success &&
+                                 receipt.Verified &&
+                                 receipt.Error is null &&
+                                 intent.ActionType?.Trim() is { } typeAction &&
+                                 (string.Equals(typeAction, "type_text", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(typeAction, "type_at_coords", StringComparison.OrdinalIgnoreCase));
+                var canReuseGrounding = isPureType &&
+                                        !lastActionHadMajorScreenChange &&
+                                        stayedOnSameWindow &&
+                                        after is not null;
+                if (canReuseGrounding)
+                {
+                    _runLog?.Log(
+                        "ground",
+                        $"live-after-action reused=true elements={groundings.Count} screenDiff={screenChangeRatio:P0}");
+                }
+                else
+                {
+                    groundings = await GroundLiveAsync(after ?? latestFrame, afterHwnd).ConfigureAwait(false);
+                    _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
+                }
+
                 if (after is not null)
                 {
                     latestFrame = after;
@@ -1704,7 +1744,9 @@ public sealed class Orchestrator : IOrchestrator
                     ["tags"] = tagTable,
                     ["openWindows"] = BuildOpenWindowsSummary(),
                     ["completedSteps"] = history.TakeLast(10).ToArray(),
-                    ["note"] = "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished."
+                    ["note"] = lastActionHadMajorScreenChange
+                        ? "Screen changed significantly — inspect the new state before clicking the same spot again."
+                        : "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished."
                 };
                 if (workingNotes.Count > 0)
                 {
@@ -2721,7 +2763,9 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    var result = await RunLiveIntentAsync(intent)
+                                    var result = await RunLiveIntentAsync(
+                                            intent,
+                                            allowGroundingReuseAfterType: !action.PressEnter)
                                         .ConfigureAwait(false);
                                     if (result.Terminal is not null)
                                     {
@@ -3401,7 +3445,9 @@ public sealed class Orchestrator : IOrchestrator
                                         {
                                             typeIntent.Parameters["replace"] = "true";
                                         }
-                                        var typeResult = await RunLiveIntentAsync(typeIntent)
+                                        var typeResult = await RunLiveIntentAsync(
+                                                typeIntent,
+                                                allowGroundingReuseAfterType: !action.PressEnter)
                                             .ConfigureAwait(false);
                                         if (typeResult.Terminal is not null)
                                         {
@@ -3469,7 +3515,9 @@ public sealed class Orchestrator : IOrchestrator
                                     {
                                         typeIntent.Parameters["replace"] = "true";
                                     }
-                                    var typeResult = await RunLiveIntentAsync(typeIntent)
+                                    var typeResult = await RunLiveIntentAsync(
+                                            typeIntent,
+                                            allowGroundingReuseAfterType: !action.PressEnter)
                                         .ConfigureAwait(false);
                                     if (typeResult.Terminal is not null)
                                     {
@@ -5477,25 +5525,34 @@ public sealed class Orchestrator : IOrchestrator
     private static bool TryGetLiveClickSignature(
         ActionIntent intent,
         CapturedFrame? frame,
-        out string signature,
-        out bool isCoords,
+        IReadOnlyList<UIElement>? groundings,
+        out string targetId,
+        out bool hasPixelPoint,
         out double pixelX,
         out double pixelY)
     {
-        signature = string.Empty;
-        isCoords = false;
+        targetId = string.Empty;
+        hasPixelPoint = false;
         pixelX = 0d;
         pixelY = 0d;
 
         var action = intent.ActionType?.Trim().ToLowerInvariant();
         if (action == "click_element")
         {
-            var target = (intent.Target ?? string.Empty).Trim();
-            if (target.Length > 0)
+            targetId = (intent.Target ?? string.Empty).Trim();
+            var element = FindGroundedElementById(groundings, targetId);
+            var box = element?.BoundingBox;
+            if (box is not null && frame is { Width: > 0, Height: > 0 } &&
+                double.IsFinite(box.X) && double.IsFinite(box.Y) &&
+                double.IsFinite(box.Width) && double.IsFinite(box.Height) &&
+                box.Width > 0 && box.Height > 0)
             {
-                signature = "element:" + target.ToLowerInvariant();
-                return true;
+                pixelX = box.X - frame.X + (box.Width / 2d);
+                pixelY = box.Y - frame.Y + (box.Height / 2d);
+                hasPixelPoint = double.IsFinite(pixelX) && double.IsFinite(pixelY);
             }
+
+            return targetId.Length > 0 || hasPixelPoint;
         }
 
         if (action is not ("click_element" or "click_coords" or "vision_click"))
@@ -5522,11 +5579,10 @@ public sealed class Orchestrator : IOrchestrator
 
         var width = frame is { Width: > 0 } ? frame.Width : 1000d;
         var height = frame is { Height: > 0 } ? frame.Height : 1000d;
-        signature = "coords";
-        isCoords = true;
+        hasPixelPoint = true;
         pixelX = normalizedX * width;
         pixelY = normalizedY * height;
-        return true;
+        return double.IsFinite(pixelX) && double.IsFinite(pixelY);
     }
 
     private static double ClickDistancePixels(

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SplashDown.Automation;
 using SplashDown.Cloud;
 using SplashDown.Cloud.Decisions;
@@ -4967,6 +4968,128 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("[guard] repeat-click blocked count=3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_RepeatedElementAndCoordinateClicksShareResolvedPixelGuard()
+    {
+        var executor = new FakeCanvasExecutor();
+        var target = new GroundedElement
+        {
+            Id = "uia-212",
+            Name = "Continue",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(244, 408, 80, 30),
+            Source = "uia"
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"uia-212"}"""),
+                    Tool("click_coords", """{"x":0.4265625,"y":0.8395833333}"""),
+                    Tool("click_coords", """{"x":0.428125,"y":0.8375}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            grounding: [target]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click continue");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        var blocked = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("\"repeated\":true", blocked, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[guard] repeat-click blocked count=3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_PureTypeReusesGroundingButEnterAndClickRefreshIt()
+    {
+        static async Task<int> RunAsync(string tool, string args)
+        {
+            var harness = new Harness(
+                [
+                    new LiveToolCallEvent([Tool(tool, args)]),
+                    new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+                ],
+                executor: new FakeCanvasExecutor());
+            var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+            await harness.Orchestrator.StartAsync(CancellationToken.None);
+            harness.Hud.RaisePrompt("type into the field");
+            await done;
+            await harness.Orchestrator.StopAsync();
+            return harness.Grounding.Calls;
+        }
+
+        Assert.Equal(1, await RunAsync("type", """{"text":"hello"}"""));
+        Assert.Equal(3, await RunAsync("type", """{"text":"hello","press_enter":true}"""));
+        Assert.Equal(2, await RunAsync("click_coords", """{"x":0.5,"y":0.5}"""));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TimingLogsArePerStepRatherThanCumulative()
+    {
+        var grounding = new FakeGrounding();
+        grounding.BeforeGroundAsync = _ => Task.Delay(120);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.3,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.7,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: new FakeCanvasExecutor(),
+            groundingService: grounding);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click two controls");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var steps = harness.RunLog.Lines
+            .Where(line => line.Contains("[timing]", StringComparison.Ordinal))
+            .Select(line => Regex.Match(line, @"ground=(\d+)ms"))
+            .Where(match => match.Success)
+            .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
+            .TakeLast(2)
+            .ToArray();
+        Assert.Equal(2, steps.Length);
+        Assert.InRange(Math.Abs(steps[1] - steps[0]), 0, 100);
+    }
+
+    [Fact]
+    public async Task LiveGoal_MajorScreenChangeAddsInspectBeforeReclickHint()
+    {
+        var before = TestData.Frame(new byte[2048]);
+        var changed = TestData.Frame(Enumerable.Repeat((byte)255, 2048).ToArray());
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.5,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: new FakeCanvasExecutor(),
+            frames: [before, changed, changed]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click once");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var response = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        using var document = JsonDocument.Parse(response);
+        Assert.True(
+            document.RootElement.GetProperty("note").GetString()!.Contains(
+                "Screen changed significantly — inspect the new state before clicking the same spot again.",
+                StringComparison.Ordinal),
+            response + Environment.NewLine + string.Join(Environment.NewLine, harness.RunLog.Lines));
     }
 
     [Fact]

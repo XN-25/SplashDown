@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-037 - Audit fixes, parallel multi-keyword find_ui (UIA+OCR), unified verbs, goal/spatial/diff tags, silent mode, and timing logs
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1122/1122 passed across 8 test projects)
+- Phase: S-037b - shortcut discovery schema fix, per-step/UIA-OCR timing, safe grounding reuse, and pixel-unified repeat-click guard
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1131/1131 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-037 resumes from baseline commit `a4bff96` after rollback and consolidates the audit fixes and Live/UIA work into one commit.
+- S-037b resumes from clean S-037 commit `4d5dce9`; this task replaces the shortcut-discovery action-planner request with a direct Gemini call, adds per-step and UIA/OCR timing plus safe typing reuse, and unifies repeat-click detection by resolved pixels.
 - No raw shell execution from model
 
 ## Completed Tasks

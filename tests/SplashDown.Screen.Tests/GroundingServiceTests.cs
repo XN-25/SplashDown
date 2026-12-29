@@ -154,8 +154,9 @@ public class GroundingServiceTests
                 }
             ];
         });
+        var timing = new List<string>();
 
-        var service = new GroundingService(provider, uiaSource, ocr);
+        var service = new GroundingService(provider, uiaSource, ocr, timingLog: timing.Add);
 
         var (_, elements) = await service.GroundAsync();
 
@@ -164,6 +165,8 @@ public class GroundingServiceTests
         Assert.Equal(1, ocr.CallCount);
         Assert.Contains(elements, element => element.Id == "uia-save");
         Assert.Contains(elements, element => element.GetSource() == "ocr");
+        var timingLine = Assert.Single(timing);
+        Assert.Matches("uia=[0-9]+ms ocr=[0-9]+ms merge=[0-9]+ms total=[0-9]+ms elements=[0-9]+", timingLine);
     }
 
     [Fact]
