@@ -155,3 +155,6 @@ S-038b: Continued from the S-038 working tree at baseline b4133c4 after rollback
 
 
 S-038c: Starting from clean S-038b commit aa54af1, Live history now records same-HWND clicked-control name/state transitions after re-grounding, making toggle changes available to Live and Judge evidence. Action replies include a compact best-effort focused-control label, with a non-blocking Search/Find warning for long untargeted typing. Build: 0 warnings/0 errors; offline suite: 1164/1164 tests pass. No new NuGet packages; Live tool count remains 18; UIElement.cs unchanged.
+
+
+S-038d: From clean S-038c commit bf094f3, added one optional Ctrl+F / built-in search / scroll tip to Live and provider planner instructions and added offline assertions for both rendered prompts. Build: 0 warnings/0 errors; offline suite: 1165/1165 tests pass. Tool count remains 18; no new NuGet packages.

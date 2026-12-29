@@ -30,7 +30,8 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "Never return shell commands or shell text; use only structured action intents. " +
         "Example: goal \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
         "{\"intents\":[{\"actionType\":\"click_element\",\"target\":\"btn-save\",\"parameters\":[]}]}. " +
-        "After the button is clicked, the next call includes history [\"click_element btn-save\"] and you should return a confirmation like \"Saved.\".";
+        "After the button is clicked, the next call includes history [\"click_element btn-save\"] and you should return a confirmation like \"Saved.\" " +
+        "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
 
     protected ProviderAdapterBase(
         string providerId,

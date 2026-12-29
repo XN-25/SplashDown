@@ -1,10 +1,14 @@
 using System.Text.Json;
+using SplashDown.Cloud.Adapters;
 using SplashDown.Cloud.Live;
 
 namespace SplashDown.Cloud.Tests;
 
 public class SplashDownLiveToolsTests
 {
+    private const string OptionalSearchTip =
+        "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
+
     private static LiveToolCall Call(string name, string argsJson)
     {
         using var document = JsonDocument.Parse(argsJson);
@@ -416,6 +420,7 @@ public class SplashDownLiveToolsTests
         Assert.DoesNotContain(tools, tool => tool.Name == "type_into_tag");
 
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
+        Assert.Contains(OptionalSearchTip, instruction, StringComparison.Ordinal);
         Assert.Contains("normalized", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("click_tag", instruction, StringComparison.Ordinal);
         Assert.Contains("double_click_tag", instruction, StringComparison.Ordinal);
@@ -480,6 +485,23 @@ public class SplashDownLiveToolsTests
             "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation",
             instruction,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProviderAdapterSystemInstructions_IncludeOptionalSearchTip()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = new GroqProviderAdapter(transport, TestSupport.GroqEndpoint);
+
+        await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var systemInstruction = document.RootElement
+            .GetProperty("messages")[0]
+            .GetProperty("content")
+            .GetString();
+        Assert.Contains(OptionalSearchTip, systemInstruction, StringComparison.Ordinal);
     }
 
     [Fact]

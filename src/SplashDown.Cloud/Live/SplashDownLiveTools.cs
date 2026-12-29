@@ -98,7 +98,8 @@ public static class SplashDownLiveTools
             "For read/tell/summarize goals (for example read the page, tell me what it says, or summarize this document), put the FULL actual answer inside done(summary) — never just \"Done.\" — and make sure the summary states the real content that is visibly shown on the latest screenshot. " +
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands. " +
-            "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel.";
+            "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel. " +
+            "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
     }
 
     public static IReadOnlyList<LiveFunctionDeclaration> CreateHybridTools()
