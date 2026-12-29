@@ -42,6 +42,55 @@ public class SafeCatalogTests
         Assert.Equal(new[] { "--new-window", "file.txt" }, command.Args);
     }
 
+    [Theory]
+    [InlineData("clock")]
+    [InlineData("stopwatch")]
+    [InlineData("timer")]
+    [InlineData("alarms")]
+    [InlineData("alarms & clock")]
+    public void TryResolve_LaunchClockAliases_MapsOnlyToVettedMsClockUri(string alias)
+    {
+        Assert.True(_catalog.TryResolve(TestData.Intent("launch_app", alias), out var command));
+
+        Assert.Equal(SafeCommandKind.LaunchApp, command.Kind);
+        Assert.Equal("ms-clock:", command.App);
+        Assert.True(DefaultProcessLauncher.IsVettedProtocolUri(command.App));
+    }
+
+    [Theory]
+    [InlineData("settings", "ms-settings:")]
+    [InlineData("store", "ms-windows-store:")]
+    [InlineData("camera", "microsoft.windows.camera:")]
+    [InlineData("photos", "ms-photos:")]
+    public void TryResolve_LaunchBuiltInAliases_MapsToFixedAllowlistedUri(string alias, string expectedUri)
+    {
+        Assert.True(_catalog.TryResolve(TestData.Intent("launch_app", alias), out var command));
+
+        Assert.Equal(expectedUri, command.App);
+        Assert.True(DefaultProcessLauncher.IsVettedProtocolUri(command.App));
+    }
+
+    [Theory]
+    [InlineData("winword")]
+    [InlineData("msedge")]
+    [InlineData("Clock")]
+    public void TryResolve_FocusWindow_AcceptsSafeAppOrTitleTokens(string target)
+    {
+        Assert.True(_catalog.TryResolve(TestData.Intent("focus_window", target), out var command));
+        Assert.Equal(SafeCommandKind.FocusWindow, command.Kind);
+        Assert.Equal(target, command.App);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("C:\\Windows\\System32")]
+    [InlineData("word;shutdown")]
+    [InlineData("$(shutdown)")]
+    public void TryResolve_FocusWindow_RejectsEmptyOrUnsafeTarget(string target)
+    {
+        Assert.False(_catalog.TryResolve(TestData.Intent("focus_window", target), out _));
+    }
+
     [Fact]
     public void TryResolve_OpenUrl_AcceptsHttpAndHttps_RejectsOtherSchemes()
     {

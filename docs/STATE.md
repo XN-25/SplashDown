@@ -149,3 +149,6 @@
 - S-038 complete.
 
 S-038 consolidates the work resumed from the S-037b baseline (2f40fba): per-goal checklist/search/outcome state is memory-only, requested subpage completion is stricter, and unexpected foreground drift returns to the pinned window unless the goal explicitly switches context. The implementation is complete. Final verification passed with 0 build warnings, 0 build errors, and 1,137/1,137 offline tests passing. The Live tool surface remains exactly 18 tools.
+
+
+S-038b: Continued from the S-038 working tree at baseline b4133c4 after rollback, consolidating the requested focus/open-app, grounding-cap, and provider-timeout changes. Focuses matching open Clock/Word/Edge windows and pins REST focus targets; adds `focus_window` safe resolution; normalizes and prioritizes up to 40 planner grounding elements; and caps earlier fallback hops at 20 seconds. Build: 0 warnings/0 errors; offline suite: 1158/1158 tests pass. No new NuGet packages; UIElement.cs unchanged.

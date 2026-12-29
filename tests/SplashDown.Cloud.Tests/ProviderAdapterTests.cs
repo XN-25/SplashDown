@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SplashDown.Cloud.Adapters;
+using SplashDown.Core.Models;
 
 namespace SplashDown.Cloud.Tests;
 
@@ -403,7 +404,7 @@ public class ProviderAdapterTests
         using var mapDocument = JsonDocument.Parse(userText[(markerIndex + marker.Length)..]);
         var map = mapDocument.RootElement.EnumerateArray().ToList();
 
-        Assert.Equal(80, map.Count);
+        Assert.Equal(40, map.Count);
         Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "empty-pane");
         Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "zero-area");
         Assert.Equal("long-name", map[0].GetProperty("id").GetString());
@@ -420,6 +421,98 @@ public class ProviderAdapterTests
             Assert.Equal(Math.Round(box.GetProperty("width").GetDouble()), box.GetProperty("width").GetDouble());
             Assert.Equal(Math.Round(box.GetProperty("height").GetDouble()), box.GetProperty("height").GetDouble());
         });
+    }
+
+    [Fact]
+    public async Task PlannerGrounding_CapsAtFortyAndPrioritizesGoalControlsWithNormalizedBounds()
+    {
+        var grounding = Enumerable.Range(0, 100)
+            .Select(index => new UIElement
+            {
+                Id = $"label-{index}",
+                Name = $"General label {index}",
+                ControlType = "Text",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 100 + index,
+                    Y = 50 + index,
+                    Width = 20,
+                    Height = 12
+                }
+            })
+            .Concat(Enumerable.Range(0, 23).Select(index => new UIElement
+            {
+                Id = $"button-{index}",
+                Name = $"Button {index}",
+                ControlType = "Button",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 120 + index,
+                    Y = 80 + index,
+                    Width = 30,
+                    Height = 18
+                }
+            }))
+            .Append(new UIElement
+            {
+                Id = "unlabeled-group",
+                Name = string.Empty,
+                ControlType = "ControlType.Group",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 110,
+                    Y = 60,
+                    Width = 400,
+                    Height = 300
+                }
+            })
+            .Append(new UIElement
+            {
+                Id = "target-payment-history",
+                Name = "Payment history",
+                ControlType = "TabItem",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 420,
+                    Y = 290,
+                    Width = 64,
+                    Height = 48
+                }
+            })
+            .ToArray();
+        var request = TestSupport.Request() with
+        {
+            UserCommand = "open payment history",
+            Grounding = grounding,
+            FrameX = 100,
+            FrameY = 50,
+            FrameWidth = 640,
+            FrameHeight = 480
+        };
+        var transport = new RecordingTransport(TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
+        var adapter = new GroqProviderAdapter(transport, TestSupport.GroqQwenEndpoint);
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var text = document.RootElement
+            .GetProperty("messages")[1]
+            .GetProperty("content")[0]
+            .GetProperty("text")
+            .GetString()!;
+        const string marker = "UI element map: ";
+        var offset = text.IndexOf(marker, StringComparison.Ordinal);
+        using var mapDocument = JsonDocument.Parse(text[(offset + marker.Length)..]);
+        var map = mapDocument.RootElement.EnumerateArray().ToList();
+
+        Assert.Equal(40, map.Count);
+        Assert.Equal("target-payment-history", map[0].GetProperty("id").GetString());
+        var bounds = map[0].GetProperty("boundingBox");
+        Assert.Equal(0.5d, bounds.GetProperty("x").GetDouble());
+        Assert.Equal(0.5d, bounds.GetProperty("y").GetDouble());
+        Assert.Equal(0.1d, bounds.GetProperty("width").GetDouble());
+        Assert.Equal(0.1d, bounds.GetProperty("height").GetDouble());
+        Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "unlabeled-group");
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
+using System.Text.RegularExpressions;
 
 namespace SplashDown.Cloud.Adapters;
 
@@ -156,7 +157,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
     }
 
     /// <summary>Hard cap on grounding elements serialized into a planner prompt.</summary>
-    protected const int MaxGroundingElements = 80;
+    protected const int MaxGroundingElements = 40;
 
     private const int MaxGroundingNameLength = 60;
 
@@ -179,16 +180,21 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
 
     protected static string BuildUserText(PlannerRequest request)
     {
-        // Raw UIA trees can contain 1,600+ elements; sending all of them blows
-        // free-tier token caps. Keep only meaningful, visible controls (named or
-        // interactive), deduplicate, round boxes and cap at 80 in UI order.
-        var elementMap = new List<object>(MaxGroundingElements);
+        // Keep the planner request compact: prioritize goal-matching named and
+        // interactive controls, then serialize at most 40 normalized elements.
+        var candidates = new List<(UIElement Element, string Name, int Score, int Index)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var goalTerms = Regex.Matches(request.UserCommand, @"[\p{L}\p{N}]{3,}", RegexOptions.CultureInvariant)
+            .Select(match => match.Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var sourceIndex = 0;
 
         foreach (var element in request.Grounding)
         {
             if (element is null)
             {
+                sourceIndex++;
                 continue;
             }
 
@@ -196,12 +202,14 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
             var box = safe.BoundingBox;
             if (box.Width <= 0 || box.Height <= 0)
             {
+                sourceIndex++;
                 continue;
             }
 
             var name = TruncateGroundingName(safe.Name);
             if (name.Length == 0 && !IsInteractiveControlType(safe.ControlType))
             {
+                sourceIndex++;
                 continue;
             }
 
@@ -218,22 +226,60 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
                       $"{roundedBox.Width}\u0001{roundedBox.Height}";
             if (!seen.Add(key))
             {
+                sourceIndex++;
                 continue;
             }
 
-            elementMap.Add(new
+            var score = IsInteractiveControlType(safe.ControlType) ? 100 : 0;
+            if (name.Length > 0)
             {
-                safe.Id,
-                Name = name,
-                safe.ControlType,
-                BoundingBox = roundedBox
-            });
-
-            if (elementMap.Count >= MaxGroundingElements)
-            {
-                break;
+                score += 10;
+                score += goalTerms.Count(term => name.Contains(term, StringComparison.OrdinalIgnoreCase)) * 200;
             }
+
+            if (name.Length == 0 && string.Equals(
+                    safe.ControlType.Replace("ControlType.", string.Empty, StringComparison.OrdinalIgnoreCase),
+                    "Group",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                score -= 1000;
+            }
+
+            candidates.Add((safe, name, score, sourceIndex++));
         }
+
+        var elementMap = candidates
+            .OrderByDescending(candidate => candidate.Score)
+            .ThenBy(candidate => candidate.Index)
+            .Take(MaxGroundingElements)
+            .Select(candidate =>
+            {
+                var box = candidate.Element.BoundingBox;
+                var normalizedBox = request.FrameWidth > 0 && request.FrameHeight > 0
+                    ? new
+                    {
+                        X = NormalizeBound(box.X - request.FrameX, request.FrameWidth),
+                        Y = NormalizeBound(box.Y - request.FrameY, request.FrameHeight),
+                        Width = NormalizeBound(box.Width, request.FrameWidth),
+                        Height = NormalizeBound(box.Height, request.FrameHeight)
+                    }
+                    : new
+                    {
+                        X = Math.Round(box.X),
+                        Y = Math.Round(box.Y),
+                        Width = Math.Round(box.Width),
+                        Height = Math.Round(box.Height)
+                    };
+
+                return new
+                {
+                    candidate.Element.Id,
+                    Name = candidate.Name,
+                    candidate.Element.ControlType,
+                    BoundingBox = normalizedBox
+                };
+            })
+            .ToArray();
 
         var elementMapJson = SafeJson.Serialize(elementMap);
         var history = request.History is { Count: > 0 }
@@ -242,6 +288,16 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         return $"User goal: {request.UserCommand}\n" +
                $"Completed steps: {history}\n" +
                $"UI element map: {elementMapJson}";
+    }
+
+    private static double NormalizeBound(double value, int dimension)
+    {
+        if (!double.IsFinite(value) || dimension <= 0)
+        {
+            return 0d;
+        }
+
+        return Math.Round(Math.Clamp(value / dimension, 0d, 1d), 4);
     }
 
     private static string TruncateGroundingName(string? name)

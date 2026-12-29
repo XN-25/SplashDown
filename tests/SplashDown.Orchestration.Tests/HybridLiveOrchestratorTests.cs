@@ -2161,6 +2161,7 @@ public class HybridLiveOrchestratorTests
         public IntPtr Foreground { get; set; } = MainHwnd;
 
         public List<IntPtr> Focused { get; } = [];
+        public List<IntPtr> Captured { get; } = [];
 
         public IReadOnlyList<CapturedWindow> Enumerate() => Windows;
 
@@ -2184,10 +2185,98 @@ public class HybridLiveOrchestratorTests
                 return null;
             }
 
+            Captured.Add(window.Hwnd);
             return TestData.Frame(
                 Enumerable.Repeat(MarkerFor(window.Hwnd), 16).ToArray(),
                 window.ProcessName);
         }
+    }
+
+    [Fact]
+    public async Task RestLaunchClock_FocusesAlreadyOpenTimeWindowInsteadOfLaunching()
+    {
+        var provider = new FocusableWindowProvider();
+        var clockHwnd = new IntPtr(0x600);
+        provider.Windows.Add(new CapturedWindow(clockHwnd, "Time.exe", "Clock", 0, 0, 640, 480));
+        var executor = new FakeCanvasExecutor();
+        var judge = new FakeGoalJudge();
+        var launch = new ActionIntent
+        {
+            ActionType = "launch_app",
+            Target = "clock",
+            Parameters = new Dictionary<string, string>()
+        };
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: launch,
+            isLivePreferred: false,
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open clock");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(clockHwnd, provider.Focused);
+        Assert.Empty(executor.Intents);
+        Assert.Contains(clockHwnd, provider.Captured);
+    }
+
+    [Fact]
+    public async Task RestFocusWindow_WinwordSucceedsAndPinsTheFocusedWindow()
+    {
+        var provider = new FocusableWindowProvider();
+        var wordHwnd = new IntPtr(0x610);
+        provider.Windows.Add(new CapturedWindow(wordHwnd, "WINWORD.EXE", "Report - Microsoft Word", 0, 0, 640, 480));
+        var executor = new FakeCanvasExecutor();
+        var judge = new FakeGoalJudge();
+        var focus = new ActionIntent
+        {
+            ActionType = "focus_window",
+            Target = "winword",
+            Parameters = new Dictionary<string, string>()
+        };
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: focus,
+            isLivePreferred: false,
+            executor: executor,
+            judge: judge,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("focus the open Word document");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(wordHwnd, provider.Focused);
+        Assert.Empty(executor.Intents);
+        Assert.Contains(wordHwnd, provider.Captured);
+        Assert.DoesNotContain(harness.RunLog.Lines, line => line.Contains("unknown or unsafe intent 'focus_window'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BuildLiveContext_DesktopStartsWithCompactFilteredOpenWindowsSummary()
+    {
+        var context = Orchestrator.BuildLiveContext(
+            "open clock",
+            new CapturedFrame(Array.Empty<byte>(), 0, 0, 0, 0, string.Empty),
+            Array.Empty<UIElement>(),
+            Array.Empty<TaggedElement>(),
+            [
+                "Time.exe: Clock",
+                "WINWORD.EXE: Report - Microsoft Word",
+                "WindowsTerminal.exe: Terminal",
+                "SplashDown: HUD"
+            ]);
+
+        Assert.Contains("Open windows: Time.exe: Clock | WINWORD.EXE: Report - Microsoft Word", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("WindowsTerminal", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("SplashDown", context, StringComparison.Ordinal);
     }
 
     [Fact]

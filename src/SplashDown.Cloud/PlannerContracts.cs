@@ -29,6 +29,12 @@ public sealed record PlannerRequest(
     /// reasoning effort (for example Groq Qwen on fallback/retry).
     /// </summary>
     public bool EnableThinking { get; init; }
+
+    /// <summary>Captured frame geometry used to normalize planner grounding bounds.</summary>
+    public int FrameX { get; init; }
+    public int FrameY { get; init; }
+    public int FrameWidth { get; init; }
+    public int FrameHeight { get; init; }
 }
 
 /// <summary>

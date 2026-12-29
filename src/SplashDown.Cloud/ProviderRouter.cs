@@ -23,6 +23,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
     private readonly IRunLogSink? _runLog;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _fallbackCooldown;
+    private readonly TimeSpan _fallbackHopTimeout;
     private readonly object _cooldownSync = new();
     private readonly Dictionary<string, DateTimeOffset> _cooldowns =
         new(StringComparer.OrdinalIgnoreCase);
@@ -32,7 +33,8 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         ProviderConfig? config = null,
         IRunLogSink? runLog = null,
         Func<DateTimeOffset>? utcNow = null,
-        TimeSpan? fallbackCooldown = null)
+        TimeSpan? fallbackCooldown = null,
+        TimeSpan? fallbackHopTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
@@ -59,6 +61,14 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
             throw new ArgumentOutOfRangeException(
                 nameof(fallbackCooldown),
                 "Fallback cooldown must be positive.");
+        }
+
+        _fallbackHopTimeout = fallbackHopTimeout ?? TimeSpan.FromSeconds(20);
+        if (_fallbackHopTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(fallbackHopTimeout),
+                "Fallback hop timeout must be positive.");
         }
     }
 
@@ -143,8 +153,16 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 
             try
             {
+                using var hopCts = nextAdapter is null
+                    ? null
+                    : CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (hopCts is not null)
+                {
+                    hopCts.CancelAfter(_fallbackHopTimeout);
+                }
+
                 var response = await adapter
-                    .PlanAsync(adapterRequest, ct)
+                    .PlanAsync(adapterRequest, hopCts?.Token ?? ct)
                     .ConfigureAwait(false);
 
                 if (response.Intents.Count > 0)

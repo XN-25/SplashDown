@@ -6,6 +6,28 @@ namespace SplashDown.Cloud.Tests;
 
 public class ProviderRouterTests
 {
+    private sealed class SlowProviderAdapter : IProviderAdapter
+    {
+        public string ProviderId => "gemini";
+        public ProviderCapabilities Capabilities { get; } = new(true, true, false, true, true);
+        public bool WasCancelled { get; private set; }
+
+        public async Task<PlannerResponse> PlanAsync(PlannerRequest request, CancellationToken ct)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                WasCancelled = true;
+                throw;
+            }
+
+            throw new InvalidOperationException("The slow provider should never complete.");
+        }
+    }
+
     [Fact]
     public async Task PlanAsync_FirstSuccessWins()
     {
@@ -54,6 +76,22 @@ public class ProviderRouterTests
 
         Assert.Equal("click_element", intent.ActionType);
         Assert.Equal(1, first.CallCount);
+        Assert.Equal(1, second.CallCount);
+    }
+
+    [Fact]
+    public async Task PlanDetailedAsync_SlowProviderWithFallback_IsCancelledAtPerHopCap()
+    {
+        var first = new SlowProviderAdapter();
+        var second = FakeProviderAdapter.Success("groq");
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { first, second },
+            fallbackHopTimeout: TimeSpan.FromMilliseconds(40));
+
+        var response = await router.PlanDetailedAsync(TestSupport.Request(), CancellationToken.None);
+
+        Assert.True(first.WasCancelled);
+        Assert.Single(response.Intents);
         Assert.Equal(1, second.CallCount);
     }
 

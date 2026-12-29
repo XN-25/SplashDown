@@ -18,7 +18,8 @@ public enum SafeCommandKind
     KeyCombo,
     SystemPower,
     OpenFile,
-    Hover
+    Hover,
+    FocusWindow
 }
 
 /// <summary>
@@ -121,6 +122,19 @@ public sealed class SafeCatalog
     private static readonly Regex ControlCharacters = new(@"[\x00-\x1F\x7F]", RegexOptions.Compiled);
     private static readonly Regex AppPathPattern = new(@"^[A-Za-z0-9 ._:\-/\\]+$", RegexOptions.Compiled);
     private static readonly Regex PathForbiddenCharacters = new(@"[;&|<>^`$%!*?\x00-\x1F\x7F]", RegexOptions.Compiled);
+    private static readonly Regex FocusWindowTokenPattern = new(@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$", RegexOptions.Compiled);
+    private static readonly Dictionary<string, string> BuiltInAppUris = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["clock"] = "ms-clock:",
+        ["stopwatch"] = "ms-clock:",
+        ["timer"] = "ms-clock:",
+        ["alarms"] = "ms-clock:",
+        ["alarms & clock"] = "ms-clock:",
+        ["settings"] = "ms-settings:",
+        ["store"] = "ms-windows-store:",
+        ["camera"] = "microsoft.windows.camera:",
+        ["photos"] = "ms-photos:"
+    };
 
     public bool TryResolve(ActionIntent intent, out SafeCommand command)
     {
@@ -165,6 +179,8 @@ public sealed class SafeCatalog
                 return TryResolveSystemPower(intent, out command);
             case "open_file":
                 return TryResolveOpenFile(intent, out command);
+            case "focus_window":
+                return TryResolveFocusWindow(intent, out command);
             default:
                 // run_shell / shell / powershell / cmd / terminal / anything
                 // unknown fails closed.
@@ -177,6 +193,17 @@ public sealed class SafeCatalog
         command = null!;
 
         var app = (GetParam(intent, "app") ?? intent.Target ?? string.Empty).Trim();
+        var isBuiltInUri = BuiltInAppUris.TryGetValue(app, out var appUri);
+        if (isBuiltInUri)
+        {
+            if (!string.IsNullOrWhiteSpace(GetParam(intent, "args")))
+            {
+                return false;
+            }
+
+            app = appUri!;
+        }
+
         if (!IsValidAppName(app))
         {
             return false;
@@ -208,6 +235,23 @@ public sealed class SafeCatalog
             Kind = SafeCommandKind.LaunchApp,
             App = app,
             Args = args
+        };
+        return true;
+    }
+
+    private static bool TryResolveFocusWindow(ActionIntent intent, out SafeCommand command)
+    {
+        command = null!;
+        var app = (GetParam(intent, "app") ?? intent.Target ?? string.Empty).Trim();
+        if (!FocusWindowTokenPattern.IsMatch(app) || ControlCharacters.IsMatch(app))
+        {
+            return false;
+        }
+
+        command = new SafeCommand
+        {
+            Kind = SafeCommandKind.FocusWindow,
+            App = app
         };
         return true;
     }

@@ -4065,6 +4065,7 @@ public sealed class Orchestrator : IOrchestrator
                 .Where(window =>
                     window is not null &&
                     !_exclusion.IsExcluded(window) &&
+                    !IsOwnOrTerminalWindow(window) &&
                     window.Width >= MinUsableTargetWidth &&
                     window.Height >= MinUsableTargetHeight)
                 .Take(MaxOpenWindows)
@@ -4096,22 +4097,100 @@ public sealed class Orchestrator : IOrchestrator
         var needle = query.Trim();
         try
         {
-            return _windowProvider.Enumerate()
+            var windows = _windowProvider.Enumerate()
                 .Where(window =>
                     window is not null &&
                     !_exclusion.IsExcluded(window) &&
                     window.Width >= MinUsableTargetWidth &&
-                    window.Height >= MinUsableTargetHeight)
-                .FirstOrDefault(window =>
-                    (window.ProcessName ?? string.Empty)
-                        .Contains(needle, StringComparison.OrdinalIgnoreCase) ||
-                    (window.Title ?? string.Empty)
-                        .Contains(needle, StringComparison.OrdinalIgnoreCase));
+                    window.Height >= MinUsableTargetHeight);
+            var lookupKey = Regex.Replace(needle, @"[^a-z0-9]+", string.Empty, RegexOptions.IgnoreCase);
+            if (lookupKey is "clock" or "stopwatch" or "timer" or "alarms" or "alarmsclock")
+            {
+                return windows
+                    .OrderBy(window => IsClockAppWindow(window) ? 0 : 1)
+                    .FirstOrDefault(window => IsWindowLookupMatch(window, needle));
+            }
+
+            return windows.FirstOrDefault(window => IsWindowLookupMatch(window, needle));
         }
         catch
         {
             return null;
         }
+    }
+
+    private CapturedWindow? FindOpenWindowByHwnd(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _windowProvider.Enumerate()
+                .FirstOrDefault(window => window is not null && window.Hwnd == hwnd &&
+                                          !_exclusion.IsExcluded(window));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsOwnOrTerminalWindow(CapturedWindow window)
+    {
+        var process = window.ProcessName ?? string.Empty;
+        var title = window.Title ?? string.Empty;
+        return process.Contains("SplashDown", StringComparison.OrdinalIgnoreCase) ||
+               process.Contains("WindowsTerminal", StringComparison.OrdinalIgnoreCase) ||
+               title.Contains("Windows Terminal", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsWindowLookupMatch(CapturedWindow window, string query)
+    {
+        var process = window.ProcessName ?? string.Empty;
+        var title = window.Title ?? string.Empty;
+        var normalized = query.Trim();
+        if (normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^4];
+        }
+
+        var key = Regex.Replace(normalized, @"[^a-z0-9]+", string.Empty, RegexOptions.IgnoreCase);
+        var processKey = Regex.Replace(process, @"[^a-z0-9]+", string.Empty, RegexOptions.IgnoreCase);
+        if (key is "clock" or "stopwatch" or "timer" or "alarms" or "alarmsclock")
+        {
+            return IsClockAppWindow(window) || title.Contains(normalized, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (key is "word" or "winword")
+        {
+            return processKey.Contains("winword", StringComparison.OrdinalIgnoreCase) ||
+                   title.Contains("Microsoft Word", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(title.Trim(), "Word", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (key is "edge" or "msedge")
+        {
+            return processKey.Contains("msedge", StringComparison.OrdinalIgnoreCase) ||
+                   title.Contains("Edge", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return process.Contains(normalized, StringComparison.OrdinalIgnoreCase) ||
+               title.Contains(normalized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsClockAppWindow(CapturedWindow window)
+    {
+        var processKey = Regex.Replace(
+            window.ProcessName ?? string.Empty,
+            @"[^a-z0-9]+",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+        return (window.Title ?? string.Empty).Contains("Clock", StringComparison.OrdinalIgnoreCase) ||
+               processKey.Equals("time", StringComparison.OrdinalIgnoreCase) ||
+               processKey.Equals("timeexe", StringComparison.OrdinalIgnoreCase);
     }
 
     private static readonly string[] LiveTextInputHints =
@@ -4236,10 +4315,20 @@ public sealed class Orchestrator : IOrchestrator
             .Select(element => FormatLiveElementLine(element, frame, prefix: string.Empty));
 
         var tagLines = BuildLiveTagTable(tags, frame);
-        var windowLines = openWindows is { Count: > 0 }
-            ? string.Join('\n', openWindows.Select(window => $"- {window}"))
-            : "- none";
         var isDesktop = frame.PngBytes is null or { Length: 0 };
+        var visibleWindows = (openWindows ?? Array.Empty<string>())
+            .Where(window =>
+                !window.Contains("SplashDown", StringComparison.OrdinalIgnoreCase) &&
+                !window.Contains("WindowsTerminal", StringComparison.OrdinalIgnoreCase) &&
+                !window.Contains("Windows Terminal", StringComparison.OrdinalIgnoreCase))
+            .Take(MaxOpenWindows)
+            .ToArray();
+        var windowLines = isDesktop
+            ? $"Open windows: {(visibleWindows.Length > 0 ? string.Join(" | ", visibleWindows) : "none")}"
+            : visibleWindows.Length > 0
+                ? "Open windows (ProcessName: Title):\n" +
+                  string.Join('\n', visibleWindows.Select(window => $"- {window}"))
+                : "Open windows (ProcessName: Title):\n- none";
         var windowContext = isDesktop
             ? "Desktop state: no target window is open or capturable (empty desktop). " +
               "Launch or open the needed app to start; no window screenshot is attached yet."
@@ -4252,8 +4341,8 @@ public sealed class Orchestrator : IOrchestrator
                $"Window context: {windowContext}\n" +
                goalSteps +
                shortcutSection +
-               $"Open windows (ProcessName: Title) - call focus_window(app) to switch to one instead of relaunching:\n" +
                $"{windowLines}\n" +
+               "Use focus_window(app) to switch to an open app instead of launching a duplicate.\n" +
                $"Numbered visual tags on the screenshot ([tag] id|label(help)|controlType[state] @zone):\n" +
                $"{string.Join('\n', tagLines)}\n" +
                $"Top UI elements:\n{string.Join('\n', elements)}";
@@ -4870,6 +4959,10 @@ public sealed class Orchestrator : IOrchestrator
         var history = existingHistory ?? new List<string>();
         var targetHwnd = initialTargetHwnd;
         CapturedFrame? initialFrame = null;
+        var taskContext = TaskContext.Create(
+            goal,
+            initialTargetHwnd,
+            FindOpenWindowByHwnd(initialTargetHwnd)?.ProcessName);
         var restFailures = 0;
         var rescueAttempted = false;
         var failureReasons = new List<string>();
@@ -5105,6 +5198,11 @@ public sealed class Orchestrator : IOrchestrator
 
             initialFrame ??= captured;
             targetHwnd = hwnd;
+            if (taskContext.PinnedHwnd == IntPtr.Zero && hwnd != IntPtr.Zero)
+            {
+                taskContext.PinnedHwnd = hwnd;
+                taskContext.PinnedProcessName = FindOpenWindowByHwnd(hwnd)?.ProcessName ?? captured.ProcessName;
+            }
             var groundCopy = StatusNarrator.For(StatusPhase.Ground);
             _hudAdapter.SetRunning(groundCopy);
             RaiseStatus(groundCopy);
@@ -5351,7 +5449,8 @@ public sealed class Orchestrator : IOrchestrator
                         targetHwnd,
                         batchGroundings,
                         ct,
-                        goal)
+                        goal,
+                        taskContext: taskContext)
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -5428,6 +5527,16 @@ public sealed class Orchestrator : IOrchestrator
                     RaiseStatus(powerDone);
                     _hudAdapter.SetIdle(powerDone);
                     return;
+                }
+
+                if (IsFocusWindowIntent(intent) && taskContext.PinnedHwnd != IntPtr.Zero)
+                {
+                    if (targetHwnd != taskContext.PinnedHwnd)
+                    {
+                        RememberRestMilestone(targetHwnd, taskContext.PinnedHwnd, batchFrame);
+                    }
+
+                    targetHwnd = taskContext.PinnedHwnd;
                 }
 
                 var closeLabel = ResolveTargetName(intent, batchGroundings);
@@ -6223,7 +6332,8 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<UIElement>? grounding,
         CancellationToken ct,
         string? goal = null,
-        Action<string, double>? onStageTiming = null)
+        Action<string, double>? onStageTiming = null,
+        TaskContext? taskContext = null)
     {
         _runLog?.Log(
             "intent",
@@ -6354,6 +6464,83 @@ public sealed class Orchestrator : IOrchestrator
                     null,
                     "Cancelled by user.",
                     false);
+            }
+        }
+
+        var actionType = intent.ActionType?.Trim().ToLowerInvariant();
+        var appQuery = GetParameter(intent.Parameters ?? new Dictionary<string, string>(), "app") ?? intent.Target;
+        if (actionType == "focus_window" || actionType == "launch_app")
+        {
+            if (!new SafeCatalog().TryResolve(intent, out _))
+            {
+                return new ExecutionReceipt(
+                    intent,
+                    ActionStatus.Failed,
+                    null,
+                    $"Blocked: unknown or unsafe intent '{intent.ActionType}'.",
+                    false)
+                {
+                    Blocked = true
+                };
+            }
+
+            var alreadyOpen = FindOpenWindow(appQuery);
+            if (actionType == "focus_window" && alreadyOpen is null)
+            {
+                return new ExecutionReceipt(
+                    intent,
+                    ActionStatus.Failed,
+                    null,
+                    "Window not found; use launch_app if needed.",
+                    false);
+            }
+
+            if (alreadyOpen is not null)
+            {
+                var focused = false;
+                try
+                {
+                    focused = _windowProvider is IForegroundWindowSource foreground &&
+                              foreground.GetForegroundHwnd() == alreadyOpen.Hwnd;
+                    if (!focused && _windowProvider is IWindowFocuser windowFocuser)
+                    {
+                        focused = windowFocuser.EnsureForeground(alreadyOpen.Hwnd);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _runLog?.LogException("focus", ex, $"query=\"{appQuery}\"");
+                }
+
+                if (focused)
+                {
+                    if (taskContext is not null)
+                    {
+                        taskContext.PinnedHwnd = alreadyOpen.Hwnd;
+                        taskContext.PinnedProcessName = alreadyOpen.ProcessName;
+                    }
+
+                    _runLog?.Log(
+                        "window",
+                        $"focus-existing action={actionType} query=\"{appQuery}\" " +
+                        $"hwnd=0x{alreadyOpen.Hwnd.ToInt64():X} process={alreadyOpen.ProcessName}");
+                    return new ExecutionReceipt(
+                        intent,
+                        ActionStatus.Success,
+                        "VettedLaunch",
+                        null,
+                        Verified: true);
+                }
+
+                if (actionType == "focus_window")
+                {
+                    return new ExecutionReceipt(
+                        intent,
+                        ActionStatus.Failed,
+                        null,
+                        "The matching window could not be focused.",
+                        false);
+                }
             }
         }
 
@@ -7240,7 +7427,11 @@ public sealed class Orchestrator : IOrchestrator
                 null)
             {
                 History = history ?? Array.Empty<string>(),
-                EnableThinking = enableThinking
+                EnableThinking = enableThinking,
+                FrameX = before.X,
+                FrameY = before.Y,
+                FrameWidth = before.Width,
+                FrameHeight = before.Height
             };
             var response = await detailed.PlanDetailedAsync(request, ct).ConfigureAwait(false);
             return new PlanOutcome(
@@ -7599,6 +7790,14 @@ public sealed class Orchestrator : IOrchestrator
         return string.Equals(
             intent.ActionType?.Trim(),
             "system_power",
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsFocusWindowIntent(ActionIntent intent)
+    {
+        return string.Equals(
+            intent.ActionType?.Trim(),
+            "focus_window",
             StringComparison.OrdinalIgnoreCase);
     }
 

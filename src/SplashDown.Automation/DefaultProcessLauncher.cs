@@ -113,7 +113,8 @@ public class DefaultProcessLauncher : IProcessLauncher
     }
 
     /// <summary>
-    /// Only ms-settings: and absolute http(s):// URIs may use shell activation.
+    /// Only the fixed built-in Windows app protocols and absolute http(s)://
+    /// URIs may use shell activation.
     /// </summary>
     public static bool IsVettedProtocolUri(string? value)
     {
@@ -141,6 +142,11 @@ public class DefaultProcessLauncher : IProcessLauncher
             return !string.IsNullOrEmpty(uri.Host);
         }
 
-        return string.Equals(uri.Scheme, "ms-settings", StringComparison.OrdinalIgnoreCase);
+        return uri.Scheme.ToLowerInvariant() is
+            "ms-settings" or
+            "ms-clock" or
+            "ms-windows-store" or
+            "microsoft.windows.camera" or
+            "ms-photos";
     }
 }
