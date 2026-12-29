@@ -751,6 +751,36 @@ public sealed class Orchestrator : IOrchestrator
         return !actionVerbs.Any(verb => trimmed.Contains(verb, StringComparison.Ordinal));
     }
 
+    private static bool IsExplicitNoActionExplanation(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        string[] explanationCues =
+        [
+            "i can't",
+            "i cannot",
+            "i am unable",
+            "i'm unable",
+            "unable to",
+            "cannot complete",
+            "can't complete",
+            "not possible",
+            "need more information",
+            "need clarification",
+            "need the person's name",
+            "need a name",
+            "please clarify",
+            "could you clarify",
+            "who do you mean",
+            "which person",
+            "which chat"
+        ];
+        return explanationCues.Any(cue => message.Contains(cue, StringComparison.OrdinalIgnoreCase));
+    }
+
     private async Task DiscardPendingLiveStartupAsync(
         Task<ILiveSession>? sessionTask)
     {
@@ -1457,6 +1487,7 @@ public sealed class Orchestrator : IOrchestrator
 
             var consecutiveFailures = 0;
             var nudgeSent = false;
+            var zeroActionNudgeSent = false;
             var completionNudged = false;
             var plainTextNudges = 0;
             var judgeRejections = 0;
@@ -2480,22 +2511,57 @@ public sealed class Orchestrator : IOrchestrator
                         }
                         else if (actionsTaken == 0 && nudgeSent)
                         {
-                            // Text-only completion is only valid when no action
-                            // was attempted at all (for example a pure question).
                             var message = transcript.ToString().Trim();
-                            if (!string.IsNullOrWhiteSpace(message))
+                            if (IsPureGreetingOrQuestion(goal))
                             {
-                                _hudAdapter.ShowResult(message);
+                                if (!string.IsNullOrWhiteSpace(message))
+                                {
+                                    _hudAdapter.ShowResult(message);
+                                }
+
+                                _runLog?.Log(
+                                    "result",
+                                    "status=live-completed reason=pure-answer actions=0");
+                                var pureAnswerDone = StatusNarrator.For(StatusPhase.Success);
+                                RaiseStatus(pureAnswerDone);
+                                _hudAdapter.SetIdle(pureAnswerDone);
+                                return new LiveGoalOutcome(
+                                    LiveGoalResult.Completed,
+                                    history,
+                                    targetHwnd);
                             }
 
-                            _runLog?.Log("result", "status=live-completed");
-                            var done = StatusNarrator.For(StatusPhase.Success);
-                            RaiseStatus(done);
-                            _hudAdapter.SetIdle(done);
-                            return new LiveGoalOutcome(
-                                LiveGoalResult.Completed,
-                                history,
-                                targetHwnd);
+                            if (IsExplicitNoActionExplanation(message))
+                            {
+                                _hudAdapter.ShowResult(message);
+                                _runLog?.Log(
+                                    "result",
+                                    "status=live-completed reason=explicit-explanation actions=0");
+                                var explanationDone = StatusNarrator.For(StatusPhase.Success);
+                                RaiseStatus(explanationDone);
+                                _hudAdapter.SetIdle(explanationDone);
+                                return new LiveGoalOutcome(
+                                    LiveGoalResult.Completed,
+                                    history,
+                                    targetHwnd);
+                            }
+
+                            if (!zeroActionNudgeSent)
+                            {
+                                zeroActionNudgeSent = true;
+                                _runLog?.Log(
+                                    "live",
+                                    "zero-action completion nudge=1 reason=actionable-goal-unstarted");
+                                await session.SendClientTextAsync(
+                                        "No action was executed yet. Inspect the screen, call find_ui, or scroll to start the task — only call done when finished, or explain via cannot_do if impossible.",
+                                        true,
+                                        ct)
+                                    .ConfigureAwait(false);
+                                transcript.Clear();
+                                break;
+                            }
+
+                            return FinishLiveFailure("status=live-failed", "zero-action-unresolved");
                         }
                         else
                         {

@@ -1377,6 +1377,44 @@ public class HybridLiveOrchestratorTests
         Assert.Empty(executor.Intents);
         Assert.Empty(harness.Safety.Evaluated);
         Assert.Equal(0, harness.Planner.Calls);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "status=live-completed reason=pure-answer actions=0",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ActionableZeroActionCompletion_NudgesOnceAndSurfacesClarification()
+    {
+        const string clarification = "I need the person's name to find the right chat.";
+        var harness = new Harness(
+        [
+            TextTurn("Done."),
+            TextTurn("Done."),
+            TextTurn(clarification)
+        ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open the archived chat with the person who sent the dosage");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            harness.Live.SentTexts,
+            text => text.Contains(
+                "No action was executed yet. Inspect the screen, call find_ui, or scroll to start the task",
+                StringComparison.Ordinal));
+        Assert.Single(harness.Live.SentTexts.Where(text => text.Contains(
+            "No action was executed yet.",
+            StringComparison.Ordinal)));
+        Assert.Contains(clarification, harness.Hud.Results);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "status=live-completed reason=explicit-explanation actions=0",
+                StringComparison.Ordinal));
     }
 
     [Fact]
@@ -3145,6 +3183,7 @@ public class HybridLiveOrchestratorTests
         Assert.Contains(
             harness.RunLog.Lines,
             line => line.Contains("[live] escalate=doer reason=cannot_do", StringComparison.Ordinal));
+        Assert.Contains(harness.Hud.Results, result => result.Contains("stuck", StringComparison.Ordinal));
         Assert.Equal(1, harness.Planner.Calls);
     }
 
