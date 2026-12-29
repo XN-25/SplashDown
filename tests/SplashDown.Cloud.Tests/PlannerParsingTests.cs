@@ -389,7 +389,7 @@ public class PlannerParsingTests
     }
 
     [Fact]
-    public async Task Gemini_InvalidThinkingLevel_FallsBackToMedium()
+    public void Gemini_InvalidThinkingLevel_FallsBackToMedium()
     {
         var adapter = new GeminiProviderAdapter(
             new RecordingTransport(TestSupport.PlanJson),

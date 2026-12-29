@@ -359,7 +359,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             ocrProcessor,
             exclusion);
         var grounding = new ScreenGroundingServiceAdapter(groundingService);
-        var uiElementFinder = new UiaGrounder(uiaSource);
+        var uiElementFinder = new UiaGrounder(uiaSource, ocrProcessor);
 
         var safetyPolicy = new SafetyPolicy();
 
@@ -487,7 +487,9 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             };
         }
 
-        var shortcutCatalog = new FileShortcutCatalog(discoverAsync: discoverShortcuts);
+        var shortcutCatalog = new FileShortcutCatalog(
+            discoverAsync: discoverShortcuts,
+            backgroundDiscovery: true);
 
         var audioPlayer = new Audio.Win32AudioPlayer();
         var orchestrator = new Orchestrator(

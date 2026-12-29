@@ -106,6 +106,10 @@ public class GeminiDecisionClientTests
             "For writing/typing tasks, verify the text forms a complete thought ending in punctuation (. ! ?) rather than trailing off mid-sentence onto blank space",
             input[0].GetProperty("text").GetString()!,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "confirm that exact conversation/tab header is open in the main view",
+            input[0].GetProperty("text").GetString()!,
+            StringComparison.Ordinal);
 
         var allLogs = string.Join("\n", log.Lines);
         Assert.DoesNotContain("decision-secret-key", allLogs, StringComparison.Ordinal);

@@ -876,10 +876,12 @@ public class HybridLiveOrchestratorTests
             StringComparison.Ordinal);
         var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
         Assert.Contains("\"executed\":true", responseJson, StringComparison.Ordinal);
+        Assert.Contains("[Main Content]", responseJson, StringComparison.Ordinal);
         Assert.Contains(
-            "\"tags\":[\"[1] btn-tag|Play|ControlType.Button @top-left\"]",
+            "[1] btn-tag|Play|ControlType.Button",
             responseJson,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("updatedTags", responseJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1129,11 +1131,11 @@ public class HybridLiveOrchestratorTests
 
         var context = harness.Live.SentTexts[0];
         Assert.Contains("btn-00|", context, StringComparison.Ordinal);
-        Assert.Contains("btn-39|", context, StringComparison.Ordinal);
-        Assert.DoesNotContain("btn-40|", context, StringComparison.Ordinal);
-        Assert.DoesNotContain("btn-44|", context, StringComparison.Ordinal);
+        Assert.Contains("btn-29|", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("btn-30|", context, StringComparison.Ordinal);
+        Assert.DoesNotContain("btn-34|", context, StringComparison.Ordinal);
         Assert.Equal(
-            80,
+            60,
             context.Split('\n').Count(line =>
                 line.Contains("|ControlType.Button", StringComparison.Ordinal)));
     }
@@ -1888,7 +1890,8 @@ public class HybridLiveOrchestratorTests
         Assert.True(grounding.Calls >= 2);
         Assert.DoesNotContain("btn-close", harness.Live.SentTexts[0], StringComparison.Ordinal);
         var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
-        Assert.Contains("\"updatedTags\":", responseJson, StringComparison.Ordinal);
+        Assert.Contains("\"tags\":", responseJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("updatedTags", responseJson, StringComparison.Ordinal);
         Assert.Contains("btn-close|Close", responseJson, StringComparison.Ordinal);
         Assert.Contains("btn-play|Play", responseJson, StringComparison.Ordinal);
         Assert.True(harness.Live.SentFrames.Count >= 2);
@@ -2216,7 +2219,8 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("notepad.exe: Notes", reply, StringComparison.Ordinal);
         Assert.Contains("completedSteps", reply, StringComparison.Ordinal);
         Assert.Contains("click_element btn-save", reply, StringComparison.Ordinal);
-        Assert.Contains("do NOT repeat", reply, StringComparison.Ordinal);
+        Assert.Contains("never repeat a worked action", reply, StringComparison.Ordinal);
+        Assert.DoesNotContain("updatedTags", reply, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -4123,10 +4127,19 @@ public class HybridLiveOrchestratorTests
         var result = Assert.Single(harness.Live.ToolResponses[0]);
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Response));
         Assert.True(document.RootElement.GetProperty("ok").GetBoolean());
-        var match = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray().ToArray());
+        Assert.True(document.RootElement.GetProperty("found").GetBoolean());
+        var match = Assert.Single(document.RootElement.GetProperty("matches").EnumerateArray().ToArray());
         Assert.Equal("btn-deep-download", match.GetProperty("id").GetString());
+        Assert.Equal("Download Report", match.GetProperty("name").GetString());
+        Assert.Equal("Save PDF", match.GetProperty("helpText").GetString());
+        Assert.Equal("Enabled", match.GetProperty("state").GetString());
+        Assert.Equal("uia", match.GetProperty("source").GetString());
+        Assert.Equal("main", match.GetProperty("region").GetString());
+        Assert.Contains("Download", match.GetProperty("matchedQueries").EnumerateArray().Select(item => item.GetString()));
         Assert.Equal(0.5, match.GetProperty("x").GetDouble());
         Assert.Equal(0.75, match.GetProperty("y").GetDouble());
+        Assert.Equal(0, match.GetProperty("width").GetDouble());
+        Assert.Equal(0, match.GetProperty("height").GetDouble());
         // Verify injected element was clickable by id
         var clicked = Assert.Single(executor.Intents);
         Assert.Equal("btn-deep-download", clicked.Target);

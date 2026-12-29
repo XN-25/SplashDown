@@ -99,6 +99,36 @@ public class ShortcutCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task BackgroundDiscovery_EmptyResultIsPersistedAndNotRepeatedAfterReload()
+    {
+        var calls = 0;
+        var catalog = new FileShortcutCatalog(
+            _cachePath,
+            discoverAsync: (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult<IReadOnlyDictionary<string, string>>(
+                    new Dictionary<string, string>());
+            },
+            backgroundDiscovery: true);
+
+        Assert.Empty(await catalog.GetShortcutsAsync("empty-app", null, CancellationToken.None));
+        Assert.True(SpinWait.SpinUntil(() => calls == 1, TimeSpan.FromSeconds(2)));
+
+        var reloaded = new FileShortcutCatalog(
+            _cachePath,
+            discoverAsync: (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult<IReadOnlyDictionary<string, string>>(
+                    new Dictionary<string, string>());
+            },
+            backgroundDiscovery: true);
+        Assert.Empty(await reloaded.GetShortcutsAsync("empty-app", null, CancellationToken.None));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public void BuildLiveContext_IncludesCompactShortcutsLineForActiveProcess()
     {
         var frame = new CapturedFrame([1, 2, 3], 0, 0, 800, 600, "winword");

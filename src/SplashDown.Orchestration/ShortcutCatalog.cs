@@ -46,6 +46,7 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
     private readonly string _cachePath;
     private readonly Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string>>>? _discoverAsync;
     private readonly SafeCatalog _safeCatalog;
+    private readonly bool _backgroundDiscovery;
     private readonly object _gate = new();
     private readonly HashSet<string> _discoveryAttempted = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, Dictionary<string, string>>? _cache;
@@ -53,13 +54,15 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
     public FileShortcutCatalog(
         string? cachePath = null,
         Func<string, CancellationToken, Task<IReadOnlyDictionary<string, string>>>? discoverAsync = null,
-        SafeCatalog? safeCatalog = null)
+        SafeCatalog? safeCatalog = null,
+        bool backgroundDiscovery = false)
     {
         _cachePath = string.IsNullOrWhiteSpace(cachePath)
             ? GetDefaultCachePath()
             : cachePath;
         _discoverAsync = discoverAsync;
         _safeCatalog = safeCatalog ?? new SafeCatalog();
+        _backgroundDiscovery = backgroundDiscovery;
     }
 
     public static string GetDefaultCachePath()
@@ -89,6 +92,7 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
             {
                 appShortcuts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 cache[appKey] = appShortcuts;
+                dirty = true;
             }
 
             if (MergeFromGrounding(appShortcuts, grounding))
@@ -98,12 +102,16 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
 
             if (appShortcuts.Count < SparseThreshold &&
                 _discoverAsync is not null &&
-                _discoveryAttempted.Add(appKey))
+                !_discoveryAttempted.Contains(appKey))
             {
+                // Record the attempt in memory and persist the marker even when
+                // discovery later returns zero usable shortcuts.
+                _discoveryAttempted.Add(appKey);
                 shouldDiscover = true;
+                dirty = true;
             }
 
-            if (dirty && !shouldDiscover)
+            if (dirty && (!shouldDiscover || _backgroundDiscovery))
             {
                 SaveLocked(cache);
             }
@@ -111,38 +119,77 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
 
         if (shouldDiscover)
         {
-            IReadOnlyDictionary<string, string>? discovered = null;
-            try
+            if (_backgroundDiscovery)
             {
-                discovered = await _discoverAsync!(appKey, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                // One-time discovery is best-effort; never fail a prompt.
-                discovered = null;
-            }
-
-            lock (_gate)
-            {
-                var cache = EnsureLoadedLocked();
-                if (!cache.TryGetValue(appKey, out var appShortcuts))
+                // Return cached + live UIA shortcuts immediately; discovery runs
+                // in the background and is merged for subsequent turns.
+                var discover = _discoverAsync!;
+                _ = Task.Run(async () =>
                 {
-                    appShortcuts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    cache[appKey] = appShortcuts;
+                    try
+                    {
+                        var discovered = await discover(appKey, CancellationToken.None).ConfigureAwait(false);
+                        if (discovered is null)
+                        {
+                            return;
+                        }
+
+                        lock (_gate)
+                        {
+                            var cache = EnsureLoadedLocked();
+                            if (!cache.TryGetValue(appKey, out var appShortcuts))
+                            {
+                                appShortcuts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                cache[appKey] = appShortcuts;
+                            }
+
+                            if (MergeFromDictionary(appShortcuts, discovered, MaxCachedPerApp))
+                            {
+                                SaveLocked(cache);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Background discovery is best-effort; never fail a prompt.
+                    }
+                });
+            }
+            else
+            {
+                IReadOnlyDictionary<string, string>? discovered = null;
+                try
+                {
+                    discovered = await _discoverAsync!(appKey, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // One-time discovery is best-effort; never fail a prompt.
+                    discovered = null;
                 }
 
-                if (discovered is not null && MergeFromDictionary(appShortcuts, discovered, MaxCachedPerApp))
+                lock (_gate)
                 {
-                    dirty = true;
-                }
+                    var cache = EnsureLoadedLocked();
+                    if (!cache.TryGetValue(appKey, out var appShortcuts))
+                    {
+                        appShortcuts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        cache[appKey] = appShortcuts;
+                    }
 
-                if (dirty)
-                {
-                    SaveLocked(cache);
+                    if (discovered is not null && MergeFromDictionary(appShortcuts, discovered, MaxCachedPerApp))
+                    {
+                        dirty = true;
+                    }
+
+                    if (dirty)
+                    {
+                        SaveLocked(cache);
+                    }
                 }
             }
         }
@@ -349,12 +396,12 @@ public sealed class FileShortcutCatalog : IShortcutCatalog
                     continue;
                 }
 
+                // Presence of an entry (even empty) records that discovery was
+                // already attempted for this app.
+                _discoveryAttempted.Add(appKey);
                 var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 MergeFromDictionary(map, entries, MaxCachedPerApp);
-                if (map.Count > 0)
-                {
-                    _cache[appKey] = map;
-                }
+                _cache[appKey] = map;
             }
         }
         catch

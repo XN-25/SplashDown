@@ -134,6 +134,7 @@ public class ProviderAdapterTests
 
         using var document = JsonDocument.Parse(transport.LastRequestBody!);
         var root = document.RootElement;
+        Assert.Equal(512, root.GetProperty("max_tokens").GetInt32());
         Assert.True(root.TryGetProperty("response_format", out var responseFormat));
         Assert.False(root.TryGetProperty("tools", out _));
         Assert.False(root.TryGetProperty("tool_choice", out _));

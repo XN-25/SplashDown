@@ -132,10 +132,17 @@ public sealed class ScreenGroundingServiceAdapter : IGroundingService
         _groundingService = groundingService ?? throw new ArgumentNullException(nameof(groundingService));
     }
 
-    public async Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default)
+    {
+        return GroundAsync(ct, IntPtr.Zero);
+    }
+
+    public async Task<IReadOnlyList<UIElement>> GroundAsync(
+        CancellationToken ct,
+        IntPtr preferredHwnd)
     {
         var (_, elements) = await _groundingService
-            .GroundAsync(ct)
+            .GroundAsync(ct, preferredHwnd)
             .ConfigureAwait(false);
         return elements;
     }

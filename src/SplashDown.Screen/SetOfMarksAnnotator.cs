@@ -15,7 +15,7 @@ public sealed record AnnotatedFrame(
     string MimeType = "image/png");
 
 /// <summary>
-/// Numbered Set-of-Marks overlay: selects up to 50 useful grounded elements,
+/// Numbered Set-of-Marks overlay: selects up to 30 useful grounded elements,
 /// draws high-contrast [N] badges on the captured frame, and returns the
 /// annotated PNG plus the tag map. Rendering is pure C# on an RGBA buffer
 /// (no WPF STA or GDI handles); PNG decoding uses Windows.Graphics.Imaging
@@ -23,12 +23,59 @@ public sealed record AnnotatedFrame(
 /// </summary>
 public static class SetOfMarksAnnotator
 {
-    public const int MaxTags = 80;
+    public const int MaxTags = 30;
     public const int MaxJpegWidth = 1280;
     public const int JpegQuality = 72;
 
-    private const int BorderThickness = 2;
+    private const int BorderThickness = 1;
     private const double GiantWrapperRatio = 0.70;
+
+    private static readonly HashSet<string> GoalStopwords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "the",
+        "and",
+        "open",
+        "click",
+        "this",
+        "that",
+        "with",
+        "from",
+        "into",
+        "for"
+    };
+
+    private static readonly string[] BrowserChromeGoalHints =
+    [
+        "tab",
+        "url",
+        "address",
+        "bookmark",
+        "back",
+        "forward",
+        "refresh",
+        "reload"
+    ];
+
+    private static readonly string[] BrowserProcessNames =
+    [
+        "msedge",
+        "chrome",
+        "chromium",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc"
+    ];
+
+    private static readonly string[] PopupControlHints =
+    [
+        "MenuItem",
+        "Menu",
+        "Popup",
+        "Dialog",
+        "Modal"
+    ];
 
     private static readonly string[] TextInputHints =
     [
@@ -82,7 +129,9 @@ public static class SetOfMarksAnnotator
     /// </summary>
     public static IReadOnlyList<TaggedElement> SelectTags(
         CapturedFrame frame,
-        IReadOnlyList<UIElement>? grounding)
+        IReadOnlyList<UIElement>? grounding,
+        string? goal = null,
+        IReadOnlySet<string>? newlyAppearedKeys = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
 
@@ -91,6 +140,9 @@ public static class SetOfMarksAnnotator
             return Array.Empty<TaggedElement>();
         }
 
+        var goalKeywords = ExtractGoalKeywords(goal);
+        var goalTargetsBrowserChrome = GoalTargetsBrowserChrome(goal);
+        var isBrowserProcess = IsBrowserProcess(frame.ProcessName);
         var frameArea = (double)frame.Width * frame.Height;
         var candidates = new List<Candidate>(grounding.Count);
 
@@ -153,6 +205,34 @@ public static class SetOfMarksAnnotator
                 priority += 1;
             }
 
+            if (goalKeywords.Count > 0 &&
+                (MatchesGoalKeywords(element.Name, goalKeywords) ||
+                 MatchesGoalKeywords(GetHelpText(element), goalKeywords) ||
+                 MatchesGoalKeywords(element.Id, goalKeywords)))
+            {
+                priority += 10;
+            }
+
+            if (ContainsAny(element.ControlType, PopupControlHints) ||
+                UiRegionClassifier.IsActiveMenuOrPopup(element))
+            {
+                priority += 15;
+            }
+
+            if (newlyAppearedKeys is not null &&
+                newlyAppearedKeys.Count > 0 &&
+                newlyAppearedKeys.Contains(UiElementIdentity.Key(element)))
+            {
+                priority += 12;
+            }
+
+            if (isBrowserProcess &&
+                !goalTargetsBrowserChrome &&
+                localY + height <= 95)
+            {
+                priority -= 8;
+            }
+
             candidates.Add(new Candidate(element, localBox, priority, area));
         }
 
@@ -199,15 +279,34 @@ public static class SetOfMarksAnnotator
     /// Annotates the captured frame. Any decode/encode failure returns the
     /// original PNG bytes together with the selected tag map.
     /// </summary>
+    public static Task<AnnotatedFrame> AnnotateAsync(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct = default)
+    {
+        return AnnotateAsync(frame, grounding, goal: null, newlyAppearedKeys: null, ct);
+    }
+
+    public static Task<AnnotatedFrame> AnnotateAsync(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        string? goal,
+        CancellationToken ct = default)
+    {
+        return AnnotateAsync(frame, grounding, goal, newlyAppearedKeys: null, ct);
+    }
+
     public static async Task<AnnotatedFrame> AnnotateAsync(
         CapturedFrame frame,
         IReadOnlyList<UIElement>? grounding,
+        string? goal,
+        IReadOnlySet<string>? newlyAppearedKeys,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ct.ThrowIfCancellationRequested();
 
-        var tags = SelectTags(frame, grounding);
+        var tags = SelectTags(frame, grounding, goal, newlyAppearedKeys);
         if (frame.PngBytes is null or { Length: 0 } || tags.Count == 0)
         {
             return new AnnotatedFrame(frame.PngBytes ?? Array.Empty<byte>(), tags);
@@ -234,15 +333,34 @@ public static class SetOfMarksAnnotator
     /// wide, quality 72) for the Live session and REST planners. Decode/encode
     /// failures fall back to the annotated PNG, then to the original bytes.
     /// </summary>
+    public static Task<AnnotatedFrame> AnnotateToJpegAsync(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct = default)
+    {
+        return AnnotateToJpegAsync(frame, grounding, goal: null, newlyAppearedKeys: null, ct);
+    }
+
+    public static Task<AnnotatedFrame> AnnotateToJpegAsync(
+        CapturedFrame frame,
+        IReadOnlyList<UIElement>? grounding,
+        string? goal,
+        CancellationToken ct = default)
+    {
+        return AnnotateToJpegAsync(frame, grounding, goal, newlyAppearedKeys: null, ct);
+    }
+
     public static async Task<AnnotatedFrame> AnnotateToJpegAsync(
         CapturedFrame frame,
         IReadOnlyList<UIElement>? grounding,
+        string? goal,
+        IReadOnlySet<string>? newlyAppearedKeys,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ct.ThrowIfCancellationRequested();
 
-        var tags = SelectTags(frame, grounding);
+        var tags = SelectTags(frame, grounding, goal, newlyAppearedKeys);
         if (frame.PngBytes is null or { Length: 0 } || tags.Count == 0)
         {
             return new AnnotatedFrame(frame.PngBytes ?? Array.Empty<byte>(), tags);
@@ -759,6 +877,90 @@ public static class SetOfMarksAnnotator
             element.GetSource(),
             "ocr",
             StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string GetHelpText(UIElement element)
+    {
+        return element is GroundedElement grounded ? grounded.HelpText ?? string.Empty : string.Empty;
+    }
+
+    private static HashSet<string> ExtractGoalKeywords(string? goal)
+    {
+        var keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return keywords;
+        }
+
+        var start = -1;
+        for (var index = 0; index <= goal.Length; index++)
+        {
+            var isWord = index < goal.Length && char.IsLetterOrDigit(goal[index]);
+            if (isWord)
+            {
+                if (start < 0)
+                {
+                    start = index;
+                }
+
+                continue;
+            }
+
+            if (start < 0)
+            {
+                continue;
+            }
+
+            var token = goal.Substring(start, index - start);
+            start = -1;
+            if (token.Length >= 3 && !GoalStopwords.Contains(token))
+            {
+                keywords.Add(token);
+            }
+        }
+
+        return keywords;
+    }
+
+    private static bool MatchesGoalKeywords(string? value, HashSet<string> keywords)
+    {
+        if (string.IsNullOrWhiteSpace(value) || keywords.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var keyword in keywords)
+        {
+            if (value.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool GoalTargetsBrowserChrome(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        return BrowserChromeGoalHints.Any(hint =>
+            goal.Contains(hint, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsBrowserProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var normalized = processName.Trim();
+        return BrowserProcessNames.Any(name =>
+            normalized.Contains(name, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsVisualTagControl(string? controlType)

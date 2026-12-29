@@ -38,7 +38,9 @@ public sealed record LiveToolAction(
     double? Y = null,
     int ClickCount = 1,
     string? Folder = null,
-    double Seconds = 1.5);
+    double Seconds = 1.5,
+    string? Id = null,
+    string[]? Queries = null);
 
 /// <summary>
 /// Hybrid actor tool surface: the Live model drives the desktop one safe step
@@ -50,11 +52,18 @@ public static class SplashDownLiveTools
     public const double WaitMinSeconds = 0.5;
     public const double WaitMaxSeconds = 3.0;
 
-    public static string BuildHybridSystemInstruction()
+    public const string SilentSpeedModePrefix =
+        "SILENT SPEED MODE: The user submitted a typed prompt. Do NOT narrate, explain, or chat between actions. Execute tools immediately with ZERO plain-text narration.";
+
+    public static string BuildHybridSystemInstruction(bool isVoicePrompt = false)
     {
-        return
+        const string voicePrefix =
+            "VOICE MODE: The user spoke their request. Reply naturally and concisely for a hands-free duplex voice conversation.";
+        var modePrefix = isVoicePrompt ? voicePrefix : SilentSpeedModePrefix;
+        return modePrefix + " " +
             "You drive a Windows desktop app through safe tools, one step at a time, while looking at the captured target window. " +
-            "The screenshot may show numbered accessibility tags [1]..[50]. For desktop apps (including browser chrome), check those tags first with click_tag(tag) and type_into_tag(tag, text, press_enter) since they are faster — but if you feel less confident or have even a bit of difficulty with them, it is completely fine to use coordinate clicking directly from the screenshot with click_coords(x, y) and type_at_coords(text, x, y, press_enter). For websites, use coordinate clicking from the screenshot whenever it is clearer or more direct (you may still use tags or find_ui). For games, you MUST use coordinate clicking (click_coords / drag / key_combo) from the screenshot instead of accessibility tags or find_ui. " +
+            "Prefer the unified tools: click(tag|id|x,y,count?) for a single click (count=2 double-clicks), type(text,tag|id|x,y,press_enter?,replace?) to enter text, hover(tag|id|x,y), scroll(direction,amount?,tag|id|x,y), and key(keys). Legacy aliases like click_tag, double_click_tag, double_click_coords, type_into_tag, replace_text, hover_tag, hover_coords remain callable. " +
+            "The screenshot may show numbered accessibility tags [1]..[30]. For desktop apps (including browser chrome), check those tags first with click_tag(tag) and type_into_tag(tag, text, press_enter) since they are faster - but if you feel less confident or have even a bit of difficulty with them, it is completely fine to use coordinate clicking directly from the screenshot with click_coords(x, y) and type_at_coords(text, x, y, press_enter). For websites, use coordinate clicking from the screenshot whenever it is clearer or more direct (you may still use tags or find_ui). For games, you MUST use coordinate clicking (click_coords / drag / key_combo) from the screenshot instead of accessibility tags or find_ui. " +
             "Some controls only appear on hover (for example the Teams file 3-dots icon or YouTube player controls): move the pointer with hover_tag(tag) or hover_coords(x, y), then inspect the fresh screenshot and updated tags before clicking the revealed control. " +
             "When a context menu opens (e.g. looking for 'Download'), read ALL visible menu items first and click the exact match—do NOT click submenus like 'Open in' or 'Change default' when the target action is already in the menu. " +
             "In File Explorer or on the Desktop, opening a folder, file or app icon requires a double-click: use double_click_tag(tag) for tagged items and double_click_coords(x, y) for untagged ones. " +
@@ -88,7 +97,8 @@ public static class SplashDownLiveTools
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +
             "For read/tell/summarize goals (for example read the page, tell me what it says, or summarize this document), put the FULL actual answer inside done(summary) — never just \"Done.\" — and make sure the summary states the real content that is visibly shown on the latest screenshot. " +
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
-            "Never emit shell scripts or raw system commands.";
+            "Never emit shell scripts or raw system commands. " +
+            "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel.";
     }
 
     public static IReadOnlyList<LiveFunctionDeclaration> CreateHybridTools()
@@ -96,142 +106,73 @@ public static class SplashDownLiveTools
         return
         [
             new LiveFunctionDeclaration(
-                "click_element",
-                "Click a UI element from the element map.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        target = new { type = "string" },
-                        x = new { type = "number" },
-                        y = new { type = "number" }
-                    },
-                    required = new[] { "target" }
-                }),
-            new LiveFunctionDeclaration(
-                "click_coords",
-                "Click normalized coordinates inside the captured window (0..1 or 0..1000).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        x = new { type = "number" },
-                        y = new { type = "number" }
-                    },
-                    required = new[] { "x", "y" }
-                }),
-            new LiveFunctionDeclaration(
-                "click_tag",
-                "Click the UI control marked with a numbered [tag] badge on the screenshot.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        tag = new { type = "integer" }
-                    },
-                    required = new[] { "tag" }
-                }),
-            new LiveFunctionDeclaration(
-                "double_click_tag",
-                "Double-click the UI control marked with a numbered [tag] badge (for File Explorer/Desktop items).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        tag = new { type = "integer" }
-                    },
-                    required = new[] { "tag" }
-                }),
-            new LiveFunctionDeclaration(
-                "double_click_coords",
-                "Double-click normalized coordinates inside the captured window (0..1 or 0..1000), for untagged Explorer/Desktop items.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        x = new { type = "number" },
-                        y = new { type = "number" }
-                    },
-                    required = new[] { "x", "y" }
-                }),
-            new LiveFunctionDeclaration(
-                "hover_tag",
-                "Move the pointer over the UI control marked with a numbered [tag] badge without clicking (to reveal hover-only icons or menus).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        tag = new { type = "integer" }
-                    },
-                    required = new[] { "tag" }
-                }),
-            new LiveFunctionDeclaration(
-                "hover_coords",
-                "Move the pointer to normalized coordinates inside the captured window without clicking (0..1 or 0..1000; for hover-only video/player controls).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        x = new { type = "number" },
-                        y = new { type = "number" }
-                    },
-                    required = new[] { "x", "y" }
-                }),
-            new LiveFunctionDeclaration(
-                "type_into_tag",
-                "Click the UI control marked with [tag], type text into it, and optionally press Enter. Set replace_text for search/address bars.",
+                "click",
+                "Click a control: pass tag for a numbered [tag] badge, id for an element/grounding id, or normalized x/y (0..1 or 0..1000). Set count to 2 for a double-click (File Explorer/Desktop items).",
                 new
                 {
                     type = "object",
                     properties = new
                     {
                         tag = new { type = "integer" },
-                        text = new { type = "string" },
-                        press_enter = new { type = "boolean" },
-                        replace_text = new { type = "boolean" }
+                        id = new { type = "string" },
+                        x = new { type = "number" },
+                        y = new { type = "number" },
+                        count = new { type = "integer" }
                     },
-                    required = new[] { "tag", "text" }
+                    required = Array.Empty<string>()
                 }),
             new LiveFunctionDeclaration(
-                "type_at_coords",
-                "Click normalized coordinates, type text into the control there, and optionally press Enter. Set replace_text for search/address bars.",
+                "type",
+                "Type text into a control: pass tag for a numbered [tag] badge, id for an element id, normalized x/y to click first, or neither for the focused control. Set press_enter to submit and replace for search/address bars.",
                 new
                 {
                     type = "object",
                     properties = new
                     {
                         text = new { type = "string" },
+                        tag = new { type = "integer" },
+                        id = new { type = "string" },
                         x = new { type = "number" },
                         y = new { type = "number" },
                         press_enter = new { type = "boolean" },
-                        replace_text = new { type = "boolean" }
-                    },
-                    required = new[] { "text", "x", "y" }
-                }),
-            new LiveFunctionDeclaration(
-                "type_text",
-                "Type text into the focused control or the given element (optional normalized x/y clicks first).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        text = new { type = "string" },
-                        target = new { type = "string" },
-                        x = new { type = "number" },
-                        y = new { type = "number" }
+                        replace = new { type = "boolean" }
                     },
                     required = new[] { "text" }
                 }),
             new LiveFunctionDeclaration(
-                "key_combo",
+                "hover",
+                "Move the pointer over a tagged [tag] control, an element id, or normalized x/y coordinates without clicking.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        tag = new { type = "integer" },
+                        id = new { type = "string" },
+                        x = new { type = "number" },
+                        y = new { type = "number" }
+                    },
+                    required = Array.Empty<string>()
+                }),
+            new LiveFunctionDeclaration(
+                "scroll",
+                "Scroll the window in a direction, optionally over a tagged [tag] control, an element id, or normalized x/y (for example inside a side panel).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        direction = new { type = "string" },
+                        amount = new { type = "integer" },
+                        tag = new { type = "integer" },
+                        id = new { type = "string" },
+                        x = new { type = "number" },
+                        y = new { type = "number" }
+                    },
+                    required = new[] { "direction" }
+                }),
+            new LiveFunctionDeclaration(
+                "key",
                 "Press a key combination such as enter, ctrl+s or alt+tab.",
                 new
                 {
@@ -240,82 +181,31 @@ public static class SplashDownLiveTools
                     required = new[] { "keys" }
                 }),
             new LiveFunctionDeclaration(
-                "scroll",
-                "Scroll the window in a direction, optionally at normalized x/y (for example inside a side panel).",
+                "wait",
+                "Wait briefly (0.5 to 3.0 seconds) for a loading page or app, then get a fresh screenshot and updated tags.",
                 new
                 {
                     type = "object",
-                    properties = new
-                    {
-                        direction = new { type = "string" },
-                        amount = new { type = "integer" },
-                        x = new { type = "number" },
-                        y = new { type = "number" }
-                    },
-                    required = new[] { "direction" }
-                }),
-            new LiveFunctionDeclaration(
-                "drag",
-                "Drag between normalized points.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        fromX = new { type = "number" },
-                        fromY = new { type = "number" },
-                        toX = new { type = "number" },
-                        toY = new { type = "number" },
-                        steps = new { type = "integer" }
-                    },
-                    required = new[] { "fromX", "fromY", "toX", "toY" }
-                }),
-            new LiveFunctionDeclaration(
-                "launch_app",
-                "Launch a vetted application.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        app = new { type = "string" },
-                        args = new { type = "string" }
-                    },
-                    required = new[] { "app" }
-                }),
-            new LiveFunctionDeclaration(
-                "find_files",
-                "Search files by name tokens in the user's Downloads, Documents, Desktop or Pictures folder (recursive, newest first, up to 10 matches).",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        folder = new { type = "string" },
-                        query = new { type = "string" }
-                    },
-                    required = new[] { "query" }
+                    properties = new { seconds = new { type = "number" } },
+                    required = Array.Empty<string>()
                 }),
             new LiveFunctionDeclaration(
                 "find_ui",
-                "Search the full current window UI tree (deeper than the numbered [1]..[N] tags) for controls matching query tokens, returning normalized coordinates and element IDs.",
+                "Search the full current window UIA tree, accessibility names/tooltips, and screenshot OCR in parallel for 1-6 short keyword queries, returning ranked matches with optional tag, id, helpText, state, region, matchedQueries and normalized coordinates.",
                 new
                 {
                     type = "object",
                     properties = new
                     {
-                        query = new { type = "string" }
+                        query = new { type = "string" },
+                        queries = new
+                        {
+                            type = "array",
+                            items = new { type = "string" },
+                            maxItems = 6
+                        }
                     },
-                    required = new[] { "query" }
-                }),
-            new LiveFunctionDeclaration(
-                "open_file",
-                "Open a file inside the user's Downloads, Documents, Desktop or Pictures folder with the default app.",
-                new
-                {
-                    type = "object",
-                    properties = new { path = new { type = "string" } },
-                    required = new[] { "path" }
+                    required = Array.Empty<string>()
                 }),
             new LiveFunctionDeclaration(
                 "focus_window",
@@ -336,13 +226,13 @@ public static class SplashDownLiveTools
                     required = new[] { "url" }
                 }),
             new LiveFunctionDeclaration(
-                "wait",
-                "Wait briefly (0.5 to 3.0 seconds) for a loading page or app, then get a fresh screenshot and updated tags.",
+                "open_file",
+                "Open a file inside the user's Downloads, Documents, Desktop or Pictures folder with the default app.",
                 new
                 {
                     type = "object",
-                    properties = new { seconds = new { type = "number" } },
-                    required = Array.Empty<string>()
+                    properties = new { path = new { type = "string" } },
+                    required = new[] { "path" }
                 }),
             new LiveFunctionDeclaration(
                 "save_note",
@@ -391,6 +281,48 @@ public static class SplashDownLiveTools
                     type = "object",
                     properties = new { reason = new { type = "string" } },
                     required = new[] { "reason" }
+                }),
+            new LiveFunctionDeclaration(
+                "drag",
+                "Drag between normalized points.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        fromX = new { type = "number" },
+                        fromY = new { type = "number" },
+                        toX = new { type = "number" },
+                        toY = new { type = "number" },
+                        steps = new { type = "integer" }
+                    },
+                    required = new[] { "fromX", "fromY", "toX", "toY" }
+                }),
+            new LiveFunctionDeclaration(
+                "launch_app",
+                "Launch a vetted application.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        app = new { type = "string" },
+                        args = new { type = "string" }
+                    },
+                    required = new[] { "app" }
+                }),
+            new LiveFunctionDeclaration(
+                "find_files",
+                "Search files by name tokens in the user's Downloads, Documents, Desktop or Pictures folder (recursive, newest first, up to 10 matches).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        folder = new { type = "string" },
+                        query = new { type = "string" }
+                    },
+                    required = new[] { "query" }
                 })
         ];
     }
@@ -408,6 +340,169 @@ public static class SplashDownLiveTools
 
         switch (name)
         {
+            case "click":
+            {
+                var count = 1;
+                if (TryGetProperty(args, "count", out _) &&
+                    (!TryInteger(args, "count", out count) || count is < 1 or > 2))
+                {
+                    return Invalid("click count must be 1 or 2.");
+                }
+
+                if (TryGetProperty(args, "tag", out _))
+                {
+                    if (!TryInteger(args, "tag", out var tag) || tag < 1)
+                    {
+                        return Invalid("click requires a positive integer tag (or id or x and y).");
+                    }
+
+                    return new LiveToolAction(
+                        LiveToolActionKind.ClickTag,
+                        Tag: tag,
+                        ClickCount: count);
+                }
+
+                if (TryGetProperty(args, "id", out _))
+                {
+                    if (!TryString(args, "id", out var id))
+                    {
+                        return Invalid("click requires a non-empty id (or tag or x and y).");
+                    }
+
+                    if (count > 1)
+                    {
+                        parameters["count"] = count.ToString(CultureInfo.InvariantCulture);
+                    }
+
+                    return Intent("click_element", id, parameters);
+                }
+
+                if (!TryNormalizedPointClamped(args, "x", "y", out var x, out var y))
+                {
+                    return Invalid("click requires a positive tag, a non-empty id, or x and y in 0.0..1.0 or 0..1000.0.");
+                }
+
+                parameters["x"] = Format(x);
+                parameters["y"] = Format(y);
+                if (count > 1)
+                {
+                    parameters["count"] = count.ToString(CultureInfo.InvariantCulture);
+                }
+
+                return Intent("click_coords", string.Empty, parameters);
+            }
+
+            case "type":
+            {
+                if (!TryString(args, "text", out var text))
+                {
+                    return Invalid("type requires text.");
+                }
+
+                var pressEnter = TryBool(args, "press_enter", out var parsedPressEnter) &&
+                                 parsedPressEnter;
+                var replace = (TryBool(args, "replace", out var parsedReplace) && parsedReplace) ||
+                              (TryBool(args, "replace_text", out var parsedLegacyReplace) &&
+                               parsedLegacyReplace);
+
+                if (TryGetProperty(args, "tag", out _))
+                {
+                    if (!TryInteger(args, "tag", out var tag) || tag < 1)
+                    {
+                        return Invalid("type requires a positive integer tag (or id or x and y).");
+                    }
+
+                    return new LiveToolAction(
+                        LiveToolActionKind.TypeIntoTag,
+                        Text: text,
+                        Tag: tag,
+                        PressEnter: pressEnter,
+                        Replace: replace);
+                }
+
+                if (TryGetProperty(args, "id", out _))
+                {
+                    if (!TryString(args, "id", out var id))
+                    {
+                        return Invalid("type requires a non-empty id (or tag or x and y).");
+                    }
+
+                    parameters["text"] = text;
+                    if (replace)
+                    {
+                        parameters["replace"] = "true";
+                    }
+
+                    return new LiveToolAction(
+                        LiveToolActionKind.ExecuteIntent,
+                        Intent("type_text", id, parameters).Intent,
+                        PressEnter: pressEnter);
+                }
+
+                var hasXProperty = TryGetProperty(args, "x", out _);
+                var hasYProperty = TryGetProperty(args, "y", out _);
+                if (hasXProperty || hasYProperty)
+                {
+                    if (!hasXProperty ||
+                        !hasYProperty ||
+                        !TryNormalizedPointClamped(args, "x", "y", out var x, out var y))
+                    {
+                        return Invalid("type requires both x and y in 0.0..1.0 or 0..1000.0.");
+                    }
+
+                    return new LiveToolAction(
+                        LiveToolActionKind.TypeAtCoords,
+                        Text: text,
+                        PressEnter: pressEnter,
+                        Replace: replace,
+                        X: x,
+                        Y: y);
+                }
+
+                parameters["text"] = text;
+                if (replace)
+                {
+                    parameters["replace"] = "true";
+                }
+
+                return new LiveToolAction(
+                    LiveToolActionKind.ExecuteIntent,
+                    Intent("type_text", string.Empty, parameters).Intent,
+                    PressEnter: pressEnter);
+            }
+
+            case "hover":
+            {
+                if (TryGetProperty(args, "tag", out _))
+                {
+                    if (!TryInteger(args, "tag", out var tag) || tag < 1)
+                    {
+                        return Invalid("hover requires a positive integer tag, a non-empty id, or x and y.");
+                    }
+
+                    return new LiveToolAction(LiveToolActionKind.HoverTag, Tag: tag);
+                }
+
+                if (TryGetProperty(args, "id", out _))
+                {
+                    if (!TryString(args, "id", out var id))
+                    {
+                        return Invalid("hover requires a non-empty id (or tag or x and y).");
+                    }
+
+                    return Intent("hover", id, parameters);
+                }
+
+                if (!TryNormalizedPointClamped(args, "x", "y", out var x, out var y))
+                {
+                    return Invalid("hover requires a positive tag, a non-empty id, or x and y in 0.0..1.0 or 0..1000.0.");
+                }
+
+                parameters["x"] = Format(x);
+                parameters["y"] = Format(y);
+                return Intent("hover", string.Empty, parameters);
+            }
+
             case "click_element":
             {
                 if (!TryString(args, "target", out var target))
@@ -522,12 +617,49 @@ public static class SplashDownLiveTools
 
             case "find_ui":
             {
-                if (!TryString(args, "query", out var query))
+                var queries = new List<string>();
+                if (TryGetProperty(args, "queries", out _))
                 {
-                    return Invalid("find_ui requires query.");
+                    if (!TryGetProperty(args, "queries", out var queriesProperty) ||
+                        queriesProperty.ValueKind != JsonValueKind.Array)
+                    {
+                        return Invalid("find_ui queries must be an array of 1 to 6 non-empty strings.");
+                    }
+
+                    foreach (var item in queriesProperty.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String)
+                        {
+                            return Invalid("find_ui queries must be an array of 1 to 6 non-empty strings.");
+                        }
+
+                        var value = item.GetString()?.Trim() ?? string.Empty;
+                        if (value.Length > 0 && !queries.Contains(value, StringComparer.OrdinalIgnoreCase))
+                        {
+                            queries.Add(value);
+                        }
+                    }
                 }
 
-                return new LiveToolAction(LiveToolActionKind.FindUi, Text: query);
+                if (queries.Count == 0 && TryString(args, "query", out var query))
+                {
+                    queries.Add(query);
+                }
+
+                if (queries.Count == 0)
+                {
+                    return Invalid("find_ui requires query or queries.");
+                }
+
+                if (queries.Count > 6)
+                {
+                    return Invalid("find_ui accepts at most 6 queries.");
+                }
+
+                return new LiveToolAction(
+                    LiveToolActionKind.FindUi,
+                    Text: queries[0],
+                    Queries: queries.ToArray());
             }
 
             case "open_file":
@@ -625,11 +757,12 @@ public static class SplashDownLiveTools
                 return Intent("type_text", target, parameters);
             }
 
+            case "key":
             case "key_combo":
             {
                 if (!TryString(args, "keys", out var keys))
                 {
-                    return Invalid("key_combo requires keys.");
+                    return Invalid($"{name} requires keys.");
                 }
 
                 parameters["keys"] = keys;
@@ -649,6 +782,28 @@ public static class SplashDownLiveTools
                     parameters["amount"] = amount.ToString(CultureInfo.InvariantCulture);
                 }
 
+                if (TryGetProperty(args, "tag", out _))
+                {
+                    if (!TryInteger(args, "tag", out var tag) || tag < 1)
+                    {
+                        return Invalid("scroll requires a positive integer tag (or id or x and y).");
+                    }
+
+                    parameters["tag"] = tag.ToString(CultureInfo.InvariantCulture);
+                    return Intent("scroll", string.Empty, parameters);
+                }
+
+                if (TryGetProperty(args, "id", out _))
+                {
+                    if (!TryString(args, "id", out var id))
+                    {
+                        return Invalid("scroll requires a non-empty id (or tag or x and y).");
+                    }
+
+                    parameters["id"] = id;
+                    return Intent("scroll", id, parameters);
+                }
+
                 var hasXProperty = TryGetProperty(args, "x", out _);
                 var hasYProperty = TryGetProperty(args, "y", out _);
                 if (hasXProperty != hasYProperty)
@@ -660,7 +815,7 @@ public static class SplashDownLiveTools
 
                 if (hasXProperty)
                 {
-                    if (!TryNormalizedPoint(args, "x", "y", sanitizeNonFinite: false, out var x, out var y))
+                    if (!TryNormalizedPointClamped(args, "x", "y", out var x, out var y))
                     {
                         return Invalid(
                             "x and y must both be normalized numbers in 0.0..1.0 or 0..1000.0; " +
@@ -960,6 +1115,34 @@ public static class SplashDownLiveTools
         }
 
         value = number;
+        return true;
+    }
+
+    private static bool TryNormalizedPointClamped(
+        JsonElement args,
+        string xName,
+        string yName,
+        out double x,
+        out double y)
+    {
+        x = 0;
+        y = 0;
+        if (!TryCoordinate(args, xName, sanitizeNonFinite: true, out var rawX) ||
+            !TryCoordinate(args, yName, sanitizeNonFinite: true, out var rawY))
+        {
+            return false;
+        }
+
+        rawX = SafeJson.Finite(rawX);
+        rawY = SafeJson.Finite(rawY);
+        if (rawX > 1.0 || rawY > 1.0)
+        {
+            rawX /= 1000.0;
+            rawY /= 1000.0;
+        }
+
+        x = SafeJson.Finite(Math.Clamp(rawX, 0.0, 1.0));
+        y = SafeJson.Finite(Math.Clamp(rawY, 0.0, 1.0));
         return true;
     }
 

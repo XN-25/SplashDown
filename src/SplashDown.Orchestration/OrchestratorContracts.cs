@@ -50,6 +50,14 @@ public sealed record VerificationResult(bool Success, string? Reason);
 public interface IGroundingService
 {
     Task<IReadOnlyList<UIElement>> GroundAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Optional same-HWND grounding overload. Fakes that only implement the
+    /// original method keep compiling and fall back to <see cref="GroundAsync(CancellationToken)"/>.
+    /// </summary>
+    Task<IReadOnlyList<UIElement>> GroundAsync(
+        CancellationToken ct,
+        IntPtr preferredHwnd) => GroundAsync(ct);
 }
 
 /// <summary>

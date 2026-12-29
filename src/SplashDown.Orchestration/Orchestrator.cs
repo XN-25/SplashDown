@@ -60,8 +60,8 @@ public sealed class Orchestrator : IOrchestrator
     private const int MaxLiveEvents = 800;
     private const int MaxLiveFrames = 16;
     private const int MaxLiveConsecutiveFailures = 3;
-    private const int MaxLiveContextElements = 40;
-    private const int MaxLiveTagTableItems = 40;
+    private const int MaxLiveContextElements = 30;
+    private const int MaxLiveTagTableItems = 30;
     private const int MaxLiveContextNameLength = 50;
     private const int MaxLiveHelpTextLength = 45;
     private const int MaxLiveStateSummaryLength = 40;
@@ -673,12 +673,12 @@ public sealed class Orchestrator : IOrchestrator
     /// Chooses the hybrid Live actor when eligible, otherwise the REST planner.
     /// Any Live failure falls back to REST so the user's goal still completes.
     /// </summary>
-    private static GeminiLiveOptions CreateLiveOptions()
+    private static GeminiLiveOptions CreateLiveOptions(bool isVoicePrompt = false)
     {
         return new GeminiLiveOptions
         {
             Tools = SplashDownLiveTools.CreateHybridTools(),
-            SystemInstruction = SplashDownLiveTools.BuildHybridSystemInstruction()
+            SystemInstruction = SplashDownLiveTools.BuildHybridSystemInstruction(isVoicePrompt)
         };
     }
 
@@ -839,8 +839,8 @@ public sealed class Orchestrator : IOrchestrator
                 // Speed Pass: Live connect and grounding overlap; difficulty
                 // stays at the simple default (normal failure threshold) so
                 // startup never waits on an extra upfront classification call.
-                groundingTask = GroundOrEmptyAsync(initialFrame, ct);
-                sessionTask = ConnectLiveSessionAsync(CreateLiveOptions(), ct);
+                groundingTask = GroundOrEmptyAsync(initialFrame, ct, initialHwnd);
+                sessionTask = ConnectLiveSessionAsync(CreateLiveOptions(isVoicePrompt), ct);
             }
         }
 
@@ -932,19 +932,112 @@ public sealed class Orchestrator : IOrchestrator
 
         var initialFrame = captured;
         ILiveSession? session = null;
+        double groundMs = 0;
+        double annotateMs = 0;
+        double turnMs = 0;
+        double executeMs = 0;
+        double settleMs = 0;
+        double verifyMs = 0;
+        IReadOnlySet<string>? latestNewlyAppearedKeys = null;
+        HashSet<string>? trackedElementKeys = null;
+        IntPtr trackedKeysHwnd = IntPtr.Zero;
+
+        void LogTiming()
+        {
+            _runLog?.Log(
+                "timing",
+                $"ground={groundMs:0}ms annotate={annotateMs:0}ms " +
+                $"turn={turnMs:0}ms execute={executeMs:0}ms " +
+                $"settle={settleMs:0}ms verify={verifyMs:0}ms");
+        }
+
+        async Task<IReadOnlyList<UIElement>> GroundLiveAsync(
+            CapturedFrame frame,
+            IntPtr hwnd)
+        {
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                return await GroundOrEmptyAsync(frame, ct, hwnd).ConfigureAwait(false);
+            }
+            finally
+            {
+                watch.Stop();
+                groundMs += watch.Elapsed.TotalMilliseconds;
+            }
+        }
+
+        async Task<AnnotatedFrame> AnnotateLiveAsync(
+            CapturedFrame frame,
+            IReadOnlyList<UIElement>? grounding,
+            IntPtr hwnd,
+            bool isBaseline = false)
+        {
+            var keys = CollectElementIdentityKeys(grounding);
+            IReadOnlySet<string>? newlyAppeared = null;
+            if (!isBaseline &&
+                hwnd != IntPtr.Zero &&
+                trackedElementKeys is not null &&
+                trackedKeysHwnd == hwnd)
+            {
+                var diff = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var key in keys)
+                {
+                    if (!trackedElementKeys.Contains(key))
+                    {
+                        diff.Add(key);
+                    }
+                }
+
+                if (diff.Count > 0)
+                {
+                    newlyAppeared = diff;
+                }
+            }
+
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                var annotated = await SetOfMarksAnnotator
+                    .AnnotateToJpegAsync(
+                        frame,
+                        grounding,
+                        goal,
+                        newlyAppeared,
+                        ct)
+                    .ConfigureAwait(false);
+                trackedElementKeys = keys;
+                trackedKeysHwnd = hwnd;
+                latestNewlyAppearedKeys = newlyAppeared;
+                return annotated;
+            }
+            finally
+            {
+                watch.Stop();
+                annotateMs += watch.Elapsed.TotalMilliseconds;
+            }
+        }
+
         try
         {
+            var groundWatch = Stopwatch.StartNew();
             var groundings = groundingTask is not null
                 ? await groundingTask.ConfigureAwait(false)
-                : await GroundOrEmptyAsync(initialFrame, ct).ConfigureAwait(false);
-            var initialAnnotated = await SetOfMarksAnnotator
-                .AnnotateToJpegAsync(initialFrame, groundings, ct)
+                : await GroundOrEmptyAsync(initialFrame, ct, targetHwnd).ConfigureAwait(false);
+            groundWatch.Stop();
+            groundMs += groundWatch.Elapsed.TotalMilliseconds;
+            var initialAnnotated = await AnnotateLiveAsync(
+                    initialFrame,
+                    groundings,
+                    targetHwnd,
+                    isBaseline: true)
                 .ConfigureAwait(false);
             var latestFrame = initialFrame;
             var latestTags = initialAnnotated.Tags;
             var latestAnnotatedBytes = initialAnnotated.PngBytes;
             var latestAnnotatedMime = initialAnnotated.MimeType;
             var milestoneFrames = new List<JudgeEvidenceFrame>();
+            LogTiming();
             // Per-goal scratchpad: in-memory only, cleared automatically when
             // this goal ends (it is a local variable), never passed to the
             // Judge or written to disk.
@@ -1007,7 +1100,7 @@ public sealed class Orchestrator : IOrchestrator
 
             session = sessionTask is not null
                 ? await sessionTask.ConfigureAwait(false)
-                : await ConnectLiveSessionAsync(CreateLiveOptions(), ct)
+                : await ConnectLiveSessionAsync(CreateLiveOptions(isVoicePrompt), ct)
                     .ConfigureAwait(false);
 
             _runLog?.Log(
@@ -1308,14 +1401,13 @@ public sealed class Orchestrator : IOrchestrator
                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
                     RetargetTo(alreadyOpen.Hwnd);
 
-                    groundings = await GroundOrEmptyAsync(latestFrame, ct).ConfigureAwait(false);
-                    var (focusedFrame, _) = CaptureTargetWindow(targetHwnd);
+                    groundings = await GroundLiveAsync(latestFrame, targetHwnd).ConfigureAwait(false);
+                    var (focusedFrame, focusedHwnd) = CaptureTargetWindow(targetHwnd);
                     var focusedUpdated = false;
                     if (focusedFrame is not null)
                     {
                         latestFrame = focusedFrame;
-                        var annotated = await SetOfMarksAnnotator
-                            .AnnotateToJpegAsync(focusedFrame, groundings, ct)
+                        var annotated = await AnnotateLiveAsync(focusedFrame, groundings, focusedHwnd)
                             .ConfigureAwait(false);
                         latestTags = annotated.Tags;
                         latestAnnotatedBytes = annotated.PngBytes;
@@ -1350,7 +1442,22 @@ public sealed class Orchestrator : IOrchestrator
                         targetHwnd,
                         groundings,
                         ct,
-                        goal)
+                        goal,
+                        onStageTiming: (stage, elapsedMs) =>
+                        {
+                            switch (stage)
+                            {
+                                case "execute":
+                                    executeMs = elapsedMs;
+                                    break;
+                                case "settle":
+                                    settleMs = elapsedMs;
+                                    break;
+                                case "verify":
+                                    verifyMs = elapsedMs;
+                                    break;
+                            }
+                        })
                     .ConfigureAwait(false);
                 if (receipt is null)
                 {
@@ -1493,13 +1600,12 @@ public sealed class Orchestrator : IOrchestrator
                     RememberBrowserTabMilestone(preActionFrame);
                 }
 
-                groundings = await GroundOrEmptyAsync(after ?? latestFrame, ct).ConfigureAwait(false);
+                groundings = await GroundLiveAsync(after ?? latestFrame, afterHwnd).ConfigureAwait(false);
                 _runLog?.Log("ground", $"live-after-action elements={groundings?.Count ?? 0}");
                 if (after is not null)
                 {
                     latestFrame = after;
-                    var annotated = await SetOfMarksAnnotator
-                        .AnnotateToJpegAsync(after, groundings, ct)
+                    var annotated = await AnnotateLiveAsync(after, groundings, afterHwnd)
                         .ConfigureAwait(false);
                     latestTags = annotated.Tags;
                     latestAnnotatedBytes = annotated.PngBytes;
@@ -1580,24 +1686,32 @@ public sealed class Orchestrator : IOrchestrator
                         .ConfigureAwait(false);
                 }
 
+                LogTiming();
                 return new LiveIntentResult(receipt, null, frameUpdated);
             }
 
             object BuildActionResponse(ExecutionReceipt receipt)
             {
-                var tagTable = BuildLiveTagTable(latestTags, latestFrame);
-                return new
+                var tagTable = BuildLiveTagTable(
+                    latestTags,
+                    latestFrame,
+                    latestNewlyAppearedKeys);
+                var response = new Dictionary<string, object?>
                 {
-                    status = receipt.Status.ToString(),
-                    executed = receipt.Status == ActionStatus.Success,
-                    deterministicVerified = receipt.Verified,
-                    tags = tagTable,
-                    updatedTags = tagTable,
-                    openWindows = BuildOpenWindowsSummary(),
-                    completedSteps = history.TakeLast(10).ToArray(),
-                    workingNotes = workingNotes.ToArray(),
-                    note = "Step recorded. Check completedSteps, openWindows, and the updated screenshot: do NOT repeat a search or click that already worked. Move straight to the NEXT unfinished part of the user's goal, or call done(summary) only when the ENTIRE goal is finished."
+                    ["status"] = receipt.Status.ToString(),
+                    ["executed"] = receipt.Status == ActionStatus.Success,
+                    ["deterministicVerified"] = receipt.Verified,
+                    ["tags"] = tagTable,
+                    ["openWindows"] = BuildOpenWindowsSummary(),
+                    ["completedSteps"] = history.TakeLast(10).ToArray(),
+                    ["note"] = "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished."
                 };
+                if (workingNotes.Count > 0)
+                {
+                    response["workingNotes"] = workingNotes.ToArray();
+                }
+
+                return response;
             }
 
             async Task SendActionFeedbackAsync(
@@ -1670,14 +1784,13 @@ public sealed class Orchestrator : IOrchestrator
 
             async Task<bool> RefreshSpeechJudgeFrameAsync()
             {
-                groundings = await GroundOrEmptyAsync(latestFrame, ct).ConfigureAwait(false);
+                groundings = await GroundLiveAsync(latestFrame, targetHwnd).ConfigureAwait(false);
                 var (freshFrame, freshHwnd) = CaptureTargetWindow(targetHwnd);
                 RetargetTo(freshHwnd);
                 if (freshFrame is not null)
                 {
                     latestFrame = freshFrame;
-                    var annotated = await SetOfMarksAnnotator
-                        .AnnotateToJpegAsync(freshFrame, groundings, ct)
+                    var annotated = await AnnotateLiveAsync(freshFrame, groundings, freshHwnd)
                         .ConfigureAwait(false);
                     latestTags = annotated.Tags;
                     latestAnnotatedBytes = annotated.PngBytes;
@@ -1710,6 +1823,7 @@ public sealed class Orchestrator : IOrchestrator
                     turnCts.CancelAfter(LiveTurnTimeout);
 
                     LiveServerEvent? evt;
+                    var turnWatch = Stopwatch.StartNew();
                     try
                     {
                         evt = await session.ReceiveEventAsync(turnCts.Token).ConfigureAwait(false);
@@ -1726,6 +1840,11 @@ public sealed class Orchestrator : IOrchestrator
                     {
                         return await FailTransportAsync($"{ex.GetType().Name}: {ex.Message}")
                             .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        turnWatch.Stop();
+                        turnMs += turnWatch.Elapsed.TotalMilliseconds;
                     }
 
                     if (evt is null)
@@ -2122,13 +2241,17 @@ public sealed class Orchestrator : IOrchestrator
                                                 // Re-ground and send a fresh annotated
                                                 // frame so the model can see the
                                                 // missing step(s) before retrying.
-                                                groundings = await GroundOrEmptyAsync(judgeFrame ?? latestFrame, ct)
+                                                groundings = await GroundLiveAsync(
+                                                        judgeFrame ?? latestFrame,
+                                                        judgeHwnd)
                                                     .ConfigureAwait(false);
                                                 if (judgeFrame is not null)
                                                 {
                                                     latestFrame = judgeFrame;
-                                                    var annotated = await SetOfMarksAnnotator
-                                                        .AnnotateToJpegAsync(judgeFrame, groundings, ct)
+                                                    var annotated = await AnnotateLiveAsync(
+                                                            judgeFrame,
+                                                            groundings,
+                                                            judgeHwnd)
                                                         .ConfigureAwait(false);
                                                     latestTags = annotated.Tags;
                                                     latestAnnotatedBytes = annotated.PngBytes;
@@ -2206,7 +2329,9 @@ public sealed class Orchestrator : IOrchestrator
                                     var (consultFrame, consultHwnd) = CaptureTargetWindow(targetHwnd);
                                     RetargetTo(consultHwnd);
                                     var consultGrounding =
-                                        await GroundOrEmptyAsync(consultFrame ?? latestFrame, ct)
+                                        await GroundLiveAsync(
+                                                consultFrame ?? latestFrame,
+                                                consultHwnd)
                                             .ConfigureAwait(false);
                                     var plannerQuestion =
                                         $"{goal}\nLive assistant question: {action.Text}";
@@ -2225,18 +2350,95 @@ public sealed class Orchestrator : IOrchestrator
                                             ct)
                                         .ConfigureAwait(false);
 
+                                    object EnrichIntent(ActionIntent intent)
+                                    {
+                                        var target = (intent.Target ?? string.Empty).Trim();
+                                        UIElement? matched = null;
+                                        if (target.Length > 0)
+                                        {
+                                            matched = consultGrounding?.FirstOrDefault(element =>
+                                                element is not null &&
+                                                ((!string.IsNullOrWhiteSpace(element.Id) &&
+                                                  string.Equals(element.Id, target, StringComparison.OrdinalIgnoreCase)) ||
+                                                 (!string.IsNullOrWhiteSpace(element.Name) &&
+                                                  string.Equals(element.Name, target, StringComparison.OrdinalIgnoreCase))));
+                                        }
+
+                                        string? name = matched?.Name;
+                                        int? tag = null;
+                                        if (matched is not null && latestTags is not null)
+                                        {
+                                            var tagged = latestTags.FirstOrDefault(item =>
+                                                item?.Element is not null &&
+                                                ((!string.IsNullOrWhiteSpace(matched.Id) &&
+                                                  string.Equals(item.Element.Id, matched.Id, StringComparison.OrdinalIgnoreCase)) ||
+                                                 (string.Equals(item.Element.Name, matched.Name, StringComparison.OrdinalIgnoreCase) &&
+                                                  string.Equals(item.Element.ControlType, matched.ControlType, StringComparison.OrdinalIgnoreCase) &&
+                                                  Math.Abs(item.Element.BoundingBox.X - matched.BoundingBox.X) < 1d &&
+                                                  Math.Abs(item.Element.BoundingBox.Y - matched.BoundingBox.Y) < 1d)));
+                                            if (tagged is not null)
+                                            {
+                                                tag = tagged.Tag;
+                                            }
+                                        }
+
+                                        double? x = null;
+                                        double? y = null;
+                                        if (matched is not null && consultFrame is not null &&
+                                            consultFrame.Width > 0 && consultFrame.Height > 0)
+                                        {
+                                            var box = matched.BoundingBox;
+                                            var isOcr = string.Equals(
+                                                matched.GetSource(),
+                                                "ocr",
+                                                StringComparison.OrdinalIgnoreCase);
+                                            var originX = isOcr ? 0d : consultFrame.X;
+                                            var originY = isOcr ? 0d : consultFrame.Y;
+                                            var centerX = box.X + (box.Width / 2d) - originX;
+                                            var centerY = box.Y + (box.Height / 2d) - originY;
+                                            x = SafeJson.Finite(Math.Clamp(centerX / consultFrame.Width, 0d, 1d));
+                                            y = SafeJson.Finite(Math.Clamp(centerY / consultFrame.Height, 0d, 1d));
+                                        }
+                                        else if (intent.Parameters is not null)
+                                        {
+                                            if (double.TryParse(
+                                                    GetParameter(intent.Parameters, "x"),
+                                                    NumberStyles.Float,
+                                                    CultureInfo.InvariantCulture,
+                                                    out var parsedX))
+                                            {
+                                                x = SafeJson.Finite(parsedX);
+                                            }
+
+                                            if (double.TryParse(
+                                                    GetParameter(intent.Parameters, "y"),
+                                                    NumberStyles.Float,
+                                                    CultureInfo.InvariantCulture,
+                                                    out var parsedY))
+                                            {
+                                                y = SafeJson.Finite(parsedY);
+                                            }
+                                        }
+
+                                        return new
+                                        {
+                                            actionType = intent.ActionType,
+                                            target = intent.Target,
+                                            parameters = intent.Parameters,
+                                            name,
+                                            tag,
+                                            x,
+                                            y
+                                        };
+                                    }
+
                                     object response = planned is null
                                         ? new { ok = false, note = "planner unavailable" }
                                         : new
                                         {
                                             ok = true,
                                             answer = planned.AnswerText,
-                                            intents = planned.Intents.Select(intent => new
-                                            {
-                                                actionType = intent.ActionType,
-                                                target = intent.Target,
-                                                parameters = intent.Parameters
-                                            }).ToArray()
+                                            intents = planned.Intents.Select(EnrichIntent).ToArray()
                                         };
                                     await session.SendToolResponsesAsync(
                                         [new LiveToolResult(call.Id, call.Name, response)],
@@ -2247,6 +2449,149 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.ExecuteIntent:
                                 {
                                     var intent = action.Intent!;
+                                    if (string.Equals(
+                                            intent.ActionType?.Trim(),
+                                            "scroll",
+                                            StringComparison.OrdinalIgnoreCase) &&
+                                        intent.Parameters is not null &&
+                                        (intent.Parameters.ContainsKey("tag") ||
+                                         intent.Parameters.ContainsKey("id")))
+                                    {
+                                        UIElement? scrollElement = null;
+                                        if (intent.Parameters.TryGetValue("tag", out var rawScrollTag))
+                                        {
+                                            if (!int.TryParse(
+                                                    rawScrollTag,
+                                                    NumberStyles.Integer,
+                                                    CultureInfo.InvariantCulture,
+                                                    out var scrollTag) ||
+                                                scrollTag < 1)
+                                            {
+                                                await session.SendToolResponsesAsync(
+                                                    [
+                                                        new LiveToolResult(
+                                                            call.Id,
+                                                            call.Name,
+                                                            new
+                                                            {
+                                                                ok = false,
+                                                                error = "scroll tag must be a positive integer."
+                                                            })
+                                                    ],
+                                                    ct).ConfigureAwait(false);
+                                                break;
+                                            }
+
+                                            if (!TryResolveTaggedElement(
+                                                    latestTags,
+                                                    scrollTag,
+                                                    out scrollElement,
+                                                    out var scrollTagError))
+                                            {
+                                                await session.SendToolResponsesAsync(
+                                                    [
+                                                        new LiveToolResult(
+                                                            call.Id,
+                                                            call.Name,
+                                                            new
+                                                            {
+                                                                ok = false,
+                                                                error = scrollTagError
+                                                            })
+                                                    ],
+                                                    ct).ConfigureAwait(false);
+                                                break;
+                                            }
+                                        }
+                                        else if (intent.Parameters.TryGetValue("id", out var rawScrollId))
+                                        {
+                                            var scrollId = (rawScrollId ?? string.Empty).Trim();
+                                            scrollElement = FindGroundedElementById(groundings, scrollId);
+                                            if (scrollElement is null)
+                                            {
+                                                scrollElement = latestTags?
+                                                    .FirstOrDefault(tagged =>
+                                                        tagged?.Element is not null &&
+                                                        string.Equals(
+                                                            (tagged.Element.Id ?? string.Empty).Trim(),
+                                                            scrollId,
+                                                            StringComparison.OrdinalIgnoreCase))
+                                                    ?.Element;
+                                            }
+
+                                            if (scrollElement is null)
+                                            {
+                                                await session.SendToolResponsesAsync(
+                                                    [
+                                                        new LiveToolResult(
+                                                            call.Id,
+                                                            call.Name,
+                                                            new
+                                                            {
+                                                                ok = false,
+                                                                error = $"Unknown element id '{scrollId}' for scroll."
+                                                            })
+                                                    ],
+                                                    ct).ConfigureAwait(false);
+                                                break;
+                                            }
+                                        }
+
+                                        if (scrollElement is null)
+                                        {
+                                            await session.SendToolResponsesAsync(
+                                                [
+                                                    new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = false,
+                                                            error = "Unknown scroll target."
+                                                        })
+                                                ],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        if (!TryResolveElementCenter(
+                                                scrollElement,
+                                                latestFrame,
+                                                out var scrollX,
+                                                out var scrollY,
+                                                out var scrollError))
+                                        {
+                                            await session.SendToolResponsesAsync(
+                                                [
+                                                    new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = false,
+                                                            error = scrollError
+                                                        })
+                                                ],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+
+                                        var resolvedScrollParameters =
+                                            new Dictionary<string, string>(intent.Parameters);
+                                        resolvedScrollParameters.Remove("tag");
+                                        resolvedScrollParameters.Remove("id");
+                                        resolvedScrollParameters["x"] =
+                                            scrollX.ToString("R", CultureInfo.InvariantCulture);
+                                        resolvedScrollParameters["y"] =
+                                            scrollY.ToString("R", CultureInfo.InvariantCulture);
+                                        intent = new ActionIntent
+                                        {
+                                            ActionType = "scroll",
+                                            Target = string.Empty,
+                                            Parameters = resolvedScrollParameters
+                                        };
+                                    }
+
                                     var searchUrl = GetSearchEngineOpenUrl(intent);
                                     if (searchUrl is not null)
                                     {
@@ -2383,10 +2728,39 @@ public sealed class Orchestrator : IOrchestrator
                                         return result.Terminal;
                                     }
 
+                                    var liveReceipt = result.Receipt!;
+                                    var liveFrameUpdated = result.FrameUpdated;
+                                    if (action.PressEnter &&
+                                        liveReceipt.Status == ActionStatus.Success &&
+                                        string.Equals(
+                                            intent.ActionType?.Trim(),
+                                            "type_text",
+                                            StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var enterResult = await RunLiveIntentAsync(
+                                                new ActionIntent
+                                                {
+                                                    ActionType = "key_combo",
+                                                    Target = string.Empty,
+                                                    Parameters = new Dictionary<string, string>
+                                                    {
+                                                        ["keys"] = "enter"
+                                                    }
+                                                })
+                                            .ConfigureAwait(false);
+                                        if (enterResult.Terminal is not null)
+                                        {
+                                            return enterResult.Terminal;
+                                        }
+
+                                        liveReceipt = enterResult.Receipt!;
+                                        liveFrameUpdated |= enterResult.FrameUpdated;
+                                    }
+
                                     await SendActionFeedbackAsync(
                                             call,
-                                            result.Receipt!,
-                                            result.FrameUpdated)
+                                            liveReceipt,
+                                            liveFrameUpdated)
                                         .ConfigureAwait(false);
                                     break;
                                 }
@@ -2428,7 +2802,10 @@ public sealed class Orchestrator : IOrchestrator
                                                     ok = true,
                                                     workingNotes = workingNotes.ToArray(),
                                                     completedSteps = history.TakeLast(10).ToArray(),
-                                                    tags = BuildLiveTagTable(latestTags, latestFrame)
+                                                    tags = BuildLiveTagTable(
+                                                        latestTags,
+                                                        latestFrame,
+                                                        latestNewlyAppearedKeys)
                                                 })
                                         ],
                                         ct).ConfigureAwait(false);
@@ -2458,17 +2835,19 @@ public sealed class Orchestrator : IOrchestrator
 
                                     var (waitedFrame, waitedHwnd) = CaptureTargetWindow(targetHwnd);
                                     RetargetTo(waitedHwnd);
-                                    var waitedGrounding = await GroundOrEmptyAsync(
+                                    var waitedGrounding = await GroundLiveAsync(
                                             waitedFrame ?? latestFrame,
-                                            ct)
+                                            waitedHwnd)
                                         .ConfigureAwait(false);
                                     groundings = waitedGrounding;
                                     var frameUpdated = false;
                                     if (waitedFrame is not null)
                                     {
                                         latestFrame = waitedFrame;
-                                        var annotated = await SetOfMarksAnnotator
-                                            .AnnotateToJpegAsync(waitedFrame, groundings, ct)
+                                        var annotated = await AnnotateLiveAsync(
+                                                waitedFrame,
+                                                groundings,
+                                                waitedHwnd)
                                             .ConfigureAwait(false);
                                         latestTags = annotated.Tags;
                                         latestAnnotatedBytes = annotated.PngBytes;
@@ -2476,7 +2855,10 @@ public sealed class Orchestrator : IOrchestrator
                                         frameUpdated = true;
                                     }
 
-                                    var waitedTags = BuildLiveTagTable(latestTags, latestFrame);
+                                    var waitedTags = BuildLiveTagTable(
+                                        latestTags,
+                                        latestFrame,
+                                        latestNewlyAppearedKeys);
                                     await session
                                         .SendToolResponsesAsync(
                                             [
@@ -2566,18 +2948,38 @@ public sealed class Orchestrator : IOrchestrator
 
                                 case LiveToolActionKind.FindUi:
                                 {
-                                    var query = action.Text ?? string.Empty;
+                                    var queries = (action.Queries is { Length: > 0 }
+                                            ? action.Queries
+                                            : new[] { action.Text ?? string.Empty })
+                                        .Where(query => !string.IsNullOrWhiteSpace(query))
+                                        .Select(query => query.Trim())
+                                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                                        .Take(6)
+                                        .ToArray();
+                                    if (queries.Length == 0)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "find_ui requires query or queries."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
                                     var activeFrame = latestFrame!;
                                     IReadOnlyList<UiElementMatch> matches;
                                     try
                                     {
                                         matches = _uiElementFinder is not null
-                                            ? _uiElementFinder.FindElements(
-                                                targetHwnd,
-                                                query,
-                                                groundings,
-                                                activeFrame,
-                                                UiaGrounder.DefaultFindMaxResults)
+                                            ? await _uiElementFinder.FindElementsAsync(
+                                                    targetHwnd,
+                                                    queries,
+                                                    groundings,
+                                                    activeFrame,
+                                                    UiaGrounder.DefaultFindMaxResults)
+                                                .ConfigureAwait(false)
                                             : Array.Empty<UiElementMatch>();
                                     }
                                     catch (Exception ex)
@@ -2592,6 +2994,7 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
+                                    matches ??= Array.Empty<UiElementMatch>();
                                     if (matches.Count > 0)
                                     {
                                         var merged = new List<UIElement>(groundings);
@@ -2607,31 +3010,90 @@ public sealed class Orchestrator : IOrchestrator
                                                 continue;
                                             }
 
+                                            var element = match.Element;
+                                            if (string.IsNullOrWhiteSpace(element.Id) &&
+                                                !string.IsNullOrWhiteSpace(match.Id))
+                                            {
+                                                element = element with { Id = match.Id };
+                                            }
+
                                             if (string.IsNullOrWhiteSpace(match.Id) ||
                                                 existingIds.Add(match.Id))
                                             {
-                                                merged.Add(match.Element);
+                                                merged.Add(element);
                                             }
                                         }
 
                                         groundings = merged;
                                     }
 
+                                    if (matches.Count == 0)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = true,
+                                                found = false,
+                                                matches = Array.Empty<object>(),
+                                                note = "No match for those keywords; try shorter keywords or scroll."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var payloads = matches
+                                        .Take(15)
+                                        .Select(match =>
+                                        {
+                                            var region = match.Region is "popup" or "main" or "sidebar" or "top_bar"
+                                                ? match.Region
+                                                : "main";
+                                            var payload = new Dictionary<string, object?>
+                                            {
+                                                ["name"] = match.Name ?? string.Empty,
+                                                ["controlType"] = match.ControlType ?? string.Empty,
+                                                ["source"] = string.IsNullOrWhiteSpace(match.Source)
+                                                    ? "uia"
+                                                    : match.Source,
+                                                ["region"] = region,
+                                                ["matchedQueries"] = (match.MatchedQueries ?? queries)
+                                                    .Where(query => !string.IsNullOrWhiteSpace(query))
+                                                    .ToArray(),
+                                                ["x"] = SafeJson.Finite(match.X),
+                                                ["y"] = SafeJson.Finite(match.Y),
+                                                ["width"] = SafeJson.Finite(match.Width),
+                                                ["height"] = SafeJson.Finite(match.Height)
+                                            };
+                                            if (!string.IsNullOrWhiteSpace(match.Id))
+                                            {
+                                                payload["id"] = match.Id;
+                                            }
+
+                                            if (FindTagForMatch(latestTags, match) is { } tag)
+                                            {
+                                                payload["tag"] = tag;
+                                            }
+
+                                            if (!string.IsNullOrWhiteSpace(match.HelpText))
+                                            {
+                                                payload["helpText"] = match.HelpText;
+                                            }
+
+                                            if (!string.IsNullOrWhiteSpace(match.State))
+                                            {
+                                                payload["state"] = match.State;
+                                            }
+
+                                            return payload;
+                                        })
+                                        .ToArray();
+
                                     await session.SendToolResponsesAsync(
                                         [new LiveToolResult(call.Id, call.Name, new
                                         {
                                             ok = true,
-                                            query,
-                                            results = matches.Select(match => new
-                                            {
-                                                id = match.Id,
-                                                name = match.Name,
-                                                helpText = match.HelpText,
-                                                controlType = match.ControlType,
-                                                state = match.State,
-                                                x = match.X,
-                                                y = match.Y
-                                            }).ToArray()
+                                            found = true,
+                                            matches = payloads
                                         })],
                                         ct).ConfigureAwait(false);
                                     break;
@@ -2671,17 +3133,25 @@ public sealed class Orchestrator : IOrchestrator
                                             ct)
                                         .ConfigureAwait(false);
 
+                                    var focusResponse = new Dictionary<string, object?>
+                                    {
+                                        ["ok"] = true,
+                                        ["focused"] = matched.Title,
+                                        ["openWindows"] = BuildOpenWindowsSummary(),
+                                        ["shortcuts"] = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
+                                        ["tags"] = BuildLiveTagTable(
+                                            latestTags,
+                                            latestFrame,
+                                            latestNewlyAppearedKeys),
+                                        ["completedSteps"] = history.TakeLast(10).ToArray()
+                                    };
+                                    if (workingNotes.Count > 0)
+                                    {
+                                        focusResponse["workingNotes"] = workingNotes.ToArray();
+                                    }
+
                                     await session.SendToolResponsesAsync(
-                                        [new LiveToolResult(call.Id, call.Name, new
-                                        {
-                                            ok = true,
-                                            focused = matched.Title,
-                                            openWindows = BuildOpenWindowsSummary(),
-                                            shortcuts = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
-                                            updatedTags = BuildLiveTagTable(latestTags, latestFrame),
-                                            completedSteps = history.TakeLast(10).ToArray(),
-                                            workingNotes = workingNotes.ToArray()
-                                        })],
+                                        [new LiveToolResult(call.Id, call.Name, focusResponse)],
                                         ct).ConfigureAwait(false);
                                     break;
                                 }
@@ -3369,24 +3839,66 @@ public sealed class Orchestrator : IOrchestrator
                $"Top UI elements:\n{string.Join('\n', elements)}";
     }
 
-    private static string[] BuildLiveTagTable(
+    internal static string[] BuildLiveTagTable(
         IReadOnlyList<TaggedElement>? tags,
-        CapturedFrame? frame = null)
+        CapturedFrame? frame = null,
+        IReadOnlySet<string>? newlyAppearedKeys = null)
     {
         if (tags is null || tags.Count == 0)
         {
             return Array.Empty<string>();
         }
 
-        return tags
+        var visible = tags
             .Where(tagged => tagged?.Element is not null &&
                              IsLiveInteractiveElement(tagged.Element))
             .Take(MaxLiveTagTableItems)
-            .Select(tagged => FormatLiveElementLine(
+            .ToList();
+        if (visible.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var elements = visible.Select(tagged => tagged.Element).ToArray();
+        var hasSidebarCluster = UiRegionClassifier.HasSidebarCluster(elements, frame);
+        var grouped = new Dictionary<UiRegionKind, List<string>>
+        {
+            [UiRegionKind.ActiveMenuOrPopup] = [],
+            [UiRegionKind.MainContent] = [],
+            [UiRegionKind.Sidebar] = [],
+            [UiRegionKind.TopBar] = []
+        };
+
+        foreach (var tagged in visible)
+        {
+            var region = UiRegionClassifier.Classify(
                 tagged.Element,
                 frame,
-                prefix: $"[{tagged.Tag}] "))
-            .ToArray();
+                hasSidebarCluster,
+                newlyAppearedKeys);
+            grouped[region].Add(FormatLiveElementLine(
+                tagged.Element,
+                frame,
+                prefix: $"[{tagged.Tag}] "));
+        }
+
+        var lines = new List<string>();
+        void AppendSection(UiRegionKind region, string header)
+        {
+            if (grouped[region].Count == 0)
+            {
+                return;
+            }
+
+            lines.Add(header);
+            lines.AddRange(grouped[region]);
+        }
+
+        AppendSection(UiRegionKind.ActiveMenuOrPopup, "[Active Menu/Popup]");
+        AppendSection(UiRegionKind.MainContent, "[Main Content]");
+        AppendSection(UiRegionKind.Sidebar, "[Sidebar]");
+        AppendSection(UiRegionKind.TopBar, "[Top Bar]");
+        return lines.ToArray();
     }
 
     private static bool IsLiveInteractiveElement(UIElement element)
@@ -3624,9 +4136,32 @@ public sealed class Orchestrator : IOrchestrator
         normalizedY = 0;
 
         var tagged = tags?.FirstOrDefault(item => item is not null && item.Tag == tag);
-        if (tagged?.Element?.BoundingBox is not { } box)
+        if (tagged?.Element?.BoundingBox is null)
         {
             error = $"Unknown visual tag [{tag}]. Use a visible [tag] from the latest screenshot.";
+            return false;
+        }
+
+        return TryResolveElementCenter(
+            tagged.Element,
+            frame,
+            out normalizedX,
+            out normalizedY,
+            out error);
+    }
+
+    private static bool TryResolveElementCenter(
+        UIElement element,
+        CapturedFrame frame,
+        out double normalizedX,
+        out double normalizedY,
+        out string error)
+    {
+        normalizedX = 0;
+        normalizedY = 0;
+        if (element?.BoundingBox is not { } box)
+        {
+            error = "The element has no bounds.";
             return false;
         }
 
@@ -3638,7 +4173,7 @@ public sealed class Orchestrator : IOrchestrator
 
         // UIA boxes are screen physical pixels; OCR boxes are frame-local.
         var isOcr = string.Equals(
-            tagged.Element.GetSource(),
+            element.GetSource(),
             "ocr",
             StringComparison.OrdinalIgnoreCase);
         var originX = isOcr ? 0d : frame.X;
@@ -4153,14 +4688,14 @@ public sealed class Orchestrator : IOrchestrator
             var groundCopy = StatusNarrator.For(StatusPhase.Ground);
             _hudAdapter.SetRunning(groundCopy);
             RaiseStatus(groundCopy);
-            var groundings = await GroundOrEmptyAsync(captured, ct).ConfigureAwait(false);
+            var groundings = await GroundOrEmptyAsync(captured, ct, hwnd).ConfigureAwait(false);
             _runLog?.Log("ground", $"elements={groundings?.Count ?? 0}");
             ct.ThrowIfCancellationRequested();
 
             // REST planners also get a Set-of-Marks annotated screenshot so
             // their element ids and visible tags stay in sync.
             var annotatedPlanning = await SetOfMarksAnnotator
-                .AnnotateToJpegAsync(captured, groundings, ct)
+                .AnnotateToJpegAsync(captured, groundings, goal, ct)
                 .ConfigureAwait(false);
             var planningFrame = captured with { PngBytes = annotatedPlanning.PngBytes };
 
@@ -4299,7 +4834,7 @@ public sealed class Orchestrator : IOrchestrator
                     RememberRestMilestone(targetHwnd, nextHwnd, batchFrame);
                     targetHwnd = nextHwnd;
                     batchFrame = nextFrame;
-                    batchGroundings = await GroundOrEmptyAsync(batchFrame, ct)
+                    batchGroundings = await GroundOrEmptyAsync(batchFrame, ct, nextHwnd)
                         .ConfigureAwait(false);
                     _runLog?.Log(
                         "ground",
@@ -4609,9 +5144,13 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         var rescueFrame = fresh ?? frame;
-        var rescueGrounding = await GroundOrEmptyAsync(rescueFrame, ct).ConfigureAwait(false);
+        var rescueGrounding = await GroundOrEmptyAsync(
+                rescueFrame,
+                ct,
+                hwnd != IntPtr.Zero ? hwnd : targetHwnd)
+            .ConfigureAwait(false);
         var annotated = await SetOfMarksAnnotator
-            .AnnotateToJpegAsync(rescueFrame, rescueGrounding, ct)
+            .AnnotateToJpegAsync(rescueFrame, rescueGrounding, goal, ct)
             .ConfigureAwait(false);
 
         _runLog?.Log("rescue", "invoking gemini-4-hydrogen after failures=2");
@@ -4818,6 +5357,63 @@ public sealed class Orchestrator : IOrchestrator
         return false;
     }
 
+    private static bool IsBrowserInternalPageIntent(
+        ActionIntent intent,
+        IReadOnlyList<UIElement>? grounding)
+    {
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action is not ("click_element" or "open_url"))
+        {
+            return false;
+        }
+
+        if (ContainsBrowserInternalPage(intent.Target) ||
+            ContainsBrowserInternalPage(ResolveTargetName(intent, grounding)))
+        {
+            return true;
+        }
+
+        if (intent.Parameters is not null)
+        {
+            foreach (var value in intent.Parameters.Values)
+            {
+                if (ContainsBrowserInternalPage(value))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsBrowserInternalPage(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        return value.Contains("edge://", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("chrome://", StringComparison.OrdinalIgnoreCase) ||
+               value.Contains("about:config", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool GoalAllowsBrowserInternalPage(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        return goal.Contains("edge://", StringComparison.OrdinalIgnoreCase) ||
+               goal.Contains("chrome://", StringComparison.OrdinalIgnoreCase) ||
+               Regex.IsMatch(
+                   goal,
+                   @"\b(?:flags|settings)\b",
+                   RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
     internal static bool IsUnrequestedAiChatTarget(string? goal, string? resolvedTargetName)
     {
         if (string.IsNullOrWhiteSpace(resolvedTargetName))
@@ -4969,6 +5565,98 @@ public sealed class Orchestrator : IOrchestrator
         return null;
     }
 
+    private static HashSet<string> CollectElementIdentityKeys(
+        IReadOnlyList<UIElement>? elements)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (elements is null)
+        {
+            return keys;
+        }
+
+        foreach (var element in elements)
+        {
+            if (element is null)
+            {
+                continue;
+            }
+
+            var key = UiElementIdentity.Key(element);
+            if (!string.IsNullOrEmpty(key))
+            {
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    private static int? FindTagForMatch(
+        IReadOnlyList<TaggedElement>? tags,
+        UiElementMatch match)
+    {
+        ArgumentNullException.ThrowIfNull(match);
+        var matchElement = match.Element;
+        if (tags is null || tags.Count == 0 || matchElement is null)
+        {
+            return null;
+        }
+
+        var id = match.Id?.Trim();
+        if (!string.IsNullOrEmpty(id))
+        {
+            foreach (var tagged in tags)
+            {
+                if (tagged?.Element is not null &&
+                    string.Equals(
+                        (tagged.Element.Id ?? string.Empty).Trim(),
+                        id,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return tagged.Tag;
+                }
+            }
+        }
+
+        if (matchElement is not null)
+        {
+            foreach (var tagged in tags)
+            {
+                if (ReferenceEquals(tagged?.Element, matchElement))
+                {
+                    return tagged.Tag;
+                }
+            }
+        }
+
+        foreach (var tagged in tags)
+        {
+            var element = tagged?.Element;
+            if (element is null)
+            {
+                continue;
+            }
+
+            if (!string.Equals(
+                    (element.Name ?? string.Empty).Trim(),
+                    (match.Name ?? string.Empty).Trim(),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (string.Equals(
+                    UiElementIdentity.Key(element),
+                    UiElementIdentity.Key(matchElement!),
+                    StringComparison.Ordinal))
+            {
+                return tagged!.Tag;
+            }
+        }
+
+        return null;
+    }
+
     private static bool IsSelectedTabItem(UIElement? element)
     {
         if (element is null)
@@ -5075,7 +5763,8 @@ public sealed class Orchestrator : IOrchestrator
         IntPtr targetHwnd,
         IReadOnlyList<UIElement>? grounding,
         CancellationToken ct,
-        string? goal = null)
+        string? goal = null,
+        Action<string, double>? onStageTiming = null)
     {
         _runLog?.Log(
             "intent",
@@ -5113,6 +5802,20 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     Decision = PolicyDecision.NeedsConfirmation,
                     Reason = "This targets an AI chat box you didn't ask to use. Confirm before proceeding."
+                };
+            }
+
+            // Browser internal pages (edge://, chrome://, about:config) can
+            // change browser flags/settings; confirm unless the user's goal
+            // explicitly asked for them.
+            if (policy is { Decision: PolicyDecision.Allowed } &&
+                IsBrowserInternalPageIntent(intent, grounding) &&
+                !GoalAllowsBrowserInternalPage(goal))
+            {
+                policy = new PolicyResult
+                {
+                    Decision = PolicyDecision.NeedsConfirmation,
+                    Reason = "This targets a browser internal page (edge://, chrome://, or about:config). Confirm before proceeding."
                 };
             }
             _runLog?.Log(
@@ -5211,6 +5914,7 @@ public sealed class Orchestrator : IOrchestrator
         _lastWasShellHotkey = IsShellHotkey(intent);
 
         ActionReceipt actionReceipt;
+        var executeWatch = Stopwatch.StartNew();
         try
         {
             var working = StatusNarrator.For(StatusPhase.Execute);
@@ -5236,6 +5940,11 @@ public sealed class Orchestrator : IOrchestrator
                 null,
                 $"Execution error: {ex.Message}",
                 false);
+        }
+        finally
+        {
+            executeWatch.Stop();
+            onStageTiming?.Invoke("execute", executeWatch.Elapsed.TotalMilliseconds);
         }
 
         if (actionReceipt is null)
@@ -5322,6 +6031,7 @@ public sealed class Orchestrator : IOrchestrator
 
         ScreenObservation? observation = null;
         string? settleFailure = null;
+        var settleWatch = Stopwatch.StartNew();
         try
         {
             var checking = StatusNarrator.For(StatusPhase.Settle);
@@ -5358,6 +6068,11 @@ public sealed class Orchestrator : IOrchestrator
                 $"Settle watcher failed: {ex.Message}",
                 false);
         }
+        finally
+        {
+            settleWatch.Stop();
+            onStageTiming?.Invoke("settle", settleWatch.Elapsed.TotalMilliseconds);
+        }
 
         var settled = observation?.Status is ScreenStatus.Settled or ScreenStatus.NoChange;
 
@@ -5368,71 +6083,80 @@ public sealed class Orchestrator : IOrchestrator
         RaiseStatus(verifying);
 
         CapturedFrame? after = null;
-        if (MaySwitchTargetWindow(intent))
-        {
-            // A launch or Enter can move the active window. Prefer the new
-            // foreground window for the verification frame when it changed.
-            var (retargeted, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
-            if (newHwnd != IntPtr.Zero &&
-                IsUsableTargetFrame(retargeted) &&
-                (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
-            {
-                _runLog?.Log(
-                    "window",
-                    $"retarget action={intent.ActionType} " +
-                    $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
-                targetHwnd = newHwnd;
-                after = retargeted;
-            }
-        }
-
-        if (after is null)
-        {
-            var (fallbackAfter, fallbackHwnd) = CaptureTargetWindow(targetHwnd);
-            after = fallbackAfter;
-            if (fallbackHwnd != IntPtr.Zero)
-            {
-                targetHwnd = fallbackHwnd;
-            }
-        }
-
-        // Local commands may not have a capturable target window; still run the
-        // verification step against the same baseline instead of skipping it.
-        if (before.PngBytes is null or { Length: 0 })
-        {
-            after = before;
-        }
-
         VerificationResult verification;
-        if (after is null)
+        var verifyWatch = Stopwatch.StartNew();
+        try
         {
-            verification = new VerificationResult(
-                false,
-                "Unable to re-capture target window for verification.");
+            if (MaySwitchTargetWindow(intent))
+            {
+                // A launch or Enter can move the active window. Prefer the new
+                // foreground window for the verification frame when it changed.
+                var (retargeted, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                if (newHwnd != IntPtr.Zero &&
+                    IsUsableTargetFrame(retargeted) &&
+                    (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
+                {
+                    _runLog?.Log(
+                        "window",
+                        $"retarget action={intent.ActionType} " +
+                        $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
+                    targetHwnd = newHwnd;
+                    after = retargeted;
+                }
+            }
+
+            if (after is null)
+            {
+                var (fallbackAfter, fallbackHwnd) = CaptureTargetWindow(targetHwnd);
+                after = fallbackAfter;
+                if (fallbackHwnd != IntPtr.Zero)
+                {
+                    targetHwnd = fallbackHwnd;
+                }
+            }
+
+            // Local commands may not have a capturable target window; still run the
+            // verification step against the same baseline instead of skipping it.
+            if (before.PngBytes is null or { Length: 0 })
+            {
+                after = before;
+            }
+
+            if (after is null)
+            {
+                verification = new VerificationResult(
+                    false,
+                    "Unable to re-capture target window for verification.");
+            }
+            else
+            {
+                try
+                {
+                    verification = await _verification
+                        .VerifyAsync(
+                            before,
+                            after,
+                            EnrichVerificationIntent(intent, actionReceipt.Message))
+                        .ConfigureAwait(false)
+                        ?? new VerificationResult(false, "Verification returned no result.");
+                    ct.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    _runLog?.Log("verify", "cancelled");
+                    return CancelledReceipt(intent);
+                }
+                catch (Exception ex)
+                {
+                    _runLog?.LogException("verify", ex, $"action={intent.ActionType}");
+                    verification = new VerificationResult(false, $"Verification error: {ex.Message}");
+                }
+            }
         }
-        else
+        finally
         {
-            try
-            {
-                verification = await _verification
-                    .VerifyAsync(
-                        before,
-                        after,
-                        EnrichVerificationIntent(intent, actionReceipt.Message))
-                    .ConfigureAwait(false)
-                    ?? new VerificationResult(false, "Verification returned no result.");
-                ct.ThrowIfCancellationRequested();
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                _runLog?.Log("verify", "cancelled");
-                return CancelledReceipt(intent);
-            }
-            catch (Exception ex)
-            {
-                _runLog?.LogException("verify", ex, $"action={intent.ActionType}");
-                verification = new VerificationResult(false, $"Verification error: {ex.Message}");
-            }
+            verifyWatch.Stop();
+            onStageTiming?.Invoke("verify", verifyWatch.Elapsed.TotalMilliseconds);
         }
 
         _runLog?.Log(
@@ -5454,7 +6178,15 @@ public sealed class Orchestrator : IOrchestrator
         }
         else if (!settled)
         {
-            error = $"Screen did not settle ({observation?.Status}).";
+            // Verification already succeeded; a Loading observation with zero
+            // elapsed ms is just the no-op frame source's initial sample.
+            var loadingNoop =
+                observation?.Status == ScreenStatus.Loading &&
+                observation.ElapsedMs == 0;
+            if (!loadingNoop)
+            {
+                error = $"Screen did not settle ({observation?.Status}).";
+            }
         }
 
         return new ExecutionReceipt(
@@ -6595,7 +7327,8 @@ public sealed class Orchestrator : IOrchestrator
 
     private Task<IReadOnlyList<UIElement>> GroundOrEmptyAsync(
         CapturedFrame frame,
-        CancellationToken ct)
+        CancellationToken ct,
+        IntPtr preferredHwnd = default)
     {
         if (frame.PngBytes is null or { Length: 0 })
         {
@@ -6603,7 +7336,7 @@ public sealed class Orchestrator : IOrchestrator
             return Task.FromResult<IReadOnlyList<UIElement>>(Array.Empty<UIElement>());
         }
 
-        return _grounding.GroundAsync(ct);
+        return _grounding.GroundAsync(ct, preferredHwnd);
     }
 
     private static string? ResolveTargetName(

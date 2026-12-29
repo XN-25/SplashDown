@@ -384,16 +384,21 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(25, tools.Count);
-        Assert.Contains(tools, tool => tool.Name == "click_element");
-        Assert.Contains(tools, tool => tool.Name == "click_coords");
-        Assert.Contains(tools, tool => tool.Name == "click_tag");
-        Assert.Contains(tools, tool => tool.Name == "double_click_tag");
-        Assert.Contains(tools, tool => tool.Name == "double_click_coords");
-        Assert.Contains(tools, tool => tool.Name == "hover_tag");
-        Assert.Contains(tools, tool => tool.Name == "hover_coords");
-        Assert.Contains(tools, tool => tool.Name == "type_into_tag");
-        Assert.Contains(tools, tool => tool.Name == "type_at_coords");
+        Assert.Equal(18, tools.Count);
+        Assert.StartsWith("SILENT SPEED MODE:", SplashDownLiveTools.BuildHybridSystemInstruction());
+        Assert.Equal(
+            new[]
+            {
+                "click", "type", "hover", "scroll", "key", "wait", "find_ui",
+                "focus_window", "open_url", "open_file", "save_note",
+                "system_power", "consult_planner", "done", "cannot_do",
+                "drag", "launch_app", "find_files"
+            }.OrderBy(name => name, StringComparer.Ordinal),
+            tools.Select(tool => tool.Name).OrderBy(name => name, StringComparer.Ordinal));
+        Assert.Contains(tools, tool => tool.Name == "click");
+        Assert.Contains(tools, tool => tool.Name == "type");
+        Assert.Contains(tools, tool => tool.Name == "hover");
+        Assert.Contains(tools, tool => tool.Name == "scroll");
         Assert.Contains(tools, tool => tool.Name == "find_files");
         Assert.Contains(tools, tool => tool.Name == "find_ui");
         Assert.Contains(tools, tool => tool.Name == "open_file");
@@ -404,6 +409,11 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "system_power");
         Assert.Contains(tools, tool => tool.Name == "done");
         Assert.Contains(tools, tool => tool.Name == "cannot_do");
+        Assert.Contains(tools, tool => tool.Name == "drag");
+        Assert.Contains(tools, tool => tool.Name == "launch_app");
+        Assert.DoesNotContain(tools, tool => tool.Name == "key_combo");
+        Assert.DoesNotContain(tools, tool => tool.Name == "click_tag");
+        Assert.DoesNotContain(tools, tool => tool.Name == "type_into_tag");
 
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
         Assert.Contains("normalized", instruction, StringComparison.OrdinalIgnoreCase);

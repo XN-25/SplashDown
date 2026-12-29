@@ -85,7 +85,7 @@ public class SetOfMarksAnnotatorTests
     }
 
     [Fact]
-    public void SelectTags_CapsAtEightySequentialTags()
+    public void SelectTags_CapsAtThirtySequentialTags()
     {
         var frame = Frame(0, 0, 1200, 1200);
         var elements = new List<UIElement>();
@@ -105,9 +105,9 @@ public class SetOfMarksAnnotatorTests
 
         var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
 
-        Assert.Equal(80, tags.Count);
-        Assert.Equal(Enumerable.Range(1, 80), tags.Select(tag => tag.Tag));
-        Assert.Equal(80, tags.Select(tag => tag.Element.Id).Distinct().Count());
+        Assert.Equal(30, tags.Count);
+        Assert.Equal(Enumerable.Range(1, 30), tags.Select(tag => tag.Tag));
+        Assert.Equal(30, tags.Select(tag => tag.Element.Id).Distinct().Count());
     }
 
     [Fact]

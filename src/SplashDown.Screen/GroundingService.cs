@@ -33,7 +33,8 @@ public sealed class GroundingService
     }
 
     public async Task<(CapturedFrame Frame, IReadOnlyList<UIElement> Elements)> GroundAsync(
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IntPtr preferredHwnd = default)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -50,10 +51,17 @@ public sealed class GroundingService
                 "No capturable, non-excluded target window was found.");
         }
 
-        // Prefer the real foreground window when the provider knows it;
-        // otherwise trust the provider's enumeration order (foreground first).
+        // When the orchestrator already captured a target frame, ground that
+        // exact HWND so UIA/OCR stay on the same window as the screenshot.
         CapturedWindow? target = null;
-        if (_windowProvider is IForegroundWindowSource foregroundSource)
+        if (preferredHwnd != IntPtr.Zero)
+        {
+            target = candidates.FirstOrDefault(window => window.Hwnd == preferredHwnd);
+        }
+
+        // Otherwise prefer the real foreground window when the provider knows
+        // it; else trust the provider's enumeration order (foreground first).
+        if (target is null && _windowProvider is IForegroundWindowSource foregroundSource)
         {
             var foregroundHwnd = foregroundSource.GetForegroundHwnd();
             if (foregroundHwnd != IntPtr.Zero)
