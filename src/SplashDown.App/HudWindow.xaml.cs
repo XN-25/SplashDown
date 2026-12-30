@@ -36,8 +36,14 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double HudShadowPadding = 8;
     private const double HudHorizontalPadding = 12;
     private const double HudTopShadowPadding = 0;
-    private const double MorphDurationMs = 200;
+    private const double ExpandMorphDurationMs = 200;
+    private const double ContractMorphDurationMs = 160;
+    private const double ContentFadeDurationMs = 130;
+    private const double ContentSettleOffset = 3;
     private const double NotchCornerRadius = 22;
+    // The 9-slice backdrop pieces overlap by 2px so the semi-transparent
+    // surface never shows antialiased seams while the silhouette animates.
+    private const double BackdropOverlap = 2;
     private const double SettingsPanelMaxHeight = 320;
     // Wide enough for medallion + step text (MaxWidth 220) + the 32px
     // close/stop button + column spacing + pill padding, so the × is never
@@ -71,6 +77,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
     private const uint SwpShowWindow = 0x0040;
+    private const uint SwpNoCopyBits = 0x0100;
 
     private const uint WmEraseBackground = 0x0014;
     private const uint WmKeyDown = 0x0100;
@@ -120,6 +127,23 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private Microsoft.UI.Composition.SpriteVisual? _shadowVisual;
     private Microsoft.UI.Composition.DropShadow? _shadowDropShadow;
     private Storyboard? _morphStoryboard;
+    private Stopwatch? _morphClock;
+    private Microsoft.UI.Composition.Visual? _morphContentVisual;
+    private bool _isMorphing;
+    private bool _morphShrinkAtEnd;
+    private HudState _morphTargetState = HudState.Collapsed;
+    private double _morphBasisWidth;
+    private double _morphBasisHeight;
+    private double _morphStartWidth;
+    private double _morphStartHeight;
+    private double _morphEndWidth;
+    private double _morphEndHeight;
+    private double _morphDurationMs;
+    private EasingMode _morphEasingMode;
+    private double _morphContentStartOpacity;
+    private double _morphContentStartY;
+    private double _morphContentDurationMs;
+    private EasingMode _morphContentEasingMode;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _voiceHotkeyRegistered;
@@ -947,10 +971,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         ApplyStateVisuals(State);
         MorphPillToState();
-        if (_isShown)
-        {
-            PositionWindow(_hwnd);
-        }
     }
 
     private void PlaceholderSetting_Click(object sender, RoutedEventArgs e)
@@ -2370,7 +2390,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        if (PillBorder.Background is SolidColorBrush surfaceBrush)
+        if (GetNotchSurfaceBrush() is { } surfaceBrush)
         {
             var surface = surfaceBrush.Color;
             _shadowVisual.Brush = _shadowCompositor.CreateColorBrush(
@@ -2381,23 +2401,44 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _shadowDropShadow.Opacity = RootGrid.ActualTheme == ElementTheme.Light ? 0.34f : 0.55f;
     }
 
+    private SolidColorBrush? GetNotchSurfaceBrush()
+    {
+        return NotchSurfaceBrushProbe.Background as SolidColorBrush
+            ?? PillBorder.Background as SolidColorBrush;
+    }
+
     private void RefreshThemeVisuals()
     {
         ApplyStatusBrush(_effectiveStatusColor);
         UpdateShadowAppearance();
 
-        // Keep the concave ears on the exact same theme brush as the notch body
-        // when Light / Dark / System switches at runtime.
+        // Keep the concave ears and the morph backdrop on the exact same theme
+        // brush as the notch body when Light / Dark / System switches at runtime.
+        var surfaceBrush = NotchSurfaceBrushProbe.Background as SolidColorBrush
+            ?? PillBorder.Background as SolidColorBrush;
+        if (LeftNotchEar is not null)
+        {
+            LeftNotchEar.Fill = surfaceBrush;
+        }
+
+        if (RightNotchEar is not null)
+        {
+            RightNotchEar.Fill = surfaceBrush;
+        }
+
         if (PillBorder is not null)
         {
-            if (LeftNotchEar is not null)
+            if (_isMorphing)
             {
-                LeftNotchEar.Fill = PillBorder.Background;
+                PillBorder.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+                if (surfaceBrush is not null)
+                {
+                    ApplyMorphBackdropBrush(surfaceBrush);
+                }
             }
-
-            if (RightNotchEar is not null)
+            else if (surfaceBrush is not null)
             {
-                RightNotchEar.Fill = PillBorder.Background;
+                PillBorder.Background = surfaceBrush;
             }
         }
 
@@ -2434,71 +2475,590 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void MorphPillToState()
     {
-        PillBorder.Width = double.NaN;
-        PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
-        var targetWidth = PillBorder.DesiredSize.Width > 0 ? PillBorder.DesiredSize.Width : 0;
-        var currentWidth = PillBorder.ActualWidth;
-
-        if (!_isShown || !RootGrid.IsLoaded || currentWidth <= 0 ||
-            Math.Abs(targetWidth - currentWidth) < 0.5)
+        if (!_isShown || !RootGrid.IsLoaded)
         {
-            PillBorder.Width = double.NaN;
+            StopMorph();
+            ApplyRestingPillSize();
             UpdatePillChrome();
             PositionWindow(_hwnd);
             return;
         }
 
-        StopMorph();
+        var hadActiveMorph = _isMorphing;
+        double currentWidth;
+        double currentHeight;
+        double currentLayoutWidth;
+        double currentLayoutHeight;
+        double contentStartOpacity;
+        double contentStartY;
 
-        // Pre-grow the window on expansion so the animating pill is never clipped.
-        if (targetWidth > currentWidth)
+        if (hadActiveMorph)
         {
-            PillBorder.Width = targetWidth;
-            PositionWindow(_hwnd);
-            PillBorder.Width = currentWidth;
+            var sampled = SampleActiveMorph();
+            currentWidth = sampled.Width;
+            currentHeight = sampled.Height;
+            currentLayoutWidth = _morphBasisWidth;
+            currentLayoutHeight = _morphBasisHeight;
+            contentStartOpacity = sampled.ContentOpacity;
+            contentStartY = sampled.ContentY;
+        }
+        else
+        {
+            currentWidth = PillBorder.ActualWidth;
+            currentHeight = PillBorder.ActualHeight;
+            if (currentWidth <= 0 || currentHeight <= 0)
+            {
+                ApplyRestingPillSize();
+                UpdatePillChrome();
+                PositionWindow(_hwnd);
+                return;
+            }
+
+            currentLayoutWidth = currentWidth;
+            currentLayoutHeight = currentHeight;
+            contentStartOpacity = 0;
+            contentStartY = ContentSettleOffset;
         }
 
-        var animation = new DoubleAnimation
+        var target = MeasureTargetPillSize();
+        var targetWidth = target.Width;
+        var targetHeight = target.Height;
+        if (_runningLayoutApplied && _isRunning)
         {
-            From = currentWidth,
-            To = targetWidth,
-            Duration = new Duration(TimeSpan.FromMilliseconds(MorphDurationMs)),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            EnableDependentAnimation = true,
-        };
-        Storyboard.SetTarget(animation, PillBorder);
-        Storyboard.SetTargetProperty(animation, "Width");
+            targetWidth = Math.Max(targetWidth, RunningPillWidth);
+        }
+
+        if (targetWidth <= 0 || targetHeight <= 0)
+        {
+            CancelMorphVisuals(resetContent: true);
+            ApplyRestingPillSize();
+            UpdatePillChrome();
+            PositionWindow(_hwnd);
+            return;
+        }
+
+        var sizeChanged =
+            Math.Abs(targetWidth - currentWidth) >= 0.5 ||
+            Math.Abs(targetHeight - currentHeight) >= 0.5;
+        if (!sizeChanged)
+        {
+            var oldBasisWidth = currentLayoutWidth;
+            var oldBasisHeight = currentLayoutHeight;
+            CancelMorphVisuals(resetContent: true);
+            ApplyRestingPillSize();
+            RootGrid.UpdateLayout();
+            UpdatePillChrome();
+            UpdateShadowSize();
+            if (hadActiveMorph &&
+                (Math.Abs(oldBasisWidth - targetWidth) >= 0.5 ||
+                 Math.Abs(oldBasisHeight - targetHeight) >= 0.5))
+            {
+                PositionWindow(_hwnd);
+            }
+            else if (!hadActiveMorph)
+            {
+                PositionWindow(_hwnd);
+            }
+
+            return;
+        }
+
+        var expanding =
+            (targetWidth + targetHeight) >= (currentWidth + currentHeight);
+        var durationMs = expanding ? ExpandMorphDurationMs : ContractMorphDurationMs;
+        var easingMode = expanding ? EasingMode.EaseOut : EasingMode.EaseInOut;
+
+        // The backdrop and clip live in a stationary layout basis large enough
+        // for both the starting and ending silhouettes. Only this basis is laid
+        // out; every frame below is transform/opacity/clip-only on the GPU.
+        var basisWidth = Math.Max(
+            Math.Max(currentWidth, targetWidth),
+            Math.Max(currentLayoutWidth, (2 * NotchCornerRadius) + 1));
+        var basisHeight = Math.Max(
+            Math.Max(currentHeight, targetHeight),
+            Math.Max(currentLayoutHeight, NotchCornerRadius + 1));
+
+        CancelMorphVisuals(resetContent: false);
+        PillContent.Opacity = contentStartOpacity;
+        PillContentTranslate.Y = contentStartY;
+        PillContentLayout.HorizontalAlignment = HorizontalAlignment.Center;
+        PillContentLayout.VerticalAlignment = VerticalAlignment.Top;
+        PillContentLayout.Width = targetWidth;
+        PillContentLayout.Height = targetHeight;
+        MorphBackdrop.Width = basisWidth;
+        MorphBackdrop.Height = basisHeight;
+        MorphBackdropCanvas.Visibility = Visibility.Visible;
+
+        var surfaceBrush = GetNotchSurfaceBrush();
+        if (surfaceBrush is not null)
+        {
+            PillBorder.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            LeftNotchEar.Fill = surfaceBrush;
+            RightNotchEar.Fill = surfaceBrush;
+            ApplyMorphBackdropBrush(surfaceBrush);
+        }
+
+        PillBorder.Width = basisWidth;
+        PillBorder.Height = basisHeight;
+
+        var backdropInset = NotchCornerRadius - BackdropOverlap;
+        var startLeft = (basisWidth - currentWidth) / 2;
+        var endLeft = (basisWidth - targetWidth) / 2;
+        var safeWidthRange = Math.Max(1, basisWidth - (2 * backdropInset));
+        var safeHeightRange = Math.Max(1, basisHeight - backdropInset);
+        var startScaleX = Math.Clamp((currentWidth - (2 * backdropInset)) / safeWidthRange, 0, 1);
+        var endScaleX = Math.Clamp((targetWidth - (2 * backdropInset)) / safeWidthRange, 0, 1);
+        var startScaleY = Math.Clamp((currentHeight - backdropInset) / safeHeightRange, 0, 1);
+        var endScaleY = Math.Clamp((targetHeight - backdropInset) / safeHeightRange, 0, 1);
+        var startTranslateY = currentHeight - basisHeight;
+        var endTranslateY = targetHeight - basisHeight;
+
+        // Seed the base transform values with the starting silhouette so an
+        // interruption or cleanup can never flash the final or neutral pose.
+        BackdropCenterScale.ScaleX = startScaleX;
+        BackdropCenterScale.ScaleY = startScaleY;
+        BackdropLeftStripScale.ScaleY = startScaleY;
+        BackdropRightStripScale.ScaleY = startScaleY;
+        BackdropLeftStripTranslate.X = startLeft;
+        BackdropRightStripTranslate.X = -startLeft;
+        BackdropBottomCenterScale.ScaleX = startScaleX;
+        BackdropBottomCenterTranslate.Y = startTranslateY;
+        BackdropBottomLeftCapTranslate.X = startLeft;
+        BackdropBottomLeftCapTranslate.Y = startTranslateY;
+        BackdropBottomRightCapTranslate.X = -startLeft;
+        BackdropBottomRightCapTranslate.Y = startTranslateY;
+        LeftEarTranslate.X = startLeft;
+        RightEarTranslate.X = -startLeft;
+
+        var grewLayout =
+            basisWidth > currentLayoutWidth + 0.5 ||
+            basisHeight > currentLayoutHeight + 0.5;
+        RootGrid.UpdateLayout();
+        if (grewLayout)
+        {
+            // Expand protocol: resize/move the HWND once, centered at the target
+            // size, then arrange the tree at that stationary basis before the
+            // first animated frame. Contract keeps the existing larger HWND.
+            PositionWindow(_hwnd);
+        }
+
+        UpdateShadowSize();
 
         var storyboard = new Storyboard();
-        storyboard.Children.Add(animation);
+        AddMorphAnimation(storyboard, BackdropCenterScale, "ScaleX", startScaleX, endScaleX, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropCenterScale, "ScaleY", startScaleY, endScaleY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropLeftStripScale, "ScaleY", startScaleY, endScaleY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropRightStripScale, "ScaleY", startScaleY, endScaleY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropLeftStripTranslate, "X", startLeft, endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropRightStripTranslate, "X", -startLeft, -endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomCenterScale, "ScaleX", startScaleX, endScaleX, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomCenterTranslate, "Y", startTranslateY, endTranslateY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomLeftCapTranslate, "X", startLeft, endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomLeftCapTranslate, "Y", startTranslateY, endTranslateY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomRightCapTranslate, "X", -startLeft, -endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, BackdropBottomRightCapTranslate, "Y", startTranslateY, endTranslateY, durationMs, easingMode);
+        AddMorphAnimation(storyboard, LeftEarTranslate, "X", startLeft, endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, RightEarTranslate, "X", -startLeft, -endLeft, durationMs, easingMode);
+        AddMorphAnimation(storyboard, PillContent, "Opacity", contentStartOpacity, 1, ContentFadeDurationMs, EasingMode.EaseOut);
+        AddMorphAnimation(storyboard, PillContentTranslate, "Y", contentStartY, 0, ContentFadeDurationMs, EasingMode.EaseOut);
+
         storyboard.Completed += OnMorphCompleted;
         _morphStoryboard = storyboard;
+        _morphDurationMs = durationMs;
+        _morphEasingMode = easingMode;
+        _morphStartWidth = currentWidth;
+        _morphStartHeight = currentHeight;
+        _morphEndWidth = targetWidth;
+        _morphEndHeight = targetHeight;
+        _morphBasisWidth = basisWidth;
+        _morphBasisHeight = basisHeight;
+        _morphShrinkAtEnd =
+            targetWidth < basisWidth - 0.5 ||
+            targetHeight < basisHeight - 0.5;
+        _morphTargetState = State;
+        _morphContentStartOpacity = contentStartOpacity;
+        _morphContentStartY = contentStartY;
+        _morphContentDurationMs = ContentFadeDurationMs;
+        _morphContentEasingMode = EasingMode.EaseOut;
+        _isMorphing = true;
+        _morphClock = Stopwatch.StartNew();
+
+        StartShadowMorphAnimation(
+            basisWidth,
+            basisHeight,
+            currentWidth,
+            currentHeight,
+            targetWidth,
+            targetHeight,
+            durationMs,
+            easingMode);
+        StartContentClipAnimation(
+            basisWidth,
+            basisHeight,
+            currentWidth,
+            currentHeight,
+            targetWidth,
+            targetHeight,
+            durationMs,
+            easingMode);
         storyboard.Begin();
     }
 
     private void OnMorphCompleted(object? sender, object e)
     {
-        if (_morphStoryboard is not null)
-        {
-            _morphStoryboard.Completed -= OnMorphCompleted;
-            _morphStoryboard = null;
-        }
-
-        PillBorder.Width = double.NaN;
-        UpdatePillChrome();
-        PositionWindow(_hwnd);
-    }
-
-    private void StopMorph()
-    {
-        if (_morphStoryboard is null)
+        if (!_isMorphing || !ReferenceEquals(sender, _morphStoryboard))
         {
             return;
         }
 
-        _morphStoryboard.Completed -= OnMorphCompleted;
-        _morphStoryboard.Stop();
-        _morphStoryboard = null;
+        var targetState = _morphTargetState;
+        if (State != targetState)
+        {
+            // A transition superseded this storyboard without cancelling it.
+            // Settle at the current state rather than applying a stale collapse
+            // shrink while a re-expand is in flight.
+            CancelMorphVisuals(resetContent: true);
+            ApplyRestingPillSize();
+            RootGrid.UpdateLayout();
+            UpdatePillChrome();
+            UpdateShadowSize();
+            PositionWindow(_hwnd);
+            return;
+        }
+
+        var shrink = _morphShrinkAtEnd;
+        var collapseFinished =
+            targetState == HudState.Collapsed && State == HudState.Collapsed;
+        CancelMorphVisuals(resetContent: true);
+        ApplyRestingPillSize();
+        RootGrid.UpdateLayout();
+        UpdatePillChrome();
+        UpdateShadowSize();
+
+        if (shrink && (targetState != HudState.Collapsed || collapseFinished))
+        {
+            // Contract protocol: the GPU morph ran inside the stationary larger
+            // HWND; shrink/recenter the HWND exactly once here.
+            PositionWindow(_hwnd);
+        }
+    }
+
+    private void StopMorph()
+    {
+        if (!_isMorphing && _morphStoryboard is null)
+        {
+            return;
+        }
+
+        CancelMorphVisuals(resetContent: true);
+        PillContentLayout.HorizontalAlignment = HorizontalAlignment.Stretch;
+        PillContentLayout.VerticalAlignment = VerticalAlignment.Stretch;
+        PillContentLayout.Width = double.NaN;
+        PillContentLayout.Height = double.NaN;
+        PillBorder.Width = double.NaN;
+        PillBorder.Height = double.NaN;
+        UpdateShadowSize();
+    }
+
+    private void CancelMorphVisuals(bool resetContent)
+    {
+        if (_morphStoryboard is not null)
+        {
+            _morphStoryboard.Completed -= OnMorphCompleted;
+            _morphStoryboard.Stop();
+            _morphStoryboard = null;
+        }
+
+        if (_morphContentVisual is not null)
+        {
+            _morphContentVisual.Clip = null;
+        }
+
+        _morphContentVisual = null;
+        _morphClock = null;
+        _isMorphing = false;
+
+        if (_shadowVisual is not null)
+        {
+            _shadowVisual.StopAnimation("Scale");
+            _shadowVisual.Scale = System.Numerics.Vector3.One;
+            _shadowVisual.CenterPoint = System.Numerics.Vector3.Zero;
+        }
+
+        if (resetContent)
+        {
+            PillContent.Opacity = 1;
+            PillContentTranslate.Y = 0;
+            HideMorphBackdropVisuals();
+        }
+    }
+
+    private void HideMorphBackdropVisuals()
+    {
+        MorphBackdropCanvas.Visibility = Visibility.Collapsed;
+        MorphBackdrop.Width = 0;
+        MorphBackdrop.Height = 0;
+        MorphBackdrop.Opacity = 1;
+        BackdropCenterScale.ScaleX = 1;
+        BackdropCenterScale.ScaleY = 1;
+        BackdropLeftStripScale.ScaleY = 1;
+        BackdropRightStripScale.ScaleY = 1;
+        BackdropLeftStripTranslate.X = 0;
+        BackdropRightStripTranslate.X = 0;
+        BackdropBottomCenterScale.ScaleX = 1;
+        BackdropBottomCenterTranslate.Y = 0;
+        BackdropBottomLeftCapTranslate.X = 0;
+        BackdropBottomLeftCapTranslate.Y = 0;
+        BackdropBottomRightCapTranslate.X = 0;
+        BackdropBottomRightCapTranslate.Y = 0;
+        LeftEarTranslate.X = 0;
+        RightEarTranslate.X = 0;
+        if (NotchSurfaceBrushProbe.Background is { } surfaceBrush)
+        {
+            PillBorder.Background = surfaceBrush;
+        }
+    }
+
+    private void ApplyRestingPillSize()
+    {
+        PillBorder.Width = _runningLayoutApplied && _isRunning ? RunningPillWidth : double.NaN;
+        PillBorder.Height = double.NaN;
+        PillContentLayout.HorizontalAlignment = HorizontalAlignment.Stretch;
+        PillContentLayout.VerticalAlignment = VerticalAlignment.Stretch;
+        PillContentLayout.Width = double.NaN;
+        PillContentLayout.Height = double.NaN;
+        PillContent.Opacity = 1;
+        PillContentTranslate.Y = 0;
+    }
+
+    private (double Width, double Height) MeasureTargetPillSize()
+    {
+        var savedWidth = PillBorder.Width;
+        var savedHeight = PillBorder.Height;
+        var savedContentWidth = PillContentLayout.Width;
+        var savedContentHeight = PillContentLayout.Height;
+        PillBorder.Width = double.NaN;
+        PillBorder.Height = double.NaN;
+        PillContentLayout.Width = double.NaN;
+        PillContentLayout.Height = double.NaN;
+        try
+        {
+            var displayArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+            var workArea = displayArea.WorkArea;
+            var scale = GetRasterizationScale(_hwnd);
+            if (!double.IsFinite(scale) || scale <= 0)
+            {
+                scale = 1.0;
+            }
+
+            var availableLogicalHeight = Math.Max(
+                60,
+                (workArea.Height / scale) - HudShadowPadding);
+            var panelMaxHeight = Math.Clamp(
+                availableLogicalHeight - PillHeight - 60,
+                60,
+                SettingsPanelMaxHeight);
+            if (Math.Abs(SettingsScrollViewer.MaxHeight - panelMaxHeight) > 0.5)
+            {
+                SettingsScrollViewer.MaxHeight = panelMaxHeight;
+            }
+
+            PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
+            var desired = PillBorder.DesiredSize;
+            var width = desired.Width > 0 ? desired.Width : 0;
+            var height = desired.Height > 0 ? desired.Height : PillHeight;
+
+            var maxLogicalHeight = workArea.Height / scale;
+            var excess = (height + HudTopShadowPadding + HudShadowPadding) - maxLogicalHeight;
+            if (excess > 0 &&
+                SettingsPanel.Visibility == Visibility.Visible &&
+                SettingsScrollViewer.MaxHeight > 60)
+            {
+                var reduced = Math.Max(60, SettingsScrollViewer.MaxHeight - excess);
+                if (reduced < SettingsScrollViewer.MaxHeight - 0.5)
+                {
+                    SettingsScrollViewer.MaxHeight = reduced;
+                    PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
+                    desired = PillBorder.DesiredSize;
+                    width = desired.Width > 0 ? desired.Width : 0;
+                    height = desired.Height > 0 ? desired.Height : PillHeight;
+                }
+            }
+
+            return (width, height);
+        }
+        finally
+        {
+            PillBorder.Width = savedWidth;
+            PillBorder.Height = savedHeight;
+            PillContentLayout.Width = savedContentWidth;
+            PillContentLayout.Height = savedContentHeight;
+        }
+    }
+
+    private (double Width, double Height, double ContentOpacity, double ContentY) SampleActiveMorph()
+    {
+        var elapsedMs = _morphClock?.Elapsed.TotalMilliseconds ?? _morphDurationMs;
+        var t = _morphDurationMs > 0 ? Math.Clamp(elapsedMs / _morphDurationMs, 0, 1) : 1;
+        var eased = EaseCubic(t, _morphEasingMode);
+        var width = _morphStartWidth + (_morphEndWidth - _morphStartWidth) * eased;
+        var height = _morphStartHeight + (_morphEndHeight - _morphStartHeight) * eased;
+
+        var contentT = _morphContentDurationMs > 0
+            ? Math.Clamp(elapsedMs / _morphContentDurationMs, 0, 1)
+            : 1;
+        var contentEased = EaseCubic(contentT, _morphContentEasingMode);
+        var opacity = _morphContentStartOpacity + (1 - _morphContentStartOpacity) * contentEased;
+        var y = _morphContentStartY * (1 - contentEased);
+        return (width, height, opacity, y);
+    }
+
+    private static double EaseCubic(double t, EasingMode mode)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return mode switch
+        {
+            EasingMode.EaseIn => t * t * t,
+            EasingMode.EaseOut => 1 - Math.Pow(1 - t, 3),
+            _ => t < 0.5
+                ? 4 * t * t * t
+                : 1 - (4 * Math.Pow(1 - t, 3)),
+        };
+    }
+
+    private static void AddMorphAnimation(
+        Storyboard storyboard,
+        DependencyObject target,
+        string property,
+        double from,
+        double to,
+        double durationMs,
+        EasingMode easingMode)
+    {
+        var animation = new DoubleAnimation
+        {
+            From = from,
+            To = to,
+            Duration = new Duration(TimeSpan.FromMilliseconds(durationMs)),
+            EasingFunction = new CubicEase { EasingMode = easingMode },
+        };
+        Storyboard.SetTarget(animation, target);
+        Storyboard.SetTargetProperty(animation, property);
+        storyboard.Children.Add(animation);
+    }
+
+    private void ApplyMorphBackdropBrush(SolidColorBrush surfaceBrush)
+    {
+        var surface = surfaceBrush.Color;
+        var opaque = new SolidColorBrush(
+            Color.FromArgb(255, surface.R, surface.G, surface.B));
+        MorphBackdrop.Opacity = surface.A / 255.0;
+        BackdropCenterBody.Background = opaque;
+        BackdropLeftStrip.Background = opaque;
+        BackdropRightStrip.Background = opaque;
+        BackdropBottomCenter.Background = opaque;
+        BackdropBottomLeftCap.Background = opaque;
+        BackdropBottomRightCap.Background = opaque;
+    }
+
+    private void StartShadowMorphAnimation(
+        double basisWidth,
+        double basisHeight,
+        double startWidth,
+        double startHeight,
+        double endWidth,
+        double endHeight,
+        double durationMs,
+        EasingMode easingMode)
+    {
+        if (_shadowVisual is null || _shadowCompositor is null ||
+            basisWidth <= 0 || basisHeight <= 0)
+        {
+            return;
+        }
+
+        _shadowVisual.StopAnimation("Scale");
+        var start = new System.Numerics.Vector3(
+            (float)(startWidth / basisWidth),
+            (float)(startHeight / basisHeight),
+            1f);
+        var end = new System.Numerics.Vector3(
+            (float)(endWidth / basisWidth),
+            (float)(endHeight / basisHeight),
+            1f);
+        _shadowVisual.CenterPoint = new System.Numerics.Vector3(
+            (float)(basisWidth / 2),
+            0f,
+            0f);
+        _shadowVisual.Scale = start;
+
+        var animation = _shadowCompositor.CreateVector3KeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(durationMs);
+        const int steps = 12;
+        for (var i = 0; i <= steps; i++)
+        {
+            var t = (float)i / steps;
+            var eased = (float)EaseCubic(t, easingMode);
+            animation.InsertKeyFrame(t, System.Numerics.Vector3.Lerp(start, end, eased));
+        }
+
+        _shadowVisual.StartAnimation("Scale", animation);
+    }
+
+    private void StartContentClipAnimation(
+        double basisWidth,
+        double basisHeight,
+        double startWidth,
+        double startHeight,
+        double endWidth,
+        double endHeight,
+        double durationMs,
+        EasingMode easingMode)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(PillContent);
+        if (visual is null)
+        {
+            return;
+        }
+
+        var compositor = visual.Compositor;
+        var clip = compositor.CreateInsetClip();
+        var startLeft = Math.Max(0, (basisWidth - startWidth) / 2);
+        var endLeft = Math.Max(0, (basisWidth - endWidth) / 2);
+        var startBottom = Math.Max(0, basisHeight - startHeight);
+        var endBottom = Math.Max(0, basisHeight - endHeight);
+        clip.TopInset = 0;
+        clip.LeftInset = (float)startLeft;
+        clip.RightInset = (float)startLeft;
+        clip.BottomInset = (float)startBottom;
+        visual.Clip = clip;
+        _morphContentVisual = visual;
+
+        StartClipInsetAnimation(compositor, clip, "LeftInset", startLeft, endLeft, durationMs, easingMode);
+        StartClipInsetAnimation(compositor, clip, "RightInset", startLeft, endLeft, durationMs, easingMode);
+        StartClipInsetAnimation(compositor, clip, "BottomInset", startBottom, endBottom, durationMs, easingMode);
+    }
+
+    private static void StartClipInsetAnimation(
+        Microsoft.UI.Composition.Compositor compositor,
+        Microsoft.UI.Composition.InsetClip clip,
+        string property,
+        double from,
+        double to,
+        double durationMs,
+        EasingMode easingMode)
+    {
+        var animation = compositor.CreateScalarKeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(durationMs);
+        const int steps = 12;
+        for (var i = 0; i <= steps; i++)
+        {
+            var t = (double)i / steps;
+            var value = (float)(from + (to - from) * EaseCubic(t, easingMode));
+            animation.InsertKeyFrame((float)t, value);
+        }
+
+        clip.StartAnimation(property, animation);
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -2582,10 +3142,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             scale,
             topInsetPx);
 
-        AppWindow.ResizeClient(new SizeInt32(placement.Width, placement.Height));
-
         var outerX = placement.X;
         var outerY = placement.Y;
+        var outerWidth = placement.Width;
+        var outerHeight = placement.Height;
         if (GetWindowRect(hwnd, out var windowRect))
         {
             var clientOrigin = new NativePoint();
@@ -2594,9 +3154,32 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 outerX -= clientOrigin.X - windowRect.Left;
                 outerY -= clientOrigin.Y - windowRect.Top;
             }
+
+            if (GetClientRect(hwnd, out var clientRect) &&
+                clientRect.Right > clientRect.Left &&
+                clientRect.Bottom > clientRect.Top)
+            {
+                var borderWidth = (windowRect.Right - windowRect.Left) -
+                    (clientRect.Right - clientRect.Left);
+                var borderHeight = (windowRect.Bottom - windowRect.Top) -
+                    (clientRect.Bottom - clientRect.Top);
+                outerWidth += Math.Max(0, borderWidth);
+                outerHeight += Math.Max(0, borderHeight);
+            }
         }
 
-        AppWindow.Move(new PointInt32(outerX, outerY));
+        // Single atomic move+resize without the DWM copy-bits recomposition
+        // flash: SWP_NOCOPYBITS forces a clean redraw of the stationary layout.
+        _ = SetWindowPos(
+            hwnd,
+            IntPtr.Zero,
+            outerX,
+            outerY,
+            outerWidth,
+            outerHeight,
+            SwpNoZOrder | SwpNoActivate | SwpNoCopyBits);
+
+        RootGrid.UpdateLayout();
     }
 
     private IntPtr HudWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -2819,6 +3402,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect lpRect);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -343,6 +343,10 @@
             x:Name="TextSecondaryBrushProbe"
             Visibility="Collapsed"
             Background="{ThemeResource HudTextSecondary}" />
+        <Border
+            x:Name="NotchSurfaceBrushProbe"
+            Visibility="Collapsed"
+            Background="{ThemeResource HudNotchSurface}" />
 
         <Grid
             x:Name="PillHost"
@@ -352,6 +356,100 @@
             <Grid
                 x:Name="ShadowHost"
                 IsHitTestVisible="False" />
+            <!-- GPU-only morph backdrop: a 9-slice rounded-bottom silhouette whose
+                 plain strips scale and whose 22px corner caps translate without ever
+                 squishing the corners. The Canvas contributes zero desired size so it
+                 never disturbs the pill's rest layout. -->
+            <Canvas
+                x:Name="MorphBackdropCanvas"
+                IsHitTestVisible="False"
+                Visibility="Collapsed">
+                <Grid
+                    x:Name="MorphBackdrop"
+                    Width="0"
+                    Height="0"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top">
+                    <Border
+                        x:Name="BackdropCenterBody"
+                        Margin="20,0,20,20"
+                        Background="{ThemeResource HudNotchSurface}"
+                        RenderTransformOrigin="0.5,0">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="BackdropCenterScale" />
+                        </Border.RenderTransform>
+                    </Border>
+                    <Border
+                        x:Name="BackdropLeftStrip"
+                        Width="22"
+                        Margin="0,0,0,20"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Stretch"
+                        Background="{ThemeResource HudNotchSurface}"
+                        RenderTransformOrigin="0.5,0">
+                        <Border.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="BackdropLeftStripScale" />
+                                <TranslateTransform x:Name="BackdropLeftStripTranslate" />
+                            </TransformGroup>
+                        </Border.RenderTransform>
+                    </Border>
+                    <Border
+                        x:Name="BackdropRightStrip"
+                        Width="22"
+                        Margin="0,0,0,20"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Stretch"
+                        Background="{ThemeResource HudNotchSurface}"
+                        RenderTransformOrigin="0.5,0">
+                        <Border.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="BackdropRightStripScale" />
+                                <TranslateTransform x:Name="BackdropRightStripTranslate" />
+                            </TransformGroup>
+                        </Border.RenderTransform>
+                    </Border>
+                    <Border
+                        x:Name="BackdropBottomCenter"
+                        Height="22"
+                        Margin="20,0,20,0"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Bottom"
+                        Background="{ThemeResource HudNotchSurface}"
+                        RenderTransformOrigin="0.5,0">
+                        <Border.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="BackdropBottomCenterScale" />
+                                <TranslateTransform x:Name="BackdropBottomCenterTranslate" />
+                            </TransformGroup>
+                        </Border.RenderTransform>
+                    </Border>
+                    <Border
+                        x:Name="BackdropBottomLeftCap"
+                        Width="22"
+                        Height="22"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Background="{ThemeResource HudNotchSurface}"
+                        CornerRadius="0,0,0,22">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="BackdropBottomLeftCapTranslate" />
+                        </Border.RenderTransform>
+                    </Border>
+                    <Border
+                        x:Name="BackdropBottomRightCap"
+                        Width="22"
+                        Height="22"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Bottom"
+                        Background="{ThemeResource HudNotchSurface}"
+                        CornerRadius="0,0,22,0">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="BackdropBottomRightCapTranslate" />
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+            </Canvas>
             <!-- Mac-notch style concave top ears: they sit immediately outside the
                  flat top corners and share the notch fill so the silhouette is one
                  continuous shape. The 12px horizontal host margin keeps them unclipped. -->
@@ -364,7 +462,11 @@
                 VerticalAlignment="Top"
                 IsHitTestVisible="False"
                 Fill="{ThemeResource HudNotchSurface}"
-                Data="M 0,0 L 12,0 L 12,12 A 12,12 0 0 0 0,0 Z" />
+                Data="M 0,0 L 12,0 L 12,12 A 12,12 0 0 0 0,0 Z">
+                <Path.RenderTransform>
+                    <TranslateTransform x:Name="LeftEarTranslate" />
+                </Path.RenderTransform>
+            </Path>
             <Path
                 x:Name="RightNotchEar"
                 Width="12"
@@ -374,7 +476,11 @@
                 VerticalAlignment="Top"
                 IsHitTestVisible="False"
                 Fill="{ThemeResource HudNotchSurface}"
-                Data="M 0,0 L 12,0 A 12,12 0 0 0 0,12 Z" />
+                Data="M 0,0 L 12,0 A 12,12 0 0 0 0,12 Z">
+                <Path.RenderTransform>
+                    <TranslateTransform x:Name="RightEarTranslate" />
+                </Path.RenderTransform>
+            </Path>
             <Border
                 x:Name="PillBorder"
                 MinHeight="46"
@@ -385,6 +491,14 @@
                 BorderThickness="0"
                 CornerRadius="0,0,22,22"
                 PointerPressed="PillBorder_PointerPressed">
+                <Grid x:Name="PillContent" Background="Transparent">
+                    <Grid
+                        x:Name="PillContentLayout"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="PillContentTranslate" />
+                        </Grid.RenderTransform>
                 <StackPanel Orientation="Vertical" Margin="12,5,12,5">
                     <Grid>
                     <Grid ColumnSpacing="10">
@@ -1102,6 +1216,8 @@
                         </ScrollViewer>
                     </Border>
                 </StackPanel>
+                    </Grid>
+                </Grid>
             </Border>
         </Grid>
     </Grid>
