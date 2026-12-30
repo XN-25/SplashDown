@@ -2466,6 +2466,19 @@ public sealed class Orchestrator : IOrchestrator
                             GoalJudgment? judgment = null;
                             if (_judge is not null && judgeDue)
                             {
+                                // Empty desktop + pure greeting/question +
+                                // no actions taken: complete cleanly without
+                                // sending a 0-byte image to the Judge.
+                                if (actionsTaken == 0 &&
+                                    latestFrame.PngBytes.Length == 0 &&
+                                    IsPureGreetingOrQuestion(goal))
+                                {
+                                    _runLog?.Log(
+                                        "result",
+                                        $"status=live-speech-completed reason=empty-desktop-pure-question actions=0 goal=\"{Truncate(goal, 120)}\"");
+                                    return CompleteFromSpeech();
+                                }
+
                                 try
                                 {
                                     judgment = await _judge
@@ -2817,6 +2830,30 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (_judge is not null)
                                     {
+                                        // Empty desktop + pure greeting/question +
+                                        // no actions taken: there is nothing to
+                                        // verify visually, so complete cleanly
+                                        // without sending a 0-byte image to the Judge.
+                                        if (actionsTaken == 0 &&
+                                            latestFrame.PngBytes.Length == 0 &&
+                                            IsPureGreetingOrQuestion(goal))
+                                        {
+                                            _runLog?.Log(
+                                                "result",
+                                                $"status=live-done reason=empty-desktop-pure-question actions=0 goal=\"{Truncate(goal, 120)}\"");
+                                            var message = string.IsNullOrWhiteSpace(action.Text)
+                                                ? "Done."
+                                                : action.Text.Trim();
+                                            _hudAdapter.ShowResult(message);
+                                            var status = StatusNarrator.For(StatusPhase.Success);
+                                            RaiseStatus(status);
+                                            _hudAdapter.SetIdle(status);
+                                            return new LiveGoalOutcome(
+                                                LiveGoalResult.Completed,
+                                                history,
+                                                targetHwnd);
+                                        }
+
                                         var (judgeFrame, judgeHwnd) = CaptureTargetWindow(targetHwnd);
                                         RetargetTo(judgeHwnd);
                                         var judgeAfter = judgeFrame ?? latestFrame;
@@ -7812,7 +7849,7 @@ public sealed class Orchestrator : IOrchestrator
             var request = new PlannerRequest(
                 command,
                 context,
-                new[] { before.PngBytes },
+                before.PngBytes is { Length: > 0 } ? new[] { before.PngBytes } : Array.Empty<byte[]>(),
                 null)
             {
                 History = history ?? Array.Empty<string>(),

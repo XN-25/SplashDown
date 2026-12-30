@@ -485,6 +485,33 @@ public class GeminiDecisionClientTests
     }
 
     [Fact]
+    public async Task VerifyGoalAsync_EmptyBeforeAndAfterImages_OmitImageParts()
+    {
+        var transport = new RecordingTransport(
+            """{"answers":{"goal_achieved":{"noul":0.9,"reason":"No visual evidence needed."}}}""");
+        var client = new GeminiDecisionClient(transport, new FakeSecretStore("decision-key"));
+
+        var judgment = await client.VerifyGoalAsync(
+            "what is a blackbody",
+            Array.Empty<byte>(),
+            Array.Empty<byte>(),
+            null,
+            CancellationToken.None);
+
+        Assert.True(judgment.WasEvaluated);
+        Assert.True(judgment.Achieved);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var input = document.RootElement.GetProperty("input");
+        // Only text parts (prompt + AFTER label); no image parts for empty before/after.
+        Assert.Equal(2, input.GetArrayLength());
+        Assert.Equal("text", input[0].GetProperty("type").GetString());
+        Assert.Equal("text", input[1].GetProperty("type").GetString());
+        Assert.Equal("AFTER screenshot:", input[1].GetProperty("text").GetString());
+        Assert.DoesNotContain("\"type\":\"image\"", transport.LastRequestBody!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ClassifyDifficultyAsync_SendsChoiceQuestion_AndParsesHard()
     {
         var transport = new RecordingTransport(

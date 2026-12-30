@@ -4049,8 +4049,7 @@ public class HybridLiveOrchestratorTests
             text => text.Contains("Desktop state", StringComparison.Ordinal));
         Assert.Empty(harness.Live.SentFrames);
         Assert.Empty(judge.ClassifiedGoals);
-        var call = Assert.Single(judge.Calls);
-        Assert.Equal(answer, call.AssistantAnswer);
+        Assert.Empty(judge.Calls);
         Assert.Contains(answer, harness.Hud.Results);
     }
 

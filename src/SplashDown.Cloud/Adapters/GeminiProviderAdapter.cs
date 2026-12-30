@@ -305,6 +305,10 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
 
         foreach (var screenshot in request.Screenshots)
         {
+            if (screenshot is null or { Length: 0 })
+            {
+                continue;
+            }
             var (bytes, mimeType) = await ScreenshotCompressor
                 .CompressIfNeededAsync(
                     screenshot,

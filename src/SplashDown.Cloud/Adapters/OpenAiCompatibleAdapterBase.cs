@@ -106,6 +106,10 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
         {
             foreach (var screenshot in request.Screenshots.Take(MaxScreenshots))
             {
+                if (screenshot is null or { Length: 0 })
+                {
+                    continue;
+                }
                 var (bytes, mimeType) = await ScreenshotCompressor
                     .EncodeForDecisionAsync(screenshot, ct)
                     .ConfigureAwait(false);

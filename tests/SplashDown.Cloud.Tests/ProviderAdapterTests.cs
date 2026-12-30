@@ -770,6 +770,63 @@ public class ProviderAdapterTests
     }
 
     [Fact]
+    public async Task Groq_Qwen_SkipsZeroByteScreenshot()
+    {
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroqQwen(transport, new FakeSecretStore("groq-key"));
+        var request = TestSupport.Request() with
+        {
+            Screenshots = [TestSupport.ScreenshotBytes, Array.Empty<byte>(), Array.Empty<byte>()]
+        };
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var content = document.RootElement
+            .GetProperty("messages")[1]
+            .GetProperty("content");
+        var imageParts = content
+            .EnumerateArray()
+            .Where(part => part.TryGetProperty("type", out var type) &&
+                           type.GetString() == "image_url")
+            .ToList();
+        // Qwen MaxScreenshots is 1, so only the first non-empty screenshot is encoded.
+        Assert.Single(imageParts);
+        Assert.Contains(
+            Convert.ToBase64String(TestSupport.ScreenshotBytes),
+            imageParts[0].GetProperty("image_url").GetProperty("url").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Gemini_SkipsZeroByteScreenshot()
+    {
+        var transport = new RecordingTransport(TestSupport.PlanJson);
+        var adapter = CreateGemini(transport);
+        var request = TestSupport.Request() with
+        {
+            Screenshots = [Array.Empty<byte>(), TestSupport.ScreenshotBytes, Array.Empty<byte>()]
+        };
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var parts = document.RootElement
+            .GetProperty("contents")[0]
+            .GetProperty("parts")
+            .EnumerateArray()
+            .Where(part => part.TryGetProperty("inlineData", out _))
+            .Select(part => part.GetProperty("inlineData"))
+            .ToList();
+        // Only the non-empty screenshot is encoded; zero-byte ones are skipped.
+        Assert.Single(parts);
+        Assert.Equal(
+            Convert.ToBase64String(TestSupport.ScreenshotBytes),
+            parts[0].GetProperty("data").GetString());
+    }
+
+    [Fact]
     public async Task Gemini_Tiebreaker_UsesFlashLiteLowThinkingAndParsesAchieved()
     {
         var transport = new RecordingTransport(

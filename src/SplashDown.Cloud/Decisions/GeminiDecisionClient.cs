@@ -296,7 +296,11 @@ public sealed class GeminiDecisionClient : IGoalJudge
         var input = new List<object> { new { type = "text", text = promptText } };
         if (images.Count > 0)
         {
-            input.Add(await BuildImagePartAsync(images[0].Bytes, ct).ConfigureAwait(false));
+            var firstPart = await BuildImagePartAsync(images[0].Bytes, ct).ConfigureAwait(false);
+            if (firstPart is not null)
+            {
+                input.Add(firstPart);
+            }
         }
 
         // Up to two earlier-window screenshots between BEFORE and AFTER: the
@@ -315,7 +319,11 @@ public sealed class GeminiDecisionClient : IGoalJudge
                 type = "text",
                 text = $"EARLIER WINDOW ({milestone.Label}):"
             });
-            input.Add(await BuildImagePartAsync(milestone.PngBytes, ct).ConfigureAwait(false));
+            var milestonePart = await BuildImagePartAsync(milestone.PngBytes, ct).ConfigureAwait(false);
+            if (milestonePart is not null)
+            {
+                input.Add(milestonePart);
+            }
         }
 
         for (var index = 1; index < images.Count; index++)
@@ -326,7 +334,11 @@ public sealed class GeminiDecisionClient : IGoalJudge
                 input.Add(new { type = "text", text = "AFTER screenshot:" });
             }
 
-            input.Add(await BuildImagePartAsync(bytes, ct).ConfigureAwait(false));
+            var part = await BuildImagePartAsync(bytes, ct).ConfigureAwait(false);
+            if (part is not null)
+            {
+                input.Add(part);
+            }
         }
 
         var models = new List<string> { _primaryModel };
@@ -395,9 +407,13 @@ public sealed class GeminiDecisionClient : IGoalJudge
         return null;
     }
 
-    private static async Task<object> BuildImagePartAsync(byte[] imageBytes, CancellationToken ct)
+    private static async Task<object?> BuildImagePartAsync(byte[] imageBytes, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (imageBytes is null or { Length: 0 })
+        {
+            return null;
+        }
         var (bytes, mimeType) = await ScreenshotCompressor
             .EncodeForDecisionAsync(imageBytes, ct)
             .ConfigureAwait(false);

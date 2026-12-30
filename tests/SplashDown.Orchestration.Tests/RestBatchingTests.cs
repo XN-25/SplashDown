@@ -530,4 +530,23 @@ public class RestBatchingTests
         Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.EmptyPlan));
         Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
     }
+
+    [Fact]
+    public async Task RestEmptyDesktop_PureQuestion_DoesNotSendZeroByteScreenshot()
+    {
+        var planner = new ScriptedPlanner(_ =>
+            new PlannerResponse(Array.Empty<ActionIntent>(), false, "Done."));
+        var emptyWindows = new ScriptedWindowProvider(Array.Empty<CapturedFrame?>());
+        emptyWindows.Windows.Clear();
+        var harness = new Harness(planner, windowProvider: emptyWindows);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("hi");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(planner.Requests);
+        Assert.Empty(planner.Requests[0].Screenshots);
+    }
 }
