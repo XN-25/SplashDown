@@ -5,6 +5,9 @@ namespace SplashDown.App;
 /// <summary>Idle HUD state to apply when the expanded input opens.</summary>
 public readonly record struct HudExpandedInputState(string? ExpandedOutcome, string StatusText);
 
+/// <summary>Physical-pixel placement for the top-center HUD window.</summary>
+internal readonly record struct HudPlacement(int X, int Y, int Width, int Height);
+
 /// <summary>
 /// Pure presentation rules for a terminal outcome inside the expanded pill.
 /// The collapsed pill shows the same text through <c>StatusTextBlock</c>; this
@@ -133,5 +136,46 @@ public static class HudOutcome
     public static string AutomationName(string? outcome)
     {
         return string.IsNullOrWhiteSpace(outcome) ? DefaultAutomationName : outcome.Trim();
+    }
+
+    /// <summary>
+    /// Computes the physical-pixel origin and size for the top-center HUD notch.
+    /// The notch is horizontally centered on the work area, flush with its top
+    /// edge (compensating an optional transparent top shadow inset), and its
+    /// height is clamped to the work area so downward expansion stays on-screen.
+    /// Non-positive/non-finite scales and sizes fall back safely for DPI changes.
+    /// </summary>
+    internal static HudPlacement ComputeTopCenterOrigin(
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidth,
+        int workAreaHeight,
+        double logicalWidth,
+        double logicalHeight,
+        double scale,
+        int topShadowInsetPx = 0)
+    {
+        var safeScale = double.IsFinite(scale) && scale > 0 ? scale : 1.0;
+        var areaWidth = Math.Max(1, workAreaWidth);
+        var areaHeight = Math.Max(1, workAreaHeight);
+
+        var safeWidth = double.IsFinite(logicalWidth) && logicalWidth > 0 ? logicalWidth : 0;
+        var safeHeight = double.IsFinite(logicalHeight) && logicalHeight > 0 ? logicalHeight : 0;
+
+        var scaledWidth = safeWidth * safeScale;
+        var scaledHeight = safeHeight * safeScale;
+
+        var width = !double.IsFinite(scaledWidth) || scaledWidth >= areaWidth
+            ? areaWidth
+            : Math.Clamp((int)Math.Ceiling(scaledWidth), 1, areaWidth);
+        var height = !double.IsFinite(scaledHeight) || scaledHeight >= areaHeight
+            ? areaHeight
+            : Math.Clamp((int)Math.Ceiling(scaledHeight), 1, areaHeight);
+
+        var x = workAreaX + ((areaWidth - width) / 2);
+        var inset = Math.Clamp(topShadowInsetPx, 0, areaHeight);
+        var y = workAreaY - inset;
+
+        return new HudPlacement(x, y, width, height);
     }
 }

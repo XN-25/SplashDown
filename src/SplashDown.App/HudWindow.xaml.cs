@@ -27,22 +27,16 @@ namespace SplashDown.App;
 public sealed partial class HudWindow : Window, INotifyPropertyChanged
 {
     private const int MaxPillWidth = 600;
-    private const double PillHeight = 56;
+    private const double PillHeight = 46;
     private const double BaseDpi = 96.0;
 
-    // Tweakable placement of the visible pill inside the work area, in DIPs.
-    private const double HudMarginBottom = 8;
-    private const double HudMarginLeft = 12;
-
     // Transparent margin around the pill so the soft shadow is not clipped.
+    // The top shadow margin is 0 so the notch sits flush with the work-area top.
     private const double HudShadowPadding = 8;
+    private const double HudTopShadowPadding = 0;
     private const double MorphDurationMs = 200;
-    private const double BorderTraceSeconds = 5;
-    private const double BorderTraceThickness = 1.5;
-    // Extra breathing room between the trace stroke and the pill/window edge so
-    // the rounded accent line is never sliced flat by the HWND client bounds.
-    private const double BorderTraceInset = 2;
-    private const double PillRadius = 28;
+    private const double BorderTraceSeconds = 1.6;
+    private const double NotchCornerRadius = 22;
     private const double SettingsPanelMaxHeight = 320;
     // Wide enough for medallion + step text (MaxWidth 220) + the 32px
     // close/stop button + column spacing + pill padding, so the × is never
@@ -126,7 +120,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private Microsoft.UI.Composition.DropShadow? _shadowDropShadow;
     private Storyboard? _borderTraceStoryboard;
     private Storyboard? _morphStoryboard;
-    private double _borderTracePerimeter = -1;
+    private double _borderTraceTrack = -1;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _voiceHotkeyRegistered;
@@ -789,21 +783,15 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (state != HudState.Collapsed)
         {
             _hotkeyToolTip.IsOpen = false;
-            BorderTracePath.Opacity = 1;
-        }
-        else
-        {
-            StopBorderTrace();
-            BorderTracePath.Opacity = 0;
-
-            // Collapsing is not a stop request: a run submitted from the input
-            // pill keeps its running indicator while orchestration proceeds.
         }
 
+        // Collapsing is not a stop request: a run submitted from the input
+        // pill keeps its running indicator while orchestration proceeds.
         ApplyStateVisuals(state);
         UpdateActionLabels();
         ApplyStylesForState(state);
         MorphPillToState();
+        UpdateBottomAccent(forceRestart: true);
     }
 
     private void ApplyStateVisuals(HudState state)
@@ -852,6 +840,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateResultPanel();
+        UpdateBottomAccent();
     }
 
     private void FocusActiveInputControl()
@@ -2341,8 +2330,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         _shadowVisual.Brush = _shadowCompositor.CreateColorBrush(Color.FromArgb(0, 0, 0, 0));
 
         _shadowDropShadow = _shadowCompositor.CreateDropShadow();
-        _shadowDropShadow.BlurRadius = 12f;
-        _shadowDropShadow.Offset = new System.Numerics.Vector3(0f, 2f, 0f);
+        _shadowDropShadow.BlurRadius = 14f;
+        _shadowDropShadow.Offset = new System.Numerics.Vector3(0f, 3f, 0f);
         _shadowDropShadow.SourcePolicy = CompositionDropShadowSourcePolicy.Default;
         _shadowDropShadow.Color = Color.FromArgb(255, 0, 0, 0);
         _shadowVisual.Shadow = _shadowDropShadow;
@@ -2368,11 +2357,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         _shadowVisual.Size = new System.Numerics.Vector2(width, height);
 
-        // Clip the shadow source to the same stadium as the pill so the soft shadow
-        // follows the rounded silhouette instead of a rectangular bounding box.
+        // Clip the shadow source near the notch silhouette so the soft shadow
+        // follows the rounded corners instead of a rectangular bounding box.
         var geometry = _shadowCompositor.CreateRoundedRectangleGeometry();
         geometry.Size = new System.Numerics.Vector2(width, height);
-        geometry.CornerRadius = new System.Numerics.Vector2(height / 2f, height / 2f);
+        var radius = (float)NotchCornerRadius;
+        geometry.CornerRadius = new System.Numerics.Vector2(radius, radius);
         _shadowVisual.Clip = _shadowCompositor.CreateGeometricClip(geometry);
     }
 
@@ -2425,119 +2415,84 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        // True stadium when idle; cap the radius once the settings panel makes the pill taller.
-        var radius = Math.Min(height / 2, PillRadius);
-        PillBorder.CornerRadius = new CornerRadius(radius);
+        // Flat top, rounded bottom corners: a top-center Dynamic Island notch.
+        PillBorder.CornerRadius = new CornerRadius(0, 0, NotchCornerRadius, NotchCornerRadius);
+        UpdateBottomAccent();
+    }
 
-        var inset = (BorderTraceThickness / 2) + BorderTraceInset;
-        var rectWidth = Math.Max(0, width - (2 * inset));
-        var rectHeight = Math.Max(0, height - (2 * inset));
-        var traceRadius = Math.Max(0, radius - inset);
-
-        BorderTracePath.Data = CreateStadiumGeometry(width, height, inset, radius);
-
-        var perimeter = (2 * (rectWidth - (2 * traceRadius))) +
-            (2 * (rectHeight - (2 * traceRadius))) +
-            (2 * Math.PI * traceRadius);
-        if (perimeter <= 0)
+    private void UpdateBottomAccent(bool forceRestart = false)
+    {
+        if (BorderTracePath is null || BottomAccentHost is null || BorderTraceTranslate is null)
         {
             return;
         }
 
-        var arcLength = Math.Clamp(perimeter * 0.14, 28, 90);
-        var dashArray = new DoubleCollection();
-        dashArray.Add(arcLength / BorderTraceThickness);
-        dashArray.Add((perimeter - arcLength) / BorderTraceThickness);
-        BorderTracePath.StrokeDashArray = dashArray;
-
-        if (State != HudState.Collapsed && _morphStoryboard is null && RootGrid.IsLoaded &&
-            (_borderTraceStoryboard is null ||
-             Math.Abs(perimeter - _borderTracePerimeter) > 0.5))
+        var active = State != HudState.Collapsed || _isRunning;
+        var targetOpacity = active ? 1.0 : 0.0;
+        if (Math.Abs(BottomAccentHost.Opacity - targetOpacity) > 0.001)
         {
-            _borderTracePerimeter = perimeter;
-            StartBorderTraceAnimation(perimeter / BorderTraceThickness);
+            BottomAccentHost.Opacity = targetOpacity;
         }
+
+        if (Math.Abs(BorderTracePath.Opacity - targetOpacity) > 0.001)
+        {
+            BorderTracePath.Opacity = targetOpacity;
+        }
+
+        if (!active)
+        {
+            StopBorderTrace();
+            _borderTraceTrack = -1;
+            BorderTraceTranslate.X = 0;
+            return;
+        }
+
+        if (!RootGrid.IsLoaded || _morphStoryboard is not null)
+        {
+            // Wait for layout/morph to settle, then restart at the final width.
+            return;
+        }
+
+        var trackWidth = BottomAccentHost.ActualWidth;
+        var highlightWidth = BorderTracePath.ActualWidth > 0 ? BorderTracePath.ActualWidth : 84;
+        var travel = Math.Max(0, trackWidth - highlightWidth);
+        if (travel <= 0)
+        {
+            StopBorderTrace();
+            _borderTraceTrack = -1;
+            BorderTraceTranslate.X = 0;
+            return;
+        }
+
+        if (!forceRestart &&
+            _borderTraceStoryboard is not null &&
+            Math.Abs(_borderTraceTrack - travel) < 0.5)
+        {
+            return;
+        }
+
+        StartBorderTraceAnimation(travel);
     }
 
-    private static PathGeometry CreateStadiumGeometry(
-        double width,
-        double height,
-        double inset,
-        double radius)
-    {
-        var left = inset;
-        var top = inset;
-        var right = Math.Max(left, width - inset);
-        var bottom = Math.Max(top, height - inset);
-        radius = Math.Max(0, Math.Min(radius, (bottom - top) / 2));
-
-        var figure = new PathFigure
-        {
-            StartPoint = new Windows.Foundation.Point(left + radius, top),
-            IsClosed = true,
-            IsFilled = false,
-        };
-
-        figure.Segments.Add(new LineSegment
-        {
-            Point = new Windows.Foundation.Point(right - radius, top),
-        });
-        figure.Segments.Add(new ArcSegment
-        {
-            Point = new Windows.Foundation.Point(right, top + radius),
-            Size = new Windows.Foundation.Size(radius, radius),
-            SweepDirection = SweepDirection.Clockwise,
-        });
-        figure.Segments.Add(new LineSegment
-        {
-            Point = new Windows.Foundation.Point(right, bottom - radius),
-        });
-        figure.Segments.Add(new ArcSegment
-        {
-            Point = new Windows.Foundation.Point(right - radius, bottom),
-            Size = new Windows.Foundation.Size(radius, radius),
-            SweepDirection = SweepDirection.Clockwise,
-        });
-        figure.Segments.Add(new LineSegment
-        {
-            Point = new Windows.Foundation.Point(left + radius, bottom),
-        });
-        figure.Segments.Add(new ArcSegment
-        {
-            Point = new Windows.Foundation.Point(left, bottom - radius),
-            Size = new Windows.Foundation.Size(radius, radius),
-            SweepDirection = SweepDirection.Clockwise,
-        });
-        figure.Segments.Add(new LineSegment
-        {
-            Point = new Windows.Foundation.Point(left, top + radius),
-        });
-        figure.Segments.Add(new ArcSegment
-        {
-            Point = new Windows.Foundation.Point(left + radius, top),
-            Size = new Windows.Foundation.Size(radius, radius),
-            SweepDirection = SweepDirection.Clockwise,
-        });
-
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        return geometry;
-    }
-
-    private void StartBorderTraceAnimation(double offsetEnd)
+    private void StartBorderTraceAnimation(double travel)
     {
         StopBorderTrace();
+        _borderTraceTrack = travel;
+        BorderTraceTranslate.X = 0;
 
+        // Render-transform animation only: no Width/Height/Margin/Size changes
+        // so the bottom accent never triggers layout or resizes the window.
         var animation = new DoubleAnimation
         {
             From = 0,
-            To = offsetEnd,
+            To = travel,
             Duration = new Duration(TimeSpan.FromSeconds(BorderTraceSeconds)),
+            AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
-            EnableDependentAnimation = true,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
         };
-        Storyboard.SetTarget(animation, BorderTracePath);
-        Storyboard.SetTargetProperty(animation, "StrokeDashOffset");
+        Storyboard.SetTarget(animation, BorderTraceTranslate);
+        Storyboard.SetTargetProperty(animation, "X");
 
         var storyboard = new Storyboard();
         storyboard.Children.Add(animation);
@@ -2647,12 +2602,17 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var displayArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
         var workArea = displayArea.WorkArea;
         var scale = GetRasterizationScale(hwnd);
+        if (!double.IsFinite(scale) || scale <= 0)
+        {
+            scale = 1.0;
+        }
 
-        // The pill expands upward, so keep the whole expanded height inside the work
-        // area. Trade-off: if the screen is short, the settings list scrolls in a
-        // shorter region instead of letting the pill's top edge leave the screen.
-        var availableLogicalHeight =
-            (workArea.Height / scale) - (HudMarginBottom + HudShadowPadding + 8);
+        // The notch anchors flush to the top of the work area and expands
+        // downward. On a short screen, trade height for a scrollable settings
+        // list so the bottom edge never leaves the work area.
+        var availableLogicalHeight = Math.Max(
+            60,
+            (workArea.Height / scale) - HudShadowPadding);
         var panelMaxHeight = Math.Clamp(
             availableLogicalHeight - PillHeight - 60,
             60,
@@ -2667,32 +2627,44 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var logicalWidth = desired.Width > 0 ? desired.Width : 0;
         var logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
         var totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
-        var totalLogicalHeight = logicalHeight + (HudShadowPadding * 2);
+        var totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
 
-        var width = Math.Max(
-            1,
-            Math.Min((int)Math.Ceiling(totalLogicalWidth * scale), workArea.Width));
-        var height = Math.Max(
-            1,
-            Math.Min((int)Math.Ceiling(totalLogicalHeight * scale), workArea.Height));
+        // If the settings panel is open and the measured content is still taller
+        // than the work area, trim its scroll region and re-measure.
+        var maxLogicalHeight = workArea.Height / scale;
+        var excess = totalLogicalHeight - maxLogicalHeight;
+        if (excess > 0 &&
+            SettingsPanel.Visibility == Visibility.Visible &&
+            SettingsScrollViewer.MaxHeight > 60)
+        {
+            var reduced = Math.Max(60, SettingsScrollViewer.MaxHeight - excess);
+            if (reduced < SettingsScrollViewer.MaxHeight - 0.5)
+            {
+                SettingsScrollViewer.MaxHeight = reduced;
+                PillBorder.Measure(new Windows.Foundation.Size(MaxPillWidth, double.PositiveInfinity));
+                desired = PillBorder.DesiredSize;
+                logicalWidth = desired.Width > 0 ? desired.Width : 0;
+                logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
+                totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
+                totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
+            }
+        }
 
-        var leftGap = (int)Math.Round(HudMarginLeft * scale);
-        var bottomGap = (int)Math.Round(HudMarginBottom * scale);
-        var shadowPadding = (int)Math.Round(HudShadowPadding * scale);
+        var topInsetPx = (int)Math.Round(HudTopShadowPadding * scale);
+        var placement = HudOutcome.ComputeTopCenterOrigin(
+            workArea.X,
+            workArea.Y,
+            workArea.Width,
+            workArea.Height,
+            totalLogicalWidth,
+            totalLogicalHeight,
+            scale,
+            topInsetPx);
 
-        var clientX = workArea.X + leftGap - shadowPadding;
-        var clientY = workArea.Y + workArea.Height - bottomGap + shadowPadding - height;
-        clientX = Math.Clamp(clientX, workArea.X, workArea.X + workArea.Width - width);
-        // Keep the expanded top edge on-screen; shadowPadding is the 8 DIP shadow margin.
-        clientY = Math.Clamp(
-            clientY,
-            workArea.Y + shadowPadding,
-            Math.Max(workArea.Y + shadowPadding, workArea.Y + workArea.Height - height));
+        AppWindow.ResizeClient(new SizeInt32(placement.Width, placement.Height));
 
-        AppWindow.ResizeClient(new SizeInt32(width, height));
-
-        var outerX = clientX;
-        var outerY = clientY;
+        var outerX = placement.X;
+        var outerY = placement.Y;
         if (GetWindowRect(hwnd, out var windowRect))
         {
             var clientOrigin = new NativePoint();

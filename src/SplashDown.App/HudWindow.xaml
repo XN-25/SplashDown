@@ -10,6 +10,18 @@
         PointerPressed="RootGrid_PointerPressed"
         PreviewKeyDown="RootGrid_PreviewKeyDown">
         <Grid.Resources>
+            <ResourceDictionary>
+                <ResourceDictionary.ThemeDictionaries>
+                    <ResourceDictionary x:Key="Dark">
+                        <SolidColorBrush x:Key="HudNotchSurface" Color="#EE111317" />
+                        <SolidColorBrush x:Key="HudNotchHairline" Color="#24FFFFFF" />
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="Light">
+                        <SolidColorBrush x:Key="HudNotchSurface" Color="#F2F5F7FA" />
+                        <SolidColorBrush x:Key="HudNotchHairline" Color="#1A000000" />
+                    </ResourceDictionary>
+                </ResourceDictionary.ThemeDictionaries>
+
             <Style x:Key="HudTextBoxStyle" TargetType="TextBox">
                 <Setter Property="Background" Value="Transparent"/>
                 <Setter Property="BorderThickness" Value="0"/>
@@ -297,6 +309,7 @@
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
+            </ResourceDictionary>
         </Grid.Resources>
 
         <!-- Theme-resource probes used to color the status text. -->
@@ -335,25 +348,26 @@
 
         <Grid
             x:Name="PillHost"
-            Margin="8"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Bottom">
+            Margin="8,0,8,8"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top">
             <Grid
                 x:Name="ShadowHost"
                 IsHitTestVisible="False" />
             <Border
                 x:Name="PillBorder"
-                MinHeight="56"
-                Padding="14,10"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Center"
-                Background="{ThemeResource HudSurface}"
-                BorderBrush="{ThemeResource HudHairline}"
+                MinHeight="46"
+                Padding="0"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Background="{ThemeResource HudNotchSurface}"
+                BorderBrush="{ThemeResource HudNotchHairline}"
                 BorderThickness="1"
-                CornerRadius="28"
+                CornerRadius="0,0,22,22"
                 PointerPressed="PillBorder_PointerPressed">
-                <StackPanel Orientation="Vertical">
-                    <Grid ColumnSpacing="14">
+                <Grid>
+                <StackPanel Orientation="Vertical" Margin="12,5,10,5">
+                    <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
@@ -363,15 +377,15 @@
                         <Border
                             x:Name="RocketDisc"
                             Grid.Column="0"
-                            Width="36"
-                            Height="36"
+                            Width="28"
+                            Height="28"
                             VerticalAlignment="Center"
                             Background="#000000"
-                            CornerRadius="18">
+                            CornerRadius="14">
                             <Image
                                 x:Name="RocketImage"
-                                Width="26"
-                                Height="26"
+                                Width="20"
+                                Height="20"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
                                 Stretch="Uniform"
@@ -400,8 +414,8 @@
                                 <TextBox
                                     x:Name="PromptTextBox"
                                     Style="{StaticResource HudTextBoxStyle}"
-                                    Width="260"
-                                    Height="34"
+                                    Width="340"
+                                    Height="32"
                                     Padding="8,0"
                                     AcceptsReturn="False"
                                     AutomationProperties.Name="Prompt"
@@ -590,7 +604,7 @@
                     <!-- Last model answer + subtle failure details affordance. Hidden while running to keep the running pill size fixed. -->
                     <StackPanel
                         x:Name="ResultPanel"
-                        Margin="50,4,0,0"
+                        Margin="50,4,8,2"
                         Spacing="2"
                         Visibility="Collapsed">
                         <TextBlock
@@ -641,7 +655,7 @@
                     <!-- Settings panel: scrollable rows with an inline "Your AI" sub-form, shown only while expanded and not running. -->
                     <Border
                         x:Name="SettingsPanel"
-                        Margin="0,8,0,0"
+                        Margin="0,8,0,2"
                         BorderBrush="{ThemeResource HudHairline}"
                         BorderThickness="0,1,0,0"
                         Visibility="Collapsed">
@@ -1059,23 +1073,42 @@
                         </ScrollViewer>
                     </Border>
                 </StackPanel>
+                    <!-- Subtle bottom-edge cyan accent glow + traveling highlight,
+                         inset from the rounded bottom corners and hidden while idle. -->
+                    <Grid
+                        x:Name="BottomAccentHost"
+                        Height="4"
+                        Margin="22,0,22,1"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Bottom"
+                        IsHitTestVisible="False"
+                        Opacity="0">
+                        <Border
+                            Height="4"
+                            VerticalAlignment="Bottom"
+                            Background="{ThemeResource HudAccentBlue}"
+                            CornerRadius="2"
+                            Opacity="0.16" />
+                        <Border
+                            x:Name="BorderTracePath"
+                            Width="84"
+                            Height="2"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Bottom"
+                            Background="{ThemeResource HudAccentBlue}"
+                            CornerRadius="1"
+                            Opacity="0">
+                            <Border.RenderTransform>
+                                <TranslateTransform x:Name="BorderTraceTranslate" X="0" />
+                            </Border.RenderTransform>
+                        </Border>
+                    </Grid>
+                </Grid>
             </Border>
 
-            <Path
-                x:Name="BorderTracePath"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                IsHitTestVisible="False"
-                Stroke="{ThemeResource HudAccentBlue}"
-                StrokeDashArray="30,200"
-                StrokeDashCap="Round"
-                StrokeLineJoin="Round"
-                StrokeThickness="1.5"
-                Stretch="None"
-                Opacity="0" />
             <Border
                 Height="1"
-                Margin="18,1,18,0"
+                Margin="22,1,22,0"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Top"
                 Background="{ThemeResource HudTopHighlight}"
