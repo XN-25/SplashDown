@@ -444,4 +444,41 @@ public class InputSimulatorTests
         {
         }
     }
+
+    [Fact]
+    public void Win32InputSimulator_IsModifierVirtualKey_ReturnsTrueForModifiers()
+    {
+        Assert.True(Win32InputSimulator.IsModifierVirtualKey(0x11)); // ctrl
+        Assert.True(Win32InputSimulator.IsModifierVirtualKey(0x12)); // alt
+        Assert.True(Win32InputSimulator.IsModifierVirtualKey(0x10)); // shift
+        Assert.True(Win32InputSimulator.IsModifierVirtualKey(0x5B)); // win
+    }
+
+    [Fact]
+    public void Win32InputSimulator_IsModifierVirtualKey_ReturnsFalseForNonModifiers()
+    {
+        Assert.False(Win32InputSimulator.IsModifierVirtualKey(0x56)); // 'v'
+        Assert.False(Win32InputSimulator.IsModifierVirtualKey(0x0D)); // enter
+        Assert.False(Win32InputSimulator.IsModifierVirtualKey(0x43)); // 'c'
+        Assert.False(Win32InputSimulator.IsModifierVirtualKey(0x20)); // space
+    }
+
+    [Fact]
+    public void Win32InputSimulator_KeyCombo_CtrlV_EmitsExactDownUpSequence_Offline()
+    {
+        var events = new List<(ushort VirtualKey, uint Flags)>();
+        var simulator = CreateKeyboardSimulator(events);
+
+        simulator.KeyCombo(["ctrl", "v"]);
+
+        Assert.Equal(
+            new (ushort VirtualKey, uint Flags)[]
+            {
+                (0x11, 0x0000u), // ctrl down
+                (0x56, 0x0000u), // 'v' down
+                (0x56, 0x0002u), // 'v' up
+                (0x11, 0x0002u)  // ctrl up
+            },
+            events);
+    }
 }

@@ -202,6 +202,13 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
             _sendKeyboardInput(virtualKey, BuildKeyFlags(virtualKey, 0));
             pressed.Add(virtualKey);
+            if (_isNativeKeyboard && IsModifierVirtualKey(virtualKey))
+            {
+                // Heavy apps (Word) need a brief latch after a modifier is
+                // held down before the next key is pressed, otherwise Ctrl+V
+                // can drop the Ctrl and send a bare "v".
+                Thread.Sleep(15);
+            }
         }
 
         if (pressed.Count > 0 && _isNativeKeyboard)
@@ -210,10 +217,35 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
             Thread.Sleep(NativeKeyHoldMs);
         }
 
-        for (var i = pressed.Count - 1; i >= 0; i--)
+        // Release non-modifiers first, then pause 15ms before releasing
+        // modifiers so the character key lands while the modifier is still held.
+        var nonModifiers = pressed.Where(vk => !IsModifierVirtualKey(vk)).ToList();
+        var modifiers = pressed.Where(IsModifierVirtualKey).ToList();
+
+        for (var i = nonModifiers.Count - 1; i >= 0; i--)
         {
-            _sendKeyboardInput(pressed[i], BuildKeyFlags(pressed[i], KeyEventKeyUp));
+            _sendKeyboardInput(nonModifiers[i], BuildKeyFlags(nonModifiers[i], KeyEventKeyUp));
         }
+
+        if (modifiers.Count > 0 && _isNativeKeyboard)
+        {
+            Thread.Sleep(15);
+        }
+
+        for (var i = modifiers.Count - 1; i >= 0; i--)
+        {
+            _sendKeyboardInput(modifiers[i], BuildKeyFlags(modifiers[i], KeyEventKeyUp));
+        }
+    }
+
+    /// <summary>
+    /// Returns true for modifier virtual keys (Shift, Ctrl, Alt, Win) that need
+    /// an extra latch pause in native keyboard mode. Returns false for all other
+    /// keys including letters, digits, and navigation keys.
+    /// </summary>
+    internal static bool IsModifierVirtualKey(ushort vk)
+    {
+        return vk is 0x10 or 0x11 or 0x12 or 0x5B;
     }
 
     internal static uint BuildKeyFlags(ushort virtualKey, uint baseFlags)

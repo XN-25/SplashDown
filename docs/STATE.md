@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-044b - align running step text and expand progress track across running notch
+- Phase: S-045 - focus and retarget newly launched windows and stabilize native Ctrl+V paste timing
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1241/1241 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-044b aligns the running step text and progress track flush-left together across the running notch: `RunningPanel` gets `HorizontalAlignment="Stretch"` and `Margin="0,0,8,0"` to fill the middle `*` column up to just before `CloseButton` (`×`); `RunningStepText` sets `HorizontalAlignment="Left"`/`TextAlignment="Left"` with `MaxWidth` raised 220->248 so WinUI never auto-centers the text offset from the bar below; `RunningProgressTrackWidth` raised 160->248 with `RunningProgressTrack.Width="248"`, its `RectangleGeometry` rect `0,0,248,3`, and `RunningProgressFill.Width="248"` so the step text and progress bar align flush-left together. Render-transform-only progress animation (`ScaleX` / `TranslateTransform.X`) preserved with zero layout passes while running; `RunningPillWidth=380` and the unclipped 36x36 Stop button preserved; collapsed idle sizing unaffected. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
+- S-045 restores, focuses, and retargets directly to newly detected launch windows: `WaitForLaunchedWindowAsync` returns `(bool Appeared, IntPtr LaunchedHwnd)` and calls `EnsureForeground` on the found HWND (restoring minimized Word), `WaitForPostActionSettleAsync` returns `(string? SettleFailure, IntPtr LaunchedHwnd)`, and `ProcessIntentAsync` passes `launchedHwnd` to `CaptureTargetWindow(launchedHwnd)` plus `EnsureForeground` in the post-action retarget check. `Win32InputSimulator.KeyCombo` pauses 15ms after pressing a modifier key down (Shift/Ctrl/Alt/Win) and 15ms after releasing non-modifier keys before releasing modifiers in native keyboard mode, with `internal static bool IsModifierVirtualKey(ushort vk)`; injected offline test senders do not sleep. `Invokers.cs` Type/DocInsert pauses 50ms after clicking before Ctrl+A/Paste. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks

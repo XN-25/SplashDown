@@ -422,6 +422,12 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                         TryClickTarget(target);
                     }
 
+                    // Let a newly focused editor (e.g. minimized Word restored
+                    // to the foreground) latch focus before Ctrl+V fires, so
+                    // paste lands in the intended app rather than the previous
+                    // window.
+                    Thread.Sleep(50);
+
                     if (command.ReplaceExisting)
                     {
                         // Search/address bars: select the existing query so the

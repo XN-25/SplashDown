@@ -7103,6 +7103,7 @@ public sealed class Orchestrator : IOrchestrator
 
         ScreenObservation? observation = null;
         string? settleFailure = null;
+        IntPtr launchedHwnd = IntPtr.Zero;
         var settleWatch = Stopwatch.StartNew();
         try
         {
@@ -7114,7 +7115,7 @@ public sealed class Orchestrator : IOrchestrator
                 "settle",
                 $"status={observation?.Status.ToString() ?? "null"} " +
                 $"elapsedMs={observation?.ElapsedMs ?? 0} note=\"{observation?.Note ?? string.Empty}\"");
-            settleFailure = await WaitForPostActionSettleAsync(
+            (settleFailure, launchedHwnd) = await WaitForPostActionSettleAsync(
                     intent,
                     observation,
                     before,
@@ -7163,11 +7164,31 @@ public sealed class Orchestrator : IOrchestrator
             {
                 // A launch or Enter can move the active window. Prefer the new
                 // foreground window for the verification frame when it changed.
-                var (retargeted, newHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                // When a launch window was detected, retarget directly onto it
+                // instead of re-probing the foreground (which may still be the
+                // old browser window while the new app is still painting).
+                var retargetHwnd = AlwaysRetargetsAfterAction(intent) && launchedHwnd != IntPtr.Zero
+                    ? launchedHwnd
+                    : IntPtr.Zero;
+                var (retargeted, newHwnd) = CaptureTargetWindow(retargetHwnd);
                 if (newHwnd != IntPtr.Zero &&
                     IsUsableTargetFrame(retargeted) &&
                     (AlwaysRetargetsAfterAction(intent) || newHwnd != targetHwnd))
                 {
+                    // Ensure the newly launched/restored app (e.g. minimized
+                    // Word) is in the foreground before verification captures it.
+                    if (newHwnd != targetHwnd && _windowProvider is IWindowFocuser focuser)
+                    {
+                        try
+                        {
+                            focuser.EnsureForeground(newHwnd);
+                        }
+                        catch
+                        {
+                            // Focus failure must not block verification.
+                        }
+                    }
+
                     _runLog?.Log(
                         "window",
                         $"retarget action={intent.ActionType} " +
@@ -7269,7 +7290,7 @@ public sealed class Orchestrator : IOrchestrator
             verified);
     }
 
-    private async Task<string?> WaitForPostActionSettleAsync(
+    private async Task<(string? SettleFailure, IntPtr LaunchedHwnd)> WaitForPostActionSettleAsync(
         ActionIntent intent,
         ScreenObservation? observation,
         CapturedFrame before,
@@ -7279,24 +7300,24 @@ public sealed class Orchestrator : IOrchestrator
     {
         if (_minPostActionSettle <= TimeSpan.Zero)
         {
-            return null;
+            return (null, IntPtr.Zero);
         }
 
         if (AlwaysRetargetsAfterAction(intent))
         {
-            var appeared = await WaitForLaunchedWindowAsync(
+            var (appeared, launchedHwnd) = await WaitForLaunchedWindowAsync(
                     intent,
                     launchSnapshot ?? new HashSet<IntPtr>(),
                     before,
                     targetHwnd,
                     ct)
                 .ConfigureAwait(false);
-            return appeared ? null : LaunchWindowTimeoutMessage;
+            return (appeared ? null : LaunchWindowTimeoutMessage, launchedHwnd);
         }
 
         if ((observation?.ElapsedMs ?? 0) >= 150)
         {
-            return null;
+            return (null, IntPtr.Zero);
         }
 
         // Production's settle watcher has no frame source and returns
@@ -7307,7 +7328,7 @@ public sealed class Orchestrator : IOrchestrator
         var capMs = Math.Min(_minPostActionSettle.TotalMilliseconds, 350);
         if (capMs <= 0)
         {
-            return null;
+            return (null, IntPtr.Zero);
         }
 
         const double pollMs = 100;
@@ -7329,7 +7350,7 @@ public sealed class Orchestrator : IOrchestrator
         _runLog?.Log(
             "settle",
             $"post-action wait={waitedMs:0}ms cap={capMs:0}ms action={intent.ActionType}");
-        return null;
+        return (null, IntPtr.Zero);
     }
 
     /// <summary>
@@ -7337,9 +7358,10 @@ public sealed class Orchestrator : IOrchestrator
     /// a valid painted frame (at least 2048 bytes), then waits once for the
     /// initial UI to finish painting. For open_url/web_search in an already
     /// open browser, a significant change of the foreground target frame is
+    /// <returns>(Appeared, LaunchedHwnd) — LaunchedHwnd is IntPtr.Zero when not found.</returns>
     /// treated as a newly opened tab. Returns false on timeout.
     /// </summary>
-    private async Task<bool> WaitForLaunchedWindowAsync(
+    private async Task<(bool Appeared, IntPtr LaunchedHwnd)> WaitForLaunchedWindowAsync(
         ActionIntent intent,
         HashSet<IntPtr> snapshot,
         CapturedFrame before,
@@ -7370,16 +7392,25 @@ public sealed class Orchestrator : IOrchestrator
 
             if (TryFindPaintedLaunchedWindow(snapshot, expectedProcess, out var window))
             {
-                if (_launchPaintSettleDelay > TimeSpan.Zero)
+                // Restore minimized windows (e.g. Word) and bring the newly
+                // launched app to the foreground before the paint settle delay.
+                if (_windowProvider is IWindowFocuser focuser)
                 {
-                    await Task.Delay(_launchPaintSettleDelay, ct).ConfigureAwait(false);
+                    try
+                    {
+                        focuser.EnsureForeground(window!.Hwnd);
+                    }
+                    catch
+                    {
+                        // Focus failure must not block launch detection.
+                    }
                 }
 
                 _runLog?.Log(
                     "settle",
                     $"launch-window detected hwnd=0x{window!.Hwnd.ToInt64():X} " +
                     $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
-                return true;
+                return (true, window.Hwnd);
             }
 
             if (canDetectSameWindowTab &&
@@ -7396,7 +7427,7 @@ public sealed class Orchestrator : IOrchestrator
                     "settle",
                     $"launch-window tab-change detected hwnd=0x{targetHwnd.ToInt64():X} " +
                     $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
-                return true;
+                return (true, targetHwnd);
             }
         }
 
@@ -7404,7 +7435,7 @@ public sealed class Orchestrator : IOrchestrator
             "settle",
             $"launch-window timeout waited={timeout.TotalMilliseconds:0}ms " +
             $"action={intent.ActionType}");
-        return false;
+        return (false, IntPtr.Zero);
     }
 
     private bool TargetWindowIsForeground(IntPtr targetHwnd)

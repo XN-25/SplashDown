@@ -856,6 +856,126 @@ public class OrchestratorFlowTests
                     line.Contains("waited=5ms", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Window provider for launch-focus tests: starts with only the old window,
+    /// reveals the new window after the action starts, and tracks EnsureForeground calls.
+    /// </summary>
+    private sealed class FocusedLaunchWindowProvider : IWindowProvider, IForegroundWindowSource, IWindowFocuser
+    {
+        public const int OldHwndValue = 0x100;
+        public const int NewHwndValue = 0x200;
+
+        public static readonly IntPtr OldHwnd = new(OldHwndValue);
+        public static readonly IntPtr NewHwnd = new(NewHwndValue);
+        public static readonly byte[] OldBytes = Enumerable.Repeat((byte)0x41, 1024).ToArray();
+        public static readonly byte[] NewBytes = Enumerable.Repeat((byte)0x42, 2048).ToArray();
+
+        public bool ActionStarted { get; set; }
+        public int PollsAfterAction { get; private set; }
+        public IntPtr Foreground { get; set; } = OldHwnd;
+        public List<IntPtr> Focused { get; } = [];
+
+        public CapturedWindow OldWindow { get; } =
+            new(OldHwnd, "explorer.exe", "Old Window", 0, 0, 640, 480);
+
+        public CapturedWindow NewWindow { get; } =
+            new(NewHwnd, "winword.exe", "Word", 0, 0, 640, 480);
+
+        private bool NewWindowVisible => ActionStarted && PollsAfterAction >= 1;
+
+        public IReadOnlyList<CapturedWindow> Enumerate()
+        {
+            if (!ActionStarted)
+            {
+                return new[] { OldWindow };
+            }
+
+            PollsAfterAction++;
+            if (NewWindowVisible)
+            {
+                Foreground = NewHwnd;
+                return new[] { OldWindow, NewWindow };
+            }
+
+            return new[] { OldWindow };
+        }
+
+        public IntPtr GetForegroundHwnd() => Foreground;
+
+        public bool EnsureForeground(IntPtr hwnd)
+        {
+            Focused.Add(hwnd);
+            Foreground = hwnd;
+            return true;
+        }
+
+        public CapturedFrame? CaptureTarget(Func<CapturedWindow, bool> filter)
+        {
+            var visible = NewWindowVisible
+                ? new[] { OldWindow, NewWindow }
+                : new[] { OldWindow };
+            var window = visible.FirstOrDefault(filter);
+            if (window is null)
+            {
+                return null;
+            }
+
+            var bytes = window.Hwnd == NewHwnd ? NewBytes : OldBytes;
+            return new CapturedFrame(
+                bytes,
+                window.X,
+                window.Y,
+                window.Width,
+                window.Height,
+                window.ProcessName);
+        }
+    }
+
+    [Fact]
+    public async Task LaunchApp_FocusesAndRetargetsToNewlyLaunchedWindow()
+    {
+        var provider = new FocusedLaunchWindowProvider();
+        var executor = new FakeExecutor(
+            handler: (intent, ct) =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.ActionStarted = true;
+                }
+
+                return Task.FromResult(new ActionReceipt
+                {
+                    Status = ActionStatus.Success,
+                    Message = "Mechanism=Test; ok"
+                });
+            });
+        var harness = new Harness(
+            LaunchIntent("winword.exe"),
+            executor: executor,
+            customProvider: provider,
+            minPostActionSettle: TimeSpan.FromMilliseconds(1),
+            launchPollInterval: TimeSpan.FromMilliseconds(1),
+            launchWindowTimeout: TimeSpan.FromMilliseconds(200),
+            launchPaintSettleDelay: TimeSpan.Zero);
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        var receiptTask = NextReceiptAsync(harness.Orchestrator);
+        harness.Hud.RaisePrompt("start winword");
+        var receipt = await receiptTask;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(ActionStatus.Success, receipt.Status);
+        Assert.True(receipt.Verified);
+        Assert.Null(receipt.Error);
+
+        // EnsureForeground must have been called on the newly launched HWND
+        Assert.Contains(provider.Focused, hwnd => hwnd == FocusedLaunchWindowProvider.NewHwnd);
+
+        // Verification must have captured the new window, not the old one
+        Assert.Contains(harness.Verification.Calls,
+            call => call.After.PngBytes.SequenceEqual(FocusedLaunchWindowProvider.NewBytes));
+    }
+
     [Fact]
     public async Task SettingsRequested_IsReportedThroughStatusOnly()
     {
