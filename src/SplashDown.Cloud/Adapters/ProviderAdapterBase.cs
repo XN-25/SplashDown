@@ -1,6 +1,7 @@
 using SplashDown.Core.Interfaces;
 using SplashDown.Core.Models;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace SplashDown.Cloud.Adapters;
 
@@ -21,6 +22,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "Each intent has actionType, target and optional parameters. target MUST be an element Id from the UI element map. click_coords with normalized x/y (0..1) is allowed as a fallback when an element Id failed or the same action repeated. " +
         "Allowed actionType values: click_element(target), click_coords(x,y), type_text(target?,text,replace?), key_combo(keys, e.g. \"alt+tab\",\"enter\",\"ctrl+s\"), scroll(direction,amount?,x?,y?), launch_app(app), open_url(url), open_file(path), focus_window(app), system_power(action: lock|sleep|restart|shutdown). " +
         "For read/review/summarize goals (for example \"open the test and tell me my scores\"), once the target content is visible on screen return a concise natural-language summary directly instead of emitting more clicks. " +
+        "When the user asks a general question about content visible on screen (for example, why a method is used in a problem), answer directly from the screenshot using the answer field and an empty intents array; do not search or click unless explicitly asked. " +
         "If the user only says a greeting or asks a pure knowledge/factual question (for example \"hi\", \"what is a blackbody\", \"who is Ada Lovelace\", \"explain photosynthesis\", \"define entropy\", \"how does a compass work\") without asking you to open/search/click/type on screen, reply directly with a short natural-language answer instead of intents — NEVER click a browser search bar or navigate away from the current app/meeting to look something up unless the user explicitly asked you to \"search\" or \"google\" it, and NEVER click or type greetings into an open chat/Copilot/message box on screen. " +
         "For web searches (e.g. \"search for greenwashing\"), ALWAYS call open_url with the direct search URL (e.g. open_url(\"https://www.bing.com/search?q=greenwashing\") using + or %20 for spaces) instead of opening a browser, clicking the search bar, typing, and pressing Enter. Only type into an on-page search box if the user explicitly asked to search inside the currently open website or app. " +
         "NEVER click or type into an AI chat box (DeepSeek, ChatGPT, Copilot, Claude, Gemini, Perplexity, or duck.ai) unless the user explicitly asked you to use that assistant — never redirect the user's task into an AI chat. " +
@@ -369,6 +371,14 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
             return new PlannerResponse(intents, usedVideo, payload);
         }
 
+        if (TryGetStructuredAnswer(payload, out var structuredAnswer))
+        {
+            RunLog?.Log(
+                $"provider:{ProviderId}",
+                $"provider={ProviderId} model={Endpoint.Model} answer chars={structuredAnswer.Length}");
+            return new PlannerResponse(Array.Empty<ActionIntent>(), usedVideo, structuredAnswer);
+        }
+
         // A natural-language reply is an answer, not a failure. Raw JSON is
         // never treated as an answer and never surfaced.
         if (PlannerText.IsAnswer(payload))
@@ -414,5 +424,32 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
             $"reason=\"{failureReason}\"");
         throw new CloudPlannerException(
             failureReason ?? "The planner reply didn't contain a usable action.");
+    }
+
+    private static bool TryGetStructuredAnswer(string? payload, out string answer)
+    {
+        answer = string.Empty;
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("answer", out var answerElement) ||
+                answerElement.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            answer = answerElement.GetString()?.Trim() ?? string.Empty;
+            return answer.Length > 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }

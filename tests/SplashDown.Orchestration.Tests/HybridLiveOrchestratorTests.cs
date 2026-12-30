@@ -2483,6 +2483,34 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_TypeOnlyRequestDoesNotSubmitOrNavigateAfterVerifiedTyping()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("type_text", """{"text":"hi"}""")]),
+                new LiveToolCallEvent([Tool("key_combo", """{"keys":"enter"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-send"}""")]),
+                new LiveToolCallEvent([Tool("open_url", """{"url":"https://example.com"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Text entered."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge());
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hi in slido");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var executed = Assert.Single(executor.Intents);
+        Assert.Equal("type_text", executed.ActionType);
+        Assert.Equal(3, harness.RunLog.Lines.Count(line =>
+            line.Contains("type-only-", StringComparison.Ordinal) &&
+            line.Contains("blocked", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task LiveGoal_LateForegroundSwitch_SyncsCaptureTargetToForegroundWindow()
     {
         var provider = new RetargetWindowProvider();
@@ -5480,7 +5508,7 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
-    public async Task LiveGoal_PureTypeReusesGroundingButEnterAndClickRefreshIt()
+    public async Task LiveGoal_PureTypeDoesNotPressEnterButClicksStillRefreshGrounding()
     {
         static async Task<int> RunAsync(string tool, string args)
         {
@@ -5499,7 +5527,7 @@ public class HybridLiveOrchestratorTests
         }
 
         Assert.Equal(1, await RunAsync("type", """{"text":"hello"}"""));
-        Assert.Equal(3, await RunAsync("type", """{"text":"hello","press_enter":true}"""));
+        Assert.Equal(1, await RunAsync("type", """{"text":"hello","press_enter":true}"""));
         Assert.Equal(2, await RunAsync("click_coords", """{"x":0.5,"y":0.5}"""));
     }
 

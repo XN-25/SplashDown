@@ -371,6 +371,7 @@ public sealed class GeminiProviderAdapter : ProviderAdapterBase
             type = "OBJECT",
             properties = new
             {
+                answer = new { type = "STRING" },
                 intents = new
                 {
                     type = "ARRAY",

@@ -965,6 +965,8 @@ public sealed class Orchestrator : IOrchestrator
 
         var initialFrame = captured;
         var taskContext = TaskContext.Create(goal, targetHwnd, initialFrame.ProcessName);
+        var typeOnlyGoal = IsTypeOnlyGoal(goal);
+        var typeOnlyGoalSatisfied = false;
         CapturedFrame latestFrame = initialFrame;
         var lastActionWindowPinChanged = false;
         var framesSent = 0;
@@ -2225,6 +2227,16 @@ public sealed class Orchestrator : IOrchestrator
                     response["strategyHint"] = lastActionStrategyHint;
                 }
 
+                if (string.Equals(actionType, "type_text", StringComparison.OrdinalIgnoreCase) &&
+                    !receipt.Verified)
+                {
+                    response["note"] = "Typing was not verified. Inspect the field and correct any missing text before submitting or finishing.";
+                    if (!string.IsNullOrWhiteSpace(receipt.Error))
+                    {
+                        response["verificationError"] = receipt.Error;
+                    }
+                }
+
                 if (lastActionWindowPinChanged)
                 {
                     response["windowPinNote"] = "The previous target window is no longer available; continuing in the newly active window.";
@@ -2243,6 +2255,16 @@ public sealed class Orchestrator : IOrchestrator
                 ExecutionReceipt receipt,
                 bool frameUpdated)
             {
+                if (typeOnlyGoal &&
+                    string.Equals(
+                        receipt.Intent.ActionType?.Trim(),
+                        "type_text",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    receipt.Verified)
+                {
+                    typeOnlyGoalSatisfied = true;
+                }
+
                 await session!
                     .SendToolResponsesAsync(
                         [new LiveToolResult(call.Id, call.Name, BuildActionResponse(receipt))],
@@ -2676,6 +2698,56 @@ public sealed class Orchestrator : IOrchestrator
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
+                            if (typeOnlyGoal && action.PressEnter)
+                            {
+                                _runLog?.Log(
+                                    "guard",
+                                    $"type-only-submit blocked action={call.Name} reason=implicit-enter");
+                                action = action with { PressEnter = false };
+                            }
+
+                            if (typeOnlyGoalSatisfied &&
+                                action.Kind is not (LiveToolActionKind.Done or LiveToolActionKind.CannotDo))
+                            {
+                                _runLog?.Log(
+                                    "guard",
+                                    $"type-only-scope blocked action={call.Name} reason=text-already-entered");
+                                await session.SendToolResponsesAsync(
+                                    [new LiveToolResult(
+                                        call.Id,
+                                        call.Name,
+                                        new
+                                        {
+                                            ok = false,
+                                            outOfScope = true,
+                                            error = "The requested text is already entered and verified. Do not submit, open tabs, or navigate; call done(summary) now unless the user explicitly asked to send or submit it."
+                                        })],
+                                    ct).ConfigureAwait(false);
+                                break;
+                            }
+
+                            var typeOnlyScopeExit = typeOnlyGoal
+                                ? GetTypeOnlyScopeExitReason(action, groundings, latestTags)
+                                : null;
+                            if (typeOnlyScopeExit is not null)
+                            {
+                                _runLog?.Log(
+                                    "guard",
+                                    $"type-only-submit blocked action={call.Name} reason={typeOnlyScopeExit}");
+                                await session.SendToolResponsesAsync(
+                                    [new LiveToolResult(
+                                        call.Id,
+                                        call.Name,
+                                        new
+                                        {
+                                            ok = false,
+                                            outOfScope = true,
+                                            error = "The user asked only to type text. Leave the text in the field without pressing Enter or clicking a Send/Submit/New Tab/Close control."
+                                        })],
+                                    ct).ConfigureAwait(false);
+                                break;
+                            }
+
                             lastActionWindowPinChanged = false;
                             lastActionStrategyHint = string.Empty;
                             var explicitlySwitchesContext = action.Kind == LiveToolActionKind.FocusWindow ||
@@ -5222,7 +5294,8 @@ public sealed class Orchestrator : IOrchestrator
         async Task<RestCompletionDecision> DecideRestCompletionAsync(
             CapturedFrame afterFrame,
             int step,
-            CancellationToken token)
+            CancellationToken token,
+            string? assistantAnswer = null)
         {
             if (_judge is null)
             {
@@ -5239,7 +5312,8 @@ public sealed class Orchestrator : IOrchestrator
                         afterFrame,
                         judgeHistory,
                         milestoneFrames,
-                        token)
+                        token,
+                        assistantAnswer: assistantAnswer)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -5487,7 +5561,12 @@ public sealed class Orchestrator : IOrchestrator
 
             if (TryGetCompletionMessage(planned, out var completion))
             {
-                var decision = await DecideRestCompletionAsync(captured, step, ct)
+                var assistantAnswer = PlannerText.IsAnswer(completion) ? completion : null;
+                var decision = await DecideRestCompletionAsync(
+                        captured,
+                        step,
+                        ct,
+                        assistantAnswer)
                     .ConfigureAwait(false);
                 if (decision == RestCompletionDecision.ContinuePlanning)
                 {
@@ -5499,7 +5578,7 @@ public sealed class Orchestrator : IOrchestrator
                     return;
                 }
 
-                var answer = PlannerText.IsAnswer(completion) ? completion : "Done.";
+                var answer = assistantAnswer ?? "Done.";
                 _hudAdapter.ShowResult(answer);
                 _runLog?.Log("result", "status=completed");
                 var done = StatusNarrator.For(StatusPhase.Success);
@@ -8367,6 +8446,86 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return false;
+    }
+
+    private static bool IsTypeOnlyGoal(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal) ||
+            !Regex.IsMatch(
+                goal,
+                @"\b(?:type|write|enter)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            return false;
+        }
+
+        return !Regex.IsMatch(
+            goal,
+            @"\b(?:send|submit|post|publish|ask|click|open|launch|navigate|switch|close|search|save|share)\b|\b(?:press|hit)\s+enter\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    private static string? GetTypeOnlyScopeExitReason(
+        LiveToolAction action,
+        IReadOnlyList<UIElement>? grounding,
+        IReadOnlyList<TaggedElement>? tags)
+    {
+        if (action.PressEnter)
+        {
+            return "implicit-enter";
+        }
+
+        if (action.Kind == LiveToolActionKind.ExecuteIntent && action.Intent is { } intent)
+        {
+            var actionType = intent.ActionType?.Trim().ToLowerInvariant();
+            if (actionType == "key_combo")
+            {
+                var keys = (GetParameter(intent.Parameters ?? new Dictionary<string, string>(), "keys") ??
+                            intent.Target ?? string.Empty)
+                    .Replace(" ", string.Empty, StringComparison.Ordinal)
+                    .ToLowerInvariant();
+                if (keys is "enter" or "return" or "ctrl+enter" or "control+enter")
+                {
+                    return "enter-submit";
+                }
+
+                if (keys is "ctrl+t" or "control+t")
+                {
+                    return "new-tab";
+                }
+
+                if (IsCloseShortcut(intent))
+                {
+                    return "close-window-or-tab";
+                }
+            }
+
+            if (actionType is "click_element" or "click_tag" or "click_coords")
+            {
+                var label = ResolveTargetName(intent, grounding) ?? intent.Target ?? string.Empty;
+                if (Regex.IsMatch(
+                        label,
+                        @"\b(?:send|submit|post|publish|ask)\b|\bnew\s+tab\b|\bclose\s+(?:tab|window)\b",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                {
+                    return "submit-or-navigate-control";
+                }
+            }
+        }
+
+        if (action.Kind == LiveToolActionKind.ClickTag && action.Tag is { } tag)
+        {
+            var label = tags?.FirstOrDefault(item => item.Tag == tag)?.Element?.Name ?? string.Empty;
+            if (Regex.IsMatch(
+                    label,
+                    @"\b(?:send|submit|post|publish|ask)\b|\bnew\s+tab\b|\bclose\s+(?:tab|window)\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                return "submit-or-navigate-control";
+            }
+        }
+
+        return null;
     }
 
     private static bool IsCloseShortcut(ActionIntent intent)

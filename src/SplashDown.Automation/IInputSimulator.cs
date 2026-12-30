@@ -243,7 +243,7 @@ public abstract class InputSimulatorBase : IInputSimulator
             // SendInput only posts the keystroke; the target processes it
             // asynchronously. Heavy apps like Word can take a moment to read
             // the clipboard, so wait before restoring the previous contents.
-            Thread.Sleep(300);
+            Thread.Sleep(600);
         }
         finally
         {

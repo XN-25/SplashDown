@@ -142,6 +142,11 @@ public class ProviderAdapterTests
 
         var schema = responseFormat.GetProperty("json_schema").GetProperty("schema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Contains(
+            "answer",
+            schema.GetProperty("required").EnumerateArray().Select(item => item.GetString()));
+        Assert.True(schema.GetProperty("properties").TryGetProperty("answer", out var answerSchema));
+        Assert.Equal(JsonValueKind.Array, answerSchema.GetProperty("type").ValueKind);
         var required = schema
             .GetProperty("properties")
             .GetProperty("intents")
@@ -196,6 +201,8 @@ public class ProviderAdapterTests
 
         var schema = generationConfig.GetProperty("responseSchema");
         Assert.Equal("OBJECT", schema.GetProperty("type").GetString());
+        Assert.True(schema.GetProperty("properties").TryGetProperty("answer", out var answerSchema));
+        Assert.Equal("STRING", answerSchema.GetProperty("type").GetString());
         Assert.True(schema.GetProperty("properties").TryGetProperty("intents", out var intents));
         Assert.Equal("ARRAY", intents.GetProperty("type").GetString());
         Assert.Equal(5, intents.GetProperty("maxItems").GetInt32());
@@ -206,6 +213,10 @@ public class ProviderAdapterTests
         Assert.Contains("1 to 5", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("fresh screenshot", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("NEVER click or type greetings", systemInstruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "answer directly from the screenshot using the answer field",
+            systemInstruction,
+            StringComparison.Ordinal);
         Assert.Contains("NEVER click or type into an AI chat box", systemInstruction, StringComparison.Ordinal);
         Assert.Contains("limited to 2 opens in any 8 seconds", systemInstruction, StringComparison.Ordinal);
         Assert.Contains(
@@ -216,6 +227,60 @@ public class ProviderAdapterTests
             "Allowed actionType values: click_element(target), click_coords(x,y), type_text(target?,text,replace?), key_combo(keys, e.g. \"alt+tab\",\"enter\",\"ctrl+s\"), scroll(direction,amount?,x?,y?), launch_app(app), open_url(url), open_file(path), focus_window(app), system_power(action: lock|sleep|restart|shutdown).",
             systemInstruction,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Groq_ParsesStructuredVisibleScreenAnswerWithoutIntents()
+    {
+        const string answer = "Combinations are used because order does not matter.";
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(
+                """{"answer":"Combinations are used because order does not matter.","intents":[]}"""));
+        var adapter = CreateGroq(transport, new FakeSecretStore("groq-key"));
+
+        var response = await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        Assert.Empty(response.Intents);
+        Assert.True(response.IsAnswer);
+        Assert.Equal(answer, response.AnswerText);
+    }
+
+    [Fact]
+    public async Task Gemini_ParsesStructuredVisibleScreenAnswerWithoutIntents()
+    {
+        const string answer = "Combinations are used because order does not matter.";
+        var transport = new RecordingTransport(
+            GeminiTextEnvelope(
+                """{"answer":"Combinations are used because order does not matter.","intents":[]}"""));
+        var adapter = CreateGemini(transport);
+
+        var response = await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        Assert.Empty(response.Intents);
+        Assert.True(response.IsAnswer);
+        Assert.Equal(answer, response.AnswerText);
+    }
+
+    [Theory]
+    [InlineData(false, """{"intents":[],"answer":null}""")]
+    [InlineData(true, """{"intents":[],"answer":null}""")]
+    [InlineData(false, """{"intents":[]}""")]
+    [InlineData(true, """{"intents":[]}""")]
+    public async Task EmptyIntentsWithoutAnswer_ReturnsEmptyResponseWithoutThrowing(
+        bool gemini,
+        string payload)
+    {
+        var transport = new RecordingTransport(
+            gemini ? GeminiTextEnvelope(payload) : TestSupport.OpenAiContentResponse(payload));
+        ProviderAdapterBase adapter = gemini
+            ? CreateGemini(transport)
+            : CreateGroq(transport, new FakeSecretStore("groq-key"));
+
+        var response = await adapter.PlanAsync(TestSupport.Request(), CancellationToken.None);
+
+        Assert.Empty(response.Intents);
+        Assert.False(response.IsAnswer);
+        Assert.Null(response.AnswerText);
     }
 
     [Fact]
@@ -622,6 +687,21 @@ public class ProviderAdapterTests
 
         Assert.False(result.Achieved);
         Assert.Equal("Press Send to submit the message", result.MissingReason);
+    }
+
+    private static string GeminiTextEnvelope(string text)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            candidates = new[]
+            {
+                new
+                {
+                    content = new { parts = new[] { new { text } } },
+                    finishReason = "STOP"
+                }
+            }
+        });
     }
 
     private static GeminiProviderAdapter CreateGemini(

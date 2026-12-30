@@ -238,6 +238,25 @@ public class VerificationTests
     }
 
     [Fact]
+    public async Task Verify_TypeAction_OnlyFirstCharacterPresent_Fails()
+    {
+        var frame = Frame(Enumerable.Repeat((byte)0, 100).ToArray());
+        var intent = new ActionIntent
+        {
+            ActionType = "type_text",
+            Target = "editor",
+            Parameters = new Dictionary<string, string> { ["text"] = "visit" }
+        };
+        var service = new SettleVerificationService(
+            uiaTextReader: new FakeUiaTextReader("v"));
+
+        var result = await service.VerifyAsync(frame, frame, intent);
+
+        Assert.False(result.Success);
+        Assert.Contains("did not contain 'visit'", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Verify_TypeAction_WithoutUiaText_FallsBackToPixelSemantics()
     {
         var before = Frame(Enumerable.Repeat((byte)0, 100).ToArray());

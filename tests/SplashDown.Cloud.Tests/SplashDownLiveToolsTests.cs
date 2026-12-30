@@ -421,6 +421,14 @@ public class SplashDownLiveToolsTests
 
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
         Assert.Contains(OptionalSearchTip, instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "typing alone does not authorize pressing Enter, clicking Send/Submit",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "When the user asks a general question about content visible on screen",
+            instruction,
+            StringComparison.Ordinal);
         Assert.Contains("normalized", instruction, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("click_tag", instruction, StringComparison.Ordinal);
         Assert.Contains("double_click_tag", instruction, StringComparison.Ordinal);

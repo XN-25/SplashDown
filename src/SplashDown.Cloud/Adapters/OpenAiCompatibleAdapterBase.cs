@@ -164,6 +164,10 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
             type = "object",
             properties = new
             {
+                answer = new
+                {
+                    type = new[] { "string", "null" }
+                },
                 intents = new
                 {
                     type = "array",
@@ -196,7 +200,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
                     }
                 }
             },
-            required = new[] { "intents" },
+            required = new[] { "intents", "answer" },
             additionalProperties = false
         };
     }

@@ -364,6 +364,30 @@ public class RestBatchingTests
     }
 
     [Fact]
+    public async Task RestStructuredAnswer_IsSurfacedWithoutExecutingIntents()
+    {
+        const string answer = "Combinations are used because order does not matter.";
+        var planner = new ScriptedPlanner(_ =>
+            new PlannerResponse(Array.Empty<ActionIntent>(), false, answer));
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(true, 0.97d, 0.95d, "Answer is visible.", WasEvaluated: true));
+        var executor = new FakeExecutor();
+        var harness = new Harness(planner, executor: executor, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("what's the answer to the question on screen?");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(answer, harness.Hud.LastAnswer);
+        Assert.Equal(1, planner.Calls);
+        var judgeCall = Assert.Single(judge.Calls);
+        Assert.Equal(answer, judgeCall.AssistantAnswer);
+        Assert.Empty(executor.Executed);
+    }
+
+    [Fact]
     public async Task RestAfterFailure_EnablesThinkingOnNextPlanningCall()
     {
         var planner = new ScriptedPlanner(call => call <= 2
