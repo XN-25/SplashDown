@@ -198,7 +198,8 @@ public sealed class UpdateService
     public async Task<UpdateDownloadResult> DownloadAndVerifyAsync(
         UpdateManifest manifest,
         string downloadDirectory,
-        CancellationToken ct)
+        CancellationToken ct,
+        IProgress<int>? progressPercent = null)
     {
         if (string.IsNullOrWhiteSpace(manifest.DownloadUrl) ||
             !manifest.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
@@ -210,7 +211,15 @@ public sealed class UpdateService
         byte[]? zipBytes;
         try
         {
-            zipBytes = await FetchAsync(manifest.DownloadUrl, ct).ConfigureAwait(false);
+            if (_fetchBytes is not null)
+            {
+                zipBytes = await FetchAsync(manifest.DownloadUrl, ct).ConfigureAwait(false);
+                progressPercent?.Report(100);
+            }
+            else
+            {
+                zipBytes = await DownloadStreamedAsync(manifest.DownloadUrl, ct, progressPercent).ConfigureAwait(false);
+            }
         }
         catch
         {
@@ -300,13 +309,19 @@ public sealed class UpdateService
         var applyPath = Path.Combine(stagingDirectory, "apply-update.ps1");
         File.WriteAllText(applyPath, BuildApplyUpdateScript(payloadDirectory, installDirectory, currentPid));
 
-        var startInfo = new System.Diagnostics.ProcessStartInfo
+        var startInfo = BuildApplyUpdateStartInfo(applyPath);
+        System.Diagnostics.Process.Start(startInfo);
+    }
+
+    internal static System.Diagnostics.ProcessStartInfo BuildApplyUpdateStartInfo(string applyPath)
+    {
+        return new System.Diagnostics.ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + applyPath + "\"",
-            UseShellExecute = true
+            Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + applyPath + "\"",
+            UseShellExecute = true,
+            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
         };
-        System.Diagnostics.Process.Start(startInfo);
     }
 
     private static string BuildApplyUpdateScript(
@@ -351,6 +366,57 @@ if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dest }";
 
         using var client = new HttpClient();
         return await client.GetByteArrayAsync(url, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Streams a download in 64 KB chunks and reports integer progress
+    /// (0..100) whenever Content-Length is known and the integer value
+    /// advances. Returns null on cancellation or transport failure.
+    /// </summary>
+    private static async Task<byte[]?> DownloadStreamedAsync(
+        string url,
+        CancellationToken ct,
+        IProgress<int>? progressPercent)
+    {
+        using var client = new HttpClient();
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+            .ConfigureAwait(false);
+
+        response.EnsureSuccessStatusCode();
+
+        var totalLength = response.Content.Headers.ContentLength;
+        var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+
+        using var ms = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        var totalRead = 0L;
+        var lastReported = -1;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            await ms.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+            totalRead += read;
+
+            if (totalLength is { } len && len > 0)
+            {
+                var pct = (int)((totalRead * 100) / len);
+                if (pct > lastReported && pct <= 100)
+                {
+                    lastReported = pct;
+                    progressPercent?.Report(pct);
+                }
+            }
+        }
+
+        progressPercent?.Report(100);
+        return ms.ToArray();
     }
 
     private static bool TryGetStringProperty(JsonElement element, string name, out string? value)

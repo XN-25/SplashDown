@@ -1,9 +1,11 @@
+using System.Collections.Generic;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using SplashDown.App;
 
 namespace SplashDown.App.Tests;
@@ -240,5 +242,49 @@ public class UpdateServiceTests : IDisposable
 
         Assert.Throws<InvalidDataException>(() => UpdateService.ExtractSafely(zipPath, stagingDir));
         Assert.False(File.Exists(Path.Combine(_directory, "evil.txt")));
+    }
+
+    [Fact]
+    public void BuildApplyUpdateStartInfo_UsesHiddenWindowStyle()
+    {
+        var startInfo = UpdateService.BuildApplyUpdateStartInfo("C:\\staging\\apply-update.ps1");
+
+        Assert.Equal("powershell.exe", startInfo.FileName);
+        Assert.Contains("-WindowStyle Hidden", startInfo.Arguments, StringComparison.Ordinal);
+        Assert.Contains("-ExecutionPolicy Bypass", startInfo.Arguments, StringComparison.Ordinal);
+        Assert.Contains("-File \"C:\\staging\\apply-update.ps1\"", startInfo.Arguments, StringComparison.Ordinal);
+        Assert.True(startInfo.UseShellExecute);
+        Assert.Equal(System.Diagnostics.ProcessWindowStyle.Hidden, startInfo.WindowStyle);
+    }
+
+    [Fact]
+    public async Task DownloadAndVerifyAsync_ReportsProgressAndVerifiesSha256()
+    {
+        var payload = Encoding.UTF8.GetBytes("fake-zip-payload-contents");
+        var expectedHash = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+        var manifest = new UpdateManifest(
+            "0.2.0",
+            "https://example.com/update.zip",
+            expectedHash,
+            "notes");
+
+        var reportedPercents = new List<int>();
+        var service = new UpdateService(
+            (_, _) => Task.FromResult(payload),
+            new Version(0, 1, 0));
+
+        var downloadDir = Path.Combine(_directory, "downloads-progress");
+        var result = await service.DownloadAndVerifyAsync(
+            manifest,
+            downloadDir,
+            CancellationToken.None,
+            new Progress<int>(pct => reportedPercents.Add(pct)));
+
+        Assert.True(result.Success);
+        Assert.NotNull(result.FilePath);
+        Assert.Equal(payload, File.ReadAllBytes(result.FilePath!));
+        // Give the async Progress<T> callback time to run (no SyncContext in tests).
+        await Task.Delay(50);
+        Assert.Contains(100, reportedPercents);
     }
 }

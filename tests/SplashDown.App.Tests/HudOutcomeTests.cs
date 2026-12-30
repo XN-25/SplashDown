@@ -1,3 +1,4 @@
+using SplashDown.App;
 using SplashDown.Orchestration;
 
 namespace SplashDown.App.Tests;
@@ -167,5 +168,48 @@ public class HudOutcomeTests
         Assert.Equal(
             expectedLeftMargin,
             HudOutcome.ExpandedOutcomeLeftMargin(expectedAlign));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, HudState.Collapsed, null, true)]
+    [InlineData(true, false, false, HudState.Collapsed, null, false)]
+    [InlineData(false, true, false, HudState.Collapsed, null, false)]
+    [InlineData(false, false, true, HudState.Collapsed, null, false)]
+    [InlineData(false, false, false, HudState.ExpandedInput, null, false)]
+    [InlineData(false, false, false, HudState.ExpandedConfirm, null, false)]
+    [InlineData(false, false, false, HudState.Collapsed, "Done.", false)]
+    [InlineData(false, false, false, HudState.Collapsed, "  ", true)]
+    public void ShouldNotifyLaunchUpdate_GatesOnIdleCollapsedNoOutcome(
+        bool isRunning,
+        bool isWorking,
+        bool isRecording,
+        HudState state,
+        string? expandedOutcome,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            HudOutcome.ShouldNotifyLaunchUpdate(
+                isRunning, isWorking, isRecording, state, expandedOutcome));
+    }
+
+    [Theory]
+    [InlineData(0, 0x0100, 0x1B, 0, true)]     // WM_KEYDOWN, VK_ESCAPE, flags=0 -> trigger
+    [InlineData(0, 0x0104, 0x1B, 0, true)]     // WM_SYSKEYDOWN, VK_ESCAPE, flags=0 -> trigger
+    [InlineData(0, 0x0100, 0x1B, 0x10, false)] // injected Esc (LLKHF_INJECTED=0x10) -> reject
+    [InlineData(0, 0x0100, 0x1B, 0x20, true)]  // other non-injected flags -> (flags & 0x10)==0 -> trigger
+    [InlineData(0, 0x0100, 0x56, 0, false)]    // 'V' key -> reject
+    [InlineData(0, 0x0101, 0x1B, 0, false)]    // WM_KEYUP -> reject
+    [InlineData(-1, 0x0100, 0x1B, 0, false)]   // nCode < 0 -> reject
+    public void ShouldTriggerPhysicalEscape_AcceptsPhysicalEsc_RejectsInjected(
+        int nCode,
+        uint wParam,
+        uint vkCode,
+        uint flags,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            HudWindow.ShouldTriggerPhysicalEscape(nCode, (IntPtr)wParam, vkCode, flags));
     }
 }

@@ -192,6 +192,26 @@ public static class HudOutcome
     }
 
     /// <summary>
+    /// Returns true only when the HUD is idle, collapsed, not working or
+    /// recording, and no outcome is currently shown — i.e. it is safe to
+    /// surface a launch-time update notification without interrupting the
+    /// user's flow.
+    /// </summary>
+    internal static bool ShouldNotifyLaunchUpdate(
+        bool isRunning,
+        bool isWorking,
+        bool isRecording,
+        HudState state,
+        string? expandedOutcome)
+    {
+        return !isRunning &&
+               !isWorking &&
+               !isRecording &&
+               state == HudState.Collapsed &&
+               string.IsNullOrWhiteSpace(expandedOutcome);
+    }
+
+    /// <summary>
     /// Computes the physical-pixel origin and size for the top-center HUD notch.
     /// The notch is horizontally centered on the work area, flush with its top
     /// edge (compensating an optional transparent top shadow inset), and its

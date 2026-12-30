@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -120,6 +122,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private IntPtr _originalWndProc;
     private IntPtr _foregroundHook;
     private IntPtr _minimizeEndHook;
+    private IntPtr _escapeHook;
+    private LowLevelKeyboardProc? _escapeHookDelegate;
     private XamlRoot? _xamlRoot;
     private Windows.UI.Composition.Compositor? _compositor;
     private Windows.UI.Composition.CompositionBrush? _transparentWindowBrush;
@@ -483,6 +487,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         if (!wasRunning)
         {
             EnterRunningLayout();
+            InstallEscapeHook();
         }
 
         UpdateRunningVisual();
@@ -602,6 +607,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         RunningProgressHighlight.Visibility = Visibility.Collapsed;
         RunningProgressScale.ScaleX = 0;
         ExitRunningLayout();
+        UninstallEscapeHook();
 
         // Re-apply visuals for the current state: after a run the pill is
         // usually collapsed, and the terminal status row must become visible
@@ -676,6 +682,77 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         UpdateWindow(_hwnd);
         PositionWindow(_hwnd);
         QueueTopAlignment();
+
+        // Silent background update check on launch (Option A): once per
+        // session after the HUD is shown and not blocked by the Start Guide,
+        // delay ~3s then check silently without interrupting startup.
+        if (_settings is not null && !string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl))
+        {
+            _ = Task.Delay(TimeSpan.FromSeconds(3)).ContinueWith(_ =>
+            {
+                _ = CheckForUpdateSilentlyAsync();
+            }, TaskScheduler.Default);
+        }
+    }
+
+    private async Task CheckForUpdateSilentlyAsync()
+    {
+        try
+        {
+            var service = new UpdateService();
+            var result = await service.CheckForUpdateAsync(
+                _settings!.UpdateManifestUrl, CancellationToken.None);
+            if (result.Status != UpdateCheckStatus.UpdateAvailable ||
+                result.Manifest is null)
+            {
+                return;
+            }
+
+            _pendingUpdate = result.Manifest;
+            if (UpdatesValueText is not null)
+            {
+                UpdatesValueText.Text = $"Update v{result.Manifest.Version}";
+            }
+
+            if (UpdatesStatusText is not null)
+            {
+                UpdatesStatusText.Text = result.Message;
+            }
+
+            if (UpdatesInstallButton is not null)
+            {
+                UpdatesInstallButton.Visibility = Visibility.Visible;
+            }
+
+            if (DispatcherQueue.HasThreadAccess)
+            {
+                NotifyLaunchUpdate(result);
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(() => NotifyLaunchUpdate(result));
+            }
+        }
+        catch
+        {
+            // Swallow offline/HTTP/timeout exceptions silently.
+        }
+    }
+
+    private void NotifyLaunchUpdate(UpdateCheckResult result)
+    {
+        if (result.Manifest is null || !HudOutcome.ShouldNotifyLaunchUpdate(
+                _isRunning,
+                _voiceRecorder.IsRecording,
+                false,
+                State,
+                _expandedOutcome))
+        {
+            return;
+        }
+
+        ShowResult(
+            $"Update v{result.Manifest.Version} available — open Settings → Updates.");
     }
 
     /// <summary>
@@ -956,9 +1033,45 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && State != HudState.Collapsed)
+        if (e.Key != VirtualKey.Escape)
         {
-            e.Handled = true;
+            return;
+        }
+
+        e.Handled = true;
+
+        var isRecording = _voiceRecorder.IsRecording;
+        if (isRecording)
+        {
+            _voiceRecorder.Cancel();
+            ClearRunning();
+            SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+            return;
+        }
+
+        if (_isRunning)
+        {
+            try
+            {
+                StopRequested?.Invoke();
+            }
+            finally
+            {
+                ClearRunning();
+                _expandedOutcome = null;
+                ExpandedOutcomeTextBlock.Visibility = Visibility.Collapsed;
+                SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+                if (State != HudState.Collapsed)
+                {
+                    Collapse();
+                }
+            }
+
+            return;
+        }
+
+        if (State != HudState.Collapsed)
+        {
             Collapse();
         }
     }
@@ -1212,35 +1325,92 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        var service = GetUpdateService();
-        var installDirectory = System.Reflection.Assembly.GetEntryAssembly()?.Location is null
-            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-            : System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly()!.Location)!;
-        var downloadDirectory = System.IO.Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SplashDown",
-            "updates-download");
-        var result = await service.DownloadAndVerifyAsync(
-            _pendingUpdate,
-            downloadDirectory,
-            CancellationToken.None);
-        if (!result.Success)
+        if (UpdatesInstallButton is not null)
+        {
+            UpdatesInstallButton.IsEnabled = false;
+            UpdatesInstallButton.Content = "Downloading…";
+        }
+
+        if (UpdatesCheckButton is not null)
+        {
+            UpdatesCheckButton.IsEnabled = false;
+        }
+
+        if (UpdatesStatusText is not null)
+        {
+            UpdatesStatusText.Text = "Downloading update…";
+        }
+
+        try
+        {
+            var service = GetUpdateService();
+            var installDirectory = System.Reflection.Assembly.GetEntryAssembly()?.Location is null
+                ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                : System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly()!.Location)!;
+            var downloadDirectory = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SplashDown",
+                "updates-download");
+            var result = await service.DownloadAndVerifyAsync(
+                _pendingUpdate,
+                downloadDirectory,
+                CancellationToken.None,
+                new Progress<int>(pct =>
+                {
+                    if (UpdatesStatusText is not null)
+                    {
+                        UpdatesStatusText.Text = $"Downloading update… {pct}%";
+                    }
+                }));
+
+            if (!result.Success)
+            {
+                if (UpdatesStatusText is not null)
+                {
+                    UpdatesStatusText.Text = result.Message;
+                }
+
+                return;
+            }
+
+            if (result.FilePath is null)
+            {
+                return;
+            }
+
+            if (UpdatesStatusText is not null)
+            {
+                UpdatesStatusText.Text = "Installing update & restarting…";
+            }
+
+            if (UpdatesInstallButton is not null)
+            {
+                UpdatesInstallButton.Content = "Restarting…";
+            }
+
+            service.StageAndScheduleRestart(result.FilePath, installDirectory, Environment.ProcessId);
+            Close();
+        }
+        catch (Exception ex)
         {
             if (UpdatesStatusText is not null)
             {
-                UpdatesStatusText.Text = result.Message;
+                UpdatesStatusText.Text = "Update failed: " + ex.Message;
+            }
+        }
+        finally
+        {
+            if (UpdatesInstallButton is not null)
+            {
+                UpdatesInstallButton.Content = "Download & Install";
+                UpdatesInstallButton.IsEnabled = true;
             }
 
-            return;
+            if (UpdatesCheckButton is not null)
+            {
+                UpdatesCheckButton.IsEnabled = true;
+            }
         }
-
-        if (result.FilePath is null)
-        {
-            return;
-        }
-
-        service.StageAndScheduleRestart(result.FilePath, installDirectory, Environment.ProcessId);
-        Close();
     }
 
     private void RefreshDiagnosticsText()
@@ -1678,6 +1848,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         _runLog?.Log("voice", "listening");
+        InstallEscapeHook();
         SetRunning("Listening… (Ctrl+Alt+V to send)");
     }
 
@@ -3312,6 +3483,119 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         return CallWindowProc(_originalWndProc, hWnd, msg, wParam, lParam);
     }
 
+    /// <summary>
+    /// Pure, testable gate: returns true only for a physical (non-injected)
+    /// VK_ESCAPE key-down. SplashDown's own SendInput Esc keys carry
+    /// LLKHF_INJECTED (0x10) so they never cancel the app's own run.
+    /// </summary>
+    internal static bool ShouldTriggerPhysicalEscape(
+        int nCode,
+        IntPtr wParam,
+        uint vkCode,
+        uint flags)
+    {
+        const uint WmKeyDown = 0x0100;
+        const uint WmSysKeyDown = 0x0104;
+        const uint VkEscape = 0x1B;
+        const uint LlKHfInjected = 0x10;
+
+        return nCode >= 0 &&
+               (wParam.ToInt32() == WmKeyDown || wParam.ToInt32() == WmSysKeyDown) &&
+               vkCode == VkEscape &&
+               (flags & LlKHfInjected) == 0;
+    }
+
+    private void InstallEscapeHook()
+    {
+        if (_escapeHook != IntPtr.Zero || _escapeHookDelegate is not null)
+        {
+            return;
+        }
+
+        _escapeHookDelegate = LowLevelKeyboardProcCallback;
+        _escapeHook = SetWindowsHookEx(WhKeyboardLL, _escapeHookDelegate, IntPtr.Zero, 0);
+        if (_escapeHook == IntPtr.Zero)
+        {
+            _escapeHookDelegate = null;
+            Debug.WriteLine(
+                $"SplashDown failed to install global Esc hook (Win32 error {Marshal.GetLastWin32Error()}).");
+        }
+    }
+
+    private void UninstallEscapeHook()
+    {
+        if (_escapeHook != IntPtr.Zero)
+        {
+            _ = UnhookWindowsHookEx(_escapeHook);
+            _escapeHook = IntPtr.Zero;
+        }
+
+        _escapeHookDelegate = null;
+    }
+
+    private IntPtr LowLevelKeyboardProcCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (!ShouldTriggerPhysicalEscape(
+                nCode,
+                wParam,
+                (uint)Marshal.ReadInt32(lParam),
+                (uint)Marshal.ReadInt32(lParam + 8)))
+        {
+            return CallNextHookEx(_escapeHook, nCode, wParam, lParam);
+        }
+
+        // Marshaled to UI thread so we can touch XAML and raise events safely.
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            HandlePhysicalEscape();
+        }
+        else
+        {
+            _ = DispatcherQueue.TryEnqueue(HandlePhysicalEscape);
+        }
+
+        // Return 1 to swallow the physical Esc so it does not reach other apps.
+        return new IntPtr(1);
+    }
+
+    private void HandlePhysicalEscape()
+    {
+        var isRecording = _voiceRecorder.IsRecording;
+        if (isRecording)
+        {
+            _voiceRecorder.Cancel();
+            ClearRunning();
+            SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+            return;
+        }
+
+        if (_isRunning)
+        {
+            try
+            {
+                StopRequested?.Invoke();
+            }
+            finally
+            {
+                ClearRunning();
+                _expandedOutcome = null;
+                ExpandedOutcomeTextBlock.Visibility = Visibility.Collapsed;
+                SetStatus(StatusNarrator.For(StatusPhase.Ready), HudStatusColors.Ready);
+                if (State != HudState.Collapsed)
+                {
+                    Collapse();
+                }
+            }
+
+            return;
+        }
+
+        if (State != HudState.Collapsed)
+        {
+            Collapse();
+        }
+    }
+
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         _isShown = false;
@@ -3360,6 +3644,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         }
 
         _voiceRecorder.Dispose();
+
+        if (_escapeHook != IntPtr.Zero)
+        {
+            _ = UnhookWindowsHookEx(_escapeHook);
+            _escapeHook = IntPtr.Zero;
+            _escapeHookDelegate = null;
+        }
 
         if (_originalWndProc != IntPtr.Zero)
         {
@@ -3516,4 +3807,26 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    private const int WhKeyboardLL = 13;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(
+        int idHook,
+        LowLevelKeyboardProc lpfn,
+        IntPtr hMod,
+        uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(
+        IntPtr hhk,
+        int nCode,
+        IntPtr wParam,
+        IntPtr lParam);
 }
