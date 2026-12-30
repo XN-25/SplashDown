@@ -14,11 +14,9 @@
                 <ResourceDictionary.ThemeDictionaries>
                     <ResourceDictionary x:Key="Dark">
                         <SolidColorBrush x:Key="HudNotchSurface" Color="#EE111317" />
-                        <SolidColorBrush x:Key="HudNotchHairline" Color="#24FFFFFF" />
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Light">
                         <SolidColorBrush x:Key="HudNotchSurface" Color="#F2F5F7FA" />
-                        <SolidColorBrush x:Key="HudNotchHairline" Color="#1A000000" />
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
 
@@ -348,12 +346,35 @@
 
         <Grid
             x:Name="PillHost"
-            Margin="8,0,8,8"
+            Margin="12,0,12,8"
             HorizontalAlignment="Center"
             VerticalAlignment="Top">
             <Grid
                 x:Name="ShadowHost"
                 IsHitTestVisible="False" />
+            <!-- Mac-notch style concave top ears: they sit immediately outside the
+                 flat top corners and share the notch fill so the silhouette is one
+                 continuous shape. The 12px horizontal host margin keeps them unclipped. -->
+            <Path
+                x:Name="LeftNotchEar"
+                Width="12"
+                Height="12"
+                Margin="-12,0,0,0"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                IsHitTestVisible="False"
+                Fill="{ThemeResource HudNotchSurface}"
+                Data="M 0,0 L 12,0 L 12,12 A 12,12 0 0 0 0,0 Z" />
+            <Path
+                x:Name="RightNotchEar"
+                Width="12"
+                Height="12"
+                Margin="0,0,-12,0"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                IsHitTestVisible="False"
+                Fill="{ThemeResource HudNotchSurface}"
+                Data="M 0,0 L 12,0 A 12,12 0 0 0 0,12 Z" />
             <Border
                 x:Name="PillBorder"
                 MinHeight="46"
@@ -361,12 +382,11 @@
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top"
                 Background="{ThemeResource HudNotchSurface}"
-                BorderBrush="{ThemeResource HudNotchHairline}"
-                BorderThickness="1"
+                BorderThickness="0"
                 CornerRadius="0,0,22,22"
                 PointerPressed="PillBorder_PointerPressed">
-                <Grid>
-                <StackPanel Orientation="Vertical" Margin="12,5,10,5">
+                <StackPanel Orientation="Vertical" Margin="12,5,12,5">
+                    <Grid>
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -397,17 +417,6 @@
                         <Grid
                             Grid.Column="1"
                             VerticalAlignment="Center">
-                            <TextBlock
-                                x:Name="StatusTextBlock"
-                                VerticalAlignment="Center"
-                                FontFamily="Segoe UI Variable"
-                                FontSize="14"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource HudTextPrimary}"
-                                MaxLines="1"
-                                Text="Ready"
-                                TextTrimming="CharacterEllipsis"
-                                TextWrapping="NoWrap" />
                             <Grid
                                 x:Name="InputPanel"
                                 Visibility="Collapsed">
@@ -600,21 +609,41 @@
                             </Button>
                         </StackPanel>
                     </Grid>
+                    <!-- Idle status text is centered across the full notch width while
+                         the rocket stays balanced on the left. The symmetric 40px
+                         horizontal margins keep long status text clear of the medallion. -->
+                    <TextBlock
+                        x:Name="StatusTextBlock"
+                        Margin="40,0,40,0"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontFamily="Segoe UI Variable"
+                        FontSize="14"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource HudTextPrimary}"
+                        MaxLines="1"
+                        Text="Ready"
+                        TextAlignment="Center"
+                        TextTrimming="CharacterEllipsis"
+                        TextWrapping="NoWrap" />
+                    </Grid>
 
                     <!-- Last model answer + subtle failure details affordance. Hidden while running to keep the running pill size fixed. -->
                     <StackPanel
                         x:Name="ResultPanel"
-                        Margin="50,4,8,2"
+                        Margin="0,4,0,2"
                         Spacing="2"
                         Visibility="Collapsed">
                         <TextBlock
                             x:Name="ExpandedOutcomeTextBlock"
                             AutomationProperties.Name="Outcome"
+                            HorizontalAlignment="Center"
                             FontFamily="Segoe UI Variable"
                             FontSize="12"
                             FontWeight="SemiBold"
                             Foreground="{ThemeResource HudTextPrimary}"
                             MaxLines="3"
+                            TextAlignment="Center"
                             TextTrimming="CharacterEllipsis"
                             TextWrapping="Wrap"
                             Text=""
@@ -1073,46 +1102,7 @@
                         </ScrollViewer>
                     </Border>
                 </StackPanel>
-                    <!-- Subtle bottom-edge cyan accent glow + traveling highlight,
-                         inset from the rounded bottom corners and hidden while idle. -->
-                    <Grid
-                        x:Name="BottomAccentHost"
-                        Height="4"
-                        Margin="22,0,22,1"
-                        HorizontalAlignment="Stretch"
-                        VerticalAlignment="Bottom"
-                        IsHitTestVisible="False"
-                        Opacity="0">
-                        <Border
-                            Height="4"
-                            VerticalAlignment="Bottom"
-                            Background="{ThemeResource HudAccentBlue}"
-                            CornerRadius="2"
-                            Opacity="0.16" />
-                        <Border
-                            x:Name="BorderTracePath"
-                            Width="84"
-                            Height="2"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Bottom"
-                            Background="{ThemeResource HudAccentBlue}"
-                            CornerRadius="1"
-                            Opacity="0">
-                            <Border.RenderTransform>
-                                <TranslateTransform x:Name="BorderTraceTranslate" X="0" />
-                            </Border.RenderTransform>
-                        </Border>
-                    </Grid>
-                </Grid>
             </Border>
-
-            <Border
-                Height="1"
-                Margin="22,1,22,0"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Top"
-                Background="{ThemeResource HudTopHighlight}"
-                IsHitTestVisible="False" />
         </Grid>
     </Grid>
 </Window>

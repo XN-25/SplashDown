@@ -32,10 +32,11 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
     // Transparent margin around the pill so the soft shadow is not clipped.
     // The top shadow margin is 0 so the notch sits flush with the work-area top.
+    // The horizontal margin also reserves the 12px concave ears outside the pill.
     private const double HudShadowPadding = 8;
+    private const double HudHorizontalPadding = 12;
     private const double HudTopShadowPadding = 0;
     private const double MorphDurationMs = 200;
-    private const double BorderTraceSeconds = 1.6;
     private const double NotchCornerRadius = 22;
     private const double SettingsPanelMaxHeight = 320;
     // Wide enough for medallion + step text (MaxWidth 220) + the 32px
@@ -118,9 +119,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private Microsoft.UI.Composition.Compositor? _shadowCompositor;
     private Microsoft.UI.Composition.SpriteVisual? _shadowVisual;
     private Microsoft.UI.Composition.DropShadow? _shadowDropShadow;
-    private Storyboard? _borderTraceStoryboard;
     private Storyboard? _morphStoryboard;
-    private double _borderTraceTrack = -1;
     private static IntPtr _dispatcherQueueController = IntPtr.Zero;
     private bool _hotkeyRegistered;
     private bool _voiceHotkeyRegistered;
@@ -791,7 +790,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         UpdateActionLabels();
         ApplyStylesForState(state);
         MorphPillToState();
-        UpdateBottomAccent(forceRestart: true);
     }
 
     private void ApplyStateVisuals(HudState state)
@@ -840,7 +838,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateResultPanel();
-        UpdateBottomAccent();
     }
 
     private void FocusActiveInputControl()
@@ -2388,6 +2385,22 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     {
         ApplyStatusBrush(_effectiveStatusColor);
         UpdateShadowAppearance();
+
+        // Keep the concave ears on the exact same theme brush as the notch body
+        // when Light / Dark / System switches at runtime.
+        if (PillBorder is not null)
+        {
+            if (LeftNotchEar is not null)
+            {
+                LeftNotchEar.Fill = PillBorder.Background;
+            }
+
+            if (RightNotchEar is not null)
+            {
+                RightNotchEar.Fill = PillBorder.Background;
+            }
+        }
+
         if (AiConnectionResultText is not null && string.IsNullOrEmpty(AiConnectionResultText.Text))
         {
             AiConnectionResultText.Foreground = TextSecondaryBrushProbe.Background;
@@ -2417,98 +2430,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         // Flat top, rounded bottom corners: a top-center Dynamic Island notch.
         PillBorder.CornerRadius = new CornerRadius(0, 0, NotchCornerRadius, NotchCornerRadius);
-        UpdateBottomAccent();
-    }
-
-    private void UpdateBottomAccent(bool forceRestart = false)
-    {
-        if (BorderTracePath is null || BottomAccentHost is null || BorderTraceTranslate is null)
-        {
-            return;
-        }
-
-        var active = State != HudState.Collapsed || _isRunning;
-        var targetOpacity = active ? 1.0 : 0.0;
-        if (Math.Abs(BottomAccentHost.Opacity - targetOpacity) > 0.001)
-        {
-            BottomAccentHost.Opacity = targetOpacity;
-        }
-
-        if (Math.Abs(BorderTracePath.Opacity - targetOpacity) > 0.001)
-        {
-            BorderTracePath.Opacity = targetOpacity;
-        }
-
-        if (!active)
-        {
-            StopBorderTrace();
-            _borderTraceTrack = -1;
-            BorderTraceTranslate.X = 0;
-            return;
-        }
-
-        if (!RootGrid.IsLoaded || _morphStoryboard is not null)
-        {
-            // Wait for layout/morph to settle, then restart at the final width.
-            return;
-        }
-
-        var trackWidth = BottomAccentHost.ActualWidth;
-        var highlightWidth = BorderTracePath.ActualWidth > 0 ? BorderTracePath.ActualWidth : 84;
-        var travel = Math.Max(0, trackWidth - highlightWidth);
-        if (travel <= 0)
-        {
-            StopBorderTrace();
-            _borderTraceTrack = -1;
-            BorderTraceTranslate.X = 0;
-            return;
-        }
-
-        if (!forceRestart &&
-            _borderTraceStoryboard is not null &&
-            Math.Abs(_borderTraceTrack - travel) < 0.5)
-        {
-            return;
-        }
-
-        StartBorderTraceAnimation(travel);
-    }
-
-    private void StartBorderTraceAnimation(double travel)
-    {
-        StopBorderTrace();
-        _borderTraceTrack = travel;
-        BorderTraceTranslate.X = 0;
-
-        // Render-transform animation only: no Width/Height/Margin/Size changes
-        // so the bottom accent never triggers layout or resizes the window.
-        var animation = new DoubleAnimation
-        {
-            From = 0,
-            To = travel,
-            Duration = new Duration(TimeSpan.FromSeconds(BorderTraceSeconds)),
-            AutoReverse = true,
-            RepeatBehavior = RepeatBehavior.Forever,
-            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        };
-        Storyboard.SetTarget(animation, BorderTraceTranslate);
-        Storyboard.SetTargetProperty(animation, "X");
-
-        var storyboard = new Storyboard();
-        storyboard.Children.Add(animation);
-        _borderTraceStoryboard = storyboard;
-        storyboard.Begin();
-    }
-
-    private void StopBorderTrace()
-    {
-        if (_borderTraceStoryboard is null)
-        {
-            return;
-        }
-
-        _borderTraceStoryboard.Stop();
-        _borderTraceStoryboard = null;
     }
 
     private void MorphPillToState()
@@ -2626,7 +2547,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var desired = PillBorder.DesiredSize;
         var logicalWidth = desired.Width > 0 ? desired.Width : 0;
         var logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
-        var totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
+        var totalLogicalWidth = logicalWidth + (HudHorizontalPadding * 2);
         var totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
 
         // If the settings panel is open and the measured content is still taller
@@ -2645,7 +2566,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 desired = PillBorder.DesiredSize;
                 logicalWidth = desired.Width > 0 ? desired.Width : 0;
                 logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
-                totalLogicalWidth = logicalWidth + (HudShadowPadding * 2);
+                totalLogicalWidth = logicalWidth + (HudHorizontalPadding * 2);
                 totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
             }
         }
@@ -2769,7 +2690,6 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         PillBorder.PointerExited -= PillBorder_PointerExited;
         _hotkeyToolTip.IsOpen = false;
 
-        StopBorderTrace();
         StopMorph();
         _shadowDropShadow = null;
         _shadowVisual = null;
