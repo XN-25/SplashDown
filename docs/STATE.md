@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-038g - clipboard settle & type-only guard, visible-screen Q&A rules, and REST structured answer field
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1178/1178 passed across 8 test projects)
+- Phase: S-039 - compact Groq prompts & JPEG screenshot compression, short 429 fallback cooldown
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1182/1182 passed across 8 test projects)
 - HUD mode: single morphing pill (collapsed idle + expanded inline input/running + expanded confirm). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 36x36 disc (CornerRadius 18), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: single translucent blue-tinted pill with hairline border, faint top inner highlight, traveling blue border line (animated only in expanded/running/confirm states; frozen while collapsed), and a soft outer shadow. No status dot; status conveyed by text color only.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-038g finishes from S-038f baseline `285537c` with three stacked fixes: 600ms clipboard paste settle plus the type-only action boundary and unverified-typing note; Live rules to answer general visible-screen questions directly without search/click; and the REST structured `answer` field forwarded to the Decision 2 Judge on completion.
+- S-039 compacts Groq provider requests while preserving existing contracts: shared grounding selection feeds a ~1,697-char compact Groq system instruction and pipe-delimited user map (25 elements for qwen/qwen3.8-27b, 40 for openai/gpt-oss-120b, last 8 history steps, 45-char whitespace-collapsed names, normalized 2-decimal bounds), OpenAI-compatible vision requests re-encode valid PNG screenshots to max-1280px quality-72 JPEG via `ScreenshotCompressor.EncodeForDecisionAsync`, and `ProviderRouter` pins a 60s (capped by `_fallbackCooldown`) cooldown when a 429 provider is followed by a fallback `empty-intents` reply.
 - No raw shell execution from model
 
 ## Completed Tasks
@@ -146,7 +146,7 @@
 - S-036: Require Groq in Setup Guide with Google-login tip + remove Model/Backup from Settings + ignore `dist/` - `.gitignore` now ignores `dist/` and `temp.md`; StartGuideWindow's Groq card uses the same accent `Required` pill as Gemini, updates copy to "Required for the best, fastest experience — powers instant fallback & escalation when Google is busy.", and adds a compact info-glyph tip ("Tip: Sign in to Groq using 'Continue with Google' (or GitHub) — email-only signup can fail with 'doesn't belong to any org'."); `StartGuideWindow.ComputeReadiness(bool geminiSaved, bool geminiEntered, bool groqSaved, bool groqEntered)` returns `StartGuideReadiness(IsReady, GeminiMissing, GroqMissing, FooterText)` requiring BOTH providers (footer: `● Ready — Gemini & Groq keys ready`, `○ Add your Gemini key in AI & Keys to continue`, or `○ Add your Groq key in AI & Keys to continue`), `GroqKeyBox.PasswordChanged` updates readiness live, and Finish & Launch requires both keys and rejects `gsk_` Gemini / `AIza` Groq prefix mix-ups with friendly errors before saving; HudWindow removes the Model picker (`AiModelComboBox`) and Backup toggle (`AiCrossProviderFallbackToggle`), relabels the Provider combo to `Gemini (Primary Voice & Screen)` / `Groq (Fast Fallback & Escalation)`, saves `ModelCatalog.DefaultModel(provider)` with `allowCrossProviderFallback = true`, tests with the curated default model, shows `Gemini + Groq` on `YourAiValueText` when both keys are stored (or provider name otherwise, never a raw model ID), and labels both providers `(Required)` in key indicators/status; backend `AllowCrossProviderFallback` stays intact for existing tests; offline `StartGuideReadinessTests` added; build 0 warnings/0 errors; 1121/1121 tests pass; no new NuGet packages.
 
 ## Next Task
-- S-038g complete.
+- S-039 complete.
 
 S-038 consolidates the work resumed from the S-037b baseline (2f40fba): per-goal checklist/search/outcome state is memory-only, requested subpage completion is stricter, and unexpected foreground drift returns to the pinned window unless the goal explicitly switches context. The implementation is complete. Final verification passed with 0 build warnings, 0 build errors, and 1,137/1,137 offline tests passing. The Live tool surface remains exactly 18 tools.
 
@@ -167,3 +167,6 @@ S-038f: From clean S-038e commit cd241d7, Live now updates its pinned HWND/proce
 
 
 S-038g: From clean S-038f commit 285537c, three stacked fixes are complete: clipboard paste settling now waits 600ms before restoring prior clipboard contents; Live type-only goals block implicit Enter and Send/Submit/New Tab/Close controls, surface an unverified-typing note, and keep verified typing from escalating into submission/navigation; Live and REST instructions now answer general visible-screen questions directly from the visible content without searching or clicking; and REST structured `answer` responses with empty `intents` are parsed for both Groq and Gemini, surfaced without executing intents, and forwarded as `assistantAnswer` to the Decision 2 Judge while preserving empty-intents behavior and existing Judge restrictions. Build: 0 warnings/0 errors; offline suite: 1178/1178 tests pass across 8 test projects. No new NuGet packages; Live tool count remains 18; UIElement.cs unchanged.
+
+
+S-039: From clean S-038g baseline 0a94f32, Groq requests are compacted without touching Gemini, Live, SafetyPolicy, or Decision 2 Judge behavior: `ProviderAdapterBase` exposes virtual `AdapterSystemInstructions`/`BuildAdapterUserText` hooks plus shared grounding selection; Groq uses a ~1,697-char compact system instruction (down from ~4,518) preserving all rules and a pipe-delimited `id|name|controlType|x,y,w,h` element map (25 elements for qwen/qwen3.8-27b, 40 for openai/gpt-oss-120b, last 8 history steps, 45-char whitespace-collapsed names, normalized 2-decimal bounds or rounded pixel ints); OpenAI-compatible vision requests re-encode valid PNG screenshots through `ScreenshotCompressor.EncodeForDecisionAsync` (max 1280px JPEG quality 72, synthetic/non-PNG passthrough) while keeping `max_tokens=512`, Qwen `reasoning_effort`, and strict `json_schema` without tools; and `ProviderRouter` records a 60s cooldown capped by `_fallbackCooldown` when a 429 provider is followed by fallback `empty-intents`, preserving all-cooled-down reset and existing cooldown behavior. Build: 0 warnings/0 errors; offline suite: 1182/1182 tests pass across 8 test projects. No new NuGet packages; Live tool count remains 18; UIElement.cs unchanged.

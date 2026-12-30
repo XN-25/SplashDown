@@ -554,15 +554,15 @@ public class ProviderAdapterTests
             FrameWidth = 640,
             FrameHeight = 480
         };
-        var transport = new RecordingTransport(TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
-        var adapter = new GroqProviderAdapter(transport, TestSupport.GroqQwenEndpoint);
+        var transport = new RecordingTransport("""{"intents":[]}""");
+        var adapter = CreateGemini(transport);
 
         await adapter.PlanAsync(request, CancellationToken.None);
 
         using var document = JsonDocument.Parse(transport.LastRequestBody!);
         var text = document.RootElement
-            .GetProperty("messages")[1]
-            .GetProperty("content")[0]
+            .GetProperty("contents")[0]
+            .GetProperty("parts")[0]
             .GetProperty("text")
             .GetString()!;
         const string marker = "UI element map: ";
@@ -578,6 +578,190 @@ public class ProviderAdapterTests
         Assert.Equal(0.1d, bounds.GetProperty("width").GetDouble());
         Assert.Equal(0.1d, bounds.GetProperty("height").GetDouble());
         Assert.DoesNotContain(map, item => item.GetProperty("id").GetString() == "unlabeled-group");
+    }
+
+    [Fact]
+    public async Task Groq_CompactsUserPromptAndSystemInstructions_WhilePreservingRules()
+    {
+        var grounding = new List<UIElement>
+        {
+            new()
+            {
+                Id = "long-name",
+                Name = "  Very   long\tname with lots of whitespace that should collapse then truncate  ",
+                ControlType = "Button",
+                BoundingBox = new SplashDown.Core.Models.BoundingBox
+                {
+                    X = 130,
+                    Y = 90,
+                    Width = 30,
+                    Height = 18
+                }
+            }
+        };
+        grounding.AddRange(Enumerable.Range(0, 100).Select(index => new UIElement
+        {
+            Id = $"label-{index}",
+            Name = $"General label {index}",
+            ControlType = "Text",
+            BoundingBox = new SplashDown.Core.Models.BoundingBox
+            {
+                X = 100 + index,
+                Y = 50 + index,
+                Width = 20,
+                Height = 12
+            }
+        }));
+        grounding.AddRange(Enumerable.Range(0, 23).Select(index => new UIElement
+        {
+            Id = $"button-{index}",
+            Name = $"Button {index}",
+            ControlType = "Button",
+            BoundingBox = new SplashDown.Core.Models.BoundingBox
+            {
+                X = 120 + index,
+                Y = 80 + index,
+                Width = 30,
+                Height = 18
+            }
+        }));
+        grounding.Add(new UIElement
+        {
+            Id = "unlabeled-group",
+            Name = string.Empty,
+            ControlType = "ControlType.Group",
+            BoundingBox = new SplashDown.Core.Models.BoundingBox
+            {
+                X = 110,
+                Y = 60,
+                Width = 400,
+                Height = 300
+            }
+        });
+        grounding.Add(new UIElement
+        {
+            Id = "target-payment-history",
+            Name = "Payment history",
+            ControlType = "TabItem",
+            BoundingBox = new SplashDown.Core.Models.BoundingBox
+            {
+                X = 420,
+                Y = 290,
+                Width = 64,
+                Height = 48
+            }
+        });
+        var request = TestSupport.Request() with
+        {
+            UserCommand = "open payment history",
+            Grounding = grounding,
+            History = Enumerable.Range(0, 12).Select(index => $"click_element step-{index}").ToArray(),
+            FrameX = 100,
+            FrameY = 50,
+            FrameWidth = 640,
+            FrameHeight = 480
+        };
+        const string mapHeader = "UI element map: id|name|controlType|x,y,w,h";
+        const string searchTip =
+            "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
+
+        var qwenTransport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
+        var qwen = CreateGroqQwen(qwenTransport, new FakeSecretStore("groq-key"));
+        await qwen.PlanAsync(request, CancellationToken.None);
+
+        using var qwenDocument = JsonDocument.Parse(qwenTransport.LastRequestBody!);
+        var qwenRoot = qwenDocument.RootElement;
+        var system = qwenRoot
+            .GetProperty("messages")[0]
+            .GetProperty("content")
+            .GetString()!;
+        Assert.InRange(system.Length, 1000, 1900);
+        Assert.Contains("Allowed actionType values:", system, StringComparison.Ordinal);
+        Assert.Contains("NEVER click/type an AI chat box", system, StringComparison.Ordinal);
+        Assert.Contains("End Quiz", system, StringComparison.Ordinal);
+        Assert.Contains("https://www.bing.com/search?q=greenwashing", system, StringComparison.Ordinal);
+        Assert.Contains(searchTip, system, StringComparison.Ordinal);
+        Assert.Equal(512, qwenRoot.GetProperty("max_tokens").GetInt32());
+        Assert.False(qwenRoot.TryGetProperty("tools", out _));
+        Assert.False(qwenRoot.TryGetProperty("tool_choice", out _));
+
+        var userText = qwenRoot
+            .GetProperty("messages")[1]
+            .GetProperty("content")[0]
+            .GetProperty("text")
+            .GetString()!;
+        Assert.DoesNotContain("\"boundingBox\"", userText, StringComparison.Ordinal);
+        var headerIndex = userText.IndexOf(mapHeader, StringComparison.Ordinal);
+        Assert.True(headerIndex >= 0);
+        var lines = userText[(headerIndex + mapHeader.Length)..]
+            .Trim()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(25, lines.Length);
+        Assert.Equal(
+            "target-payment-history|Payment history|TabItem|0.5,0.5,0.1,0.1",
+            lines[0]);
+        Assert.DoesNotContain(lines, line => line.StartsWith("unlabeled-group|", StringComparison.Ordinal));
+        var longNameLine = Assert.Single(
+            lines.Where(line => line.StartsWith("long-name|", StringComparison.Ordinal)));
+        var fields = longNameLine.Split('|');
+        Assert.Equal(4, fields.Length);
+        Assert.InRange(fields[1].Length, 1, 45);
+        Assert.DoesNotContain("  ", fields[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("\t", fields[1], StringComparison.Ordinal);
+
+        Assert.Contains("Completed steps:", userText, StringComparison.Ordinal);
+        Assert.DoesNotContain("step-0", userText, StringComparison.Ordinal);
+        Assert.Contains("step-4", userText, StringComparison.Ordinal);
+        Assert.Contains("step-11", userText, StringComparison.Ordinal);
+
+        var gptOssTransport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
+        var gptOss = CreateGroq(gptOssTransport, new FakeSecretStore("groq-key"));
+        await gptOss.PlanAsync(request, CancellationToken.None);
+        using var gptOssDocument = JsonDocument.Parse(gptOssTransport.LastRequestBody!);
+        var gptOssUserText = gptOssDocument.RootElement
+            .GetProperty("messages")[1]
+            .GetProperty("content")[0]
+            .GetProperty("text")
+            .GetString()!;
+        var gptOssHeaderIndex = gptOssUserText.IndexOf(mapHeader, StringComparison.Ordinal);
+        var gptOssLines = gptOssUserText[(gptOssHeaderIndex + mapHeader.Length)..]
+            .Trim()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(40, gptOssLines.Length);
+        Assert.Equal(
+            "target-payment-history|Payment history|TabItem|0.5,0.5,0.1,0.1",
+            gptOssLines[0]);
+    }
+
+    [Fact]
+    public async Task Groq_CompressesValidPngScreenshotToJpeg()
+    {
+        const string validPng =
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAcSURBVDhPY/hPIWBAFyAVjBowagAIjBowGAwAAF14/C6S1TgxAAAAAElFTkSuQmCC";
+        var png = Convert.FromBase64String(validPng);
+        var transport = new RecordingTransport(
+            TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
+        var adapter = CreateGroqQwen(transport, new FakeSecretStore("groq-key"));
+        var request = TestSupport.Request() with { Screenshots = [png] };
+
+        await adapter.PlanAsync(request, CancellationToken.None);
+
+        using var document = JsonDocument.Parse(transport.LastRequestBody!);
+        var root = document.RootElement;
+        Assert.Equal(512, root.GetProperty("max_tokens").GetInt32());
+        var content = root.GetProperty("messages")[1].GetProperty("content");
+        var image = Assert.Single(
+            content.EnumerateArray().Where(part =>
+                part.TryGetProperty("type", out var type) &&
+                type.GetString() == "image_url"));
+        var url = image.GetProperty("image_url").GetProperty("url").GetString()!;
+        const string prefix = "data:image/jpeg;base64,";
+        Assert.StartsWith(prefix, url, StringComparison.Ordinal);
+        var encoded = Convert.FromBase64String(url[prefix.Length..]);
+        Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF }, encoded[..3]);
+        Assert.DoesNotContain(Convert.ToBase64String(png), url, StringComparison.Ordinal);
     }
 
     [Fact]

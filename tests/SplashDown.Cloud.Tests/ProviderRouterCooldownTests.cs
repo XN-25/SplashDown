@@ -249,6 +249,80 @@ public class ProviderRouterCooldownTests
     }
 
     [Fact]
+    public async Task RateLimitThenFallbackEmptyIntents_PinsSixtySecondCooldown()
+    {
+        var now = Start;
+        var primary = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerRateLimitException("429 from gemini"));
+        var fallback = FakeProviderAdapter.Capture(
+            "groq",
+            _ => new PlannerResponse(
+                Array.Empty<ActionIntent>(),
+                false,
+                """{"intents":[]}"""));
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { primary, fallback },
+            runLog: runLog,
+            utcNow: () => now,
+            fallbackCooldown: TimeSpan.FromMinutes(5));
+
+        var first = await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Empty(first.Intents);
+        Assert.Equal(1, primary.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("cooldown set 60s", StringComparison.Ordinal) &&
+                    line.Contains("gemini/gemini-model", StringComparison.Ordinal) &&
+                    line.Contains("fallback=groq/openai/gpt-oss-120b", StringComparison.Ordinal));
+
+        now = Start.AddSeconds(59);
+        await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal(1, primary.CallCount);
+        Assert.Equal(2, fallback.CallCount);
+
+        now = Start.AddSeconds(60);
+        await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal(2, primary.CallCount);
+        Assert.Equal(3, fallback.CallCount);
+    }
+
+    [Fact]
+    public async Task RateLimitHttpThenFallbackEmptyIntents_ShortCooldownCappedByFallbackCooldown()
+    {
+        var now = Start;
+        var primary = FakeProviderAdapter.Failure(
+            "gemini",
+            new CloudPlannerHttpException(429, "429 from gemini"));
+        var fallback = FakeProviderAdapter.Capture(
+            "groq",
+            _ => new PlannerResponse(
+                Array.Empty<ActionIntent>(),
+                false,
+                """{"intents":[]}"""));
+        var runLog = new RecordingRunLog();
+        var router = new ProviderRouter(
+            new IProviderAdapter[] { primary, fallback },
+            runLog: runLog,
+            utcNow: () => now,
+            fallbackCooldown: TimeSpan.FromSeconds(30));
+
+        await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal(1, primary.CallCount);
+        Assert.Equal(1, fallback.CallCount);
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("cooldown set 30s", StringComparison.Ordinal));
+
+        now = Start.AddSeconds(30);
+        await router.PlanDetailedAsync(Request(), CancellationToken.None);
+        Assert.Equal(2, primary.CallCount);
+        Assert.Equal(2, fallback.CallCount);
+    }
+
+    [Fact]
     public async Task DiagnosticPing_BypassesCooldown()
     {
         var now = Start;

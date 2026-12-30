@@ -27,6 +27,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
     private readonly object _cooldownSync = new();
     private readonly Dictionary<string, DateTimeOffset> _cooldowns =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan RateLimitEmptyFallbackCooldown = TimeSpan.FromSeconds(60);
 
     public ProviderRouter(
         IReadOnlyList<IProviderAdapter> adapters,
@@ -126,6 +127,7 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         var useCooldown = !request.IsDiagnosticPing;
         var candidates = BuildCandidates(useCooldown, now, out var cooledDown);
         var failedRetryably = new List<IProviderAdapter>();
+        var failedRateLimited = new List<IProviderAdapter>();
 
         async Task<PlannerResponse?> TryCandidateAsync(
             IProviderAdapter adapter,
@@ -188,10 +190,14 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
 
                 // A valid 200 reply with zero intents is an empty plan, not a
                 // transport failure: return it immediately so the orchestrator
-                // can stop without burning another provider call.
+                // can stop without burning another provider call. If an
+                // earlier provider was rate-limited (429), still remember that
+                // briefly so the next prompt skips it instead of hitting 429
+                // again; cap at the configured fallback cooldown.
                 _runLog?.Log(
                     "router",
                     $"provider={adapter.ProviderId} empty-intents (no fallback)");
+                PinShortCooldownForRateLimits(useCooldown, now, failedRateLimited, adapter);
                 return response;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -215,6 +221,11 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
                 // Rate limit, server error, timeout or transport failure: hop to
                 // the next configured provider (already key-filtered).
                 failedRetryably.Add(adapter);
+                if (IsRateLimitFailure(ex))
+                {
+                    failedRateLimited.Add(adapter);
+                }
+
                 var reason = ex switch
                 {
                     CloudPlannerHttpException http => http.StatusCode.ToString(),
@@ -340,6 +351,45 @@ public sealed class ProviderRouter : ICloudPlanner, IDetailedCloudPlanner
         }
 
         _runLog?.Log("router", $"cooldown cleared for {Describe(adapter)}");
+    }
+
+    private static bool IsRateLimitFailure(Exception exception)
+    {
+        return exception is CloudPlannerRateLimitException ||
+               exception is CloudPlannerHttpException { StatusCode: 429 };
+    }
+
+    private void PinShortCooldownForRateLimits(
+        bool useCooldown,
+        DateTimeOffset now,
+        List<IProviderAdapter> rateLimited,
+        IProviderAdapter fallback)
+    {
+        if (!useCooldown || rateLimited.Count == 0)
+        {
+            return;
+        }
+
+        var duration = _fallbackCooldown < RateLimitEmptyFallbackCooldown
+            ? _fallbackCooldown
+            : RateLimitEmptyFallbackCooldown;
+        var until = now + duration;
+        var names = rateLimited
+            .Select(Describe)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        lock (_cooldownSync)
+        {
+            foreach (var adapter in rateLimited)
+            {
+                _cooldowns[Describe(adapter)] = until;
+            }
+        }
+
+        _runLog?.Log(
+            "router",
+            $"cooldown set {(int)duration.TotalSeconds}s for " +
+            $"{string.Join(',', names)}; fallback={Describe(fallback)}");
     }
 
     private void PinFallbackCooldown(

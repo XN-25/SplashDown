@@ -41,7 +41,8 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
             }
 
             var video = SelectVideo(request);
-            var body = SafeJson.Serialize(BuildRequestBody(SafeJson.Sanitize(request)));
+            var body = SafeJson.Serialize(
+                await BuildRequestBodyAsync(SafeJson.Sanitize(request), ct).ConfigureAwait(false));
             LogOutgoingRequest(request, "intents[actionType,target,parameters]");
 
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -92,22 +93,26 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
     {
     }
 
-    private Dictionary<string, object> BuildRequestBody(PlannerRequest request)
+    private async Task<Dictionary<string, object>> BuildRequestBodyAsync(
+        PlannerRequest request,
+        CancellationToken ct)
     {
         var content = new List<object>
         {
-            new { type = "text", text = BuildUserText(request) }
+            new { type = "text", text = BuildAdapterUserText(request) }
         };
 
         if (Capabilities.SupportsImages)
         {
             foreach (var screenshot in request.Screenshots.Take(MaxScreenshots))
             {
-                var mimeType = ScreenshotCompressor.DetectMimeType(screenshot, "image/png");
+                var (bytes, mimeType) = await ScreenshotCompressor
+                    .EncodeForDecisionAsync(screenshot, ct)
+                    .ConfigureAwait(false);
                 content.Add(new
                 {
                     type = "image_url",
-                    image_url = new { url = $"data:{mimeType};base64,{Convert.ToBase64String(screenshot)}" }
+                    image_url = new { url = $"data:{mimeType};base64,{Convert.ToBase64String(bytes)}" }
                 });
             }
         }
@@ -119,7 +124,7 @@ public abstract class OpenAiCompatibleAdapterBase : ProviderAdapterBase
             ["model"] = Endpoint.Model,
             ["messages"] = new object[]
             {
-                new { role = "system", content = SystemInstructions },
+                new { role = "system", content = AdapterSystemInstructions },
                 new { role = "user", content }
             },
             ["tools"] = new object[]
