@@ -13,7 +13,6 @@
 [![Tests](https://img.shields.io/badge/Offline%20Tests-1%2C263%20passing-2ea44f)](#building--testing-from-source)
 
 > **Wakey is now SplashDown.** What began as Wakey has been rebuilt from the ground up as a full native WinUI 3 desktop application.  
-> *(The original Wakey project is preserved on the [`archive/wakey`](../../tree/archive/wakey) branch.)*
 
 </div>
 
@@ -70,3 +69,105 @@
 ---
 
 ## Architecture
+
+```
+HudWindow / StartGuideWindow (SplashDown.App)
+        │
+        ▼
+Orchestrator (SplashDown.Orchestration)
+  ├── LocalIntentRouter ──────────────────────────────┐
+  ├── Screen Capture, UIA & Windows OCR (Screen)      │
+  ├── Live Loop & REST Router (Cloud)                 │
+  │     ├── Gemini 4 Live (WebSocket)                 │
+  │     ├── Groq Qwen / GPT-OSS & Gemini REST         │
+  │     └── Decision 2 Goal Judge                     │
+  └── Mandatory Gate ──► SafetyPolicy (Safety) ◄──────┘
+                              │
+                              ▼
+                        ActionExecutor (Automation)
+                              │
+                              ▼
+                        SettleWatcher & Verification
+```
+
+### Solution Layout
+
+| Project | Responsibility |
+| :--- | :--- |
+| `SplashDown.Core` | Shared domain models, bounding boxes, receipts, and core service interfaces |
+| `SplashDown.Safety` | Deterministic `SafetyPolicy` keyword, shortcut, dialog, and extension gates |
+| `SplashDown.Screen` | Per-HWND capture, `ExclusionList`, UIA + Windows OCR grounding, Set-of-Marks |
+| `SplashDown.SettleWatcher` | Frame-stability state machine between actions |
+| `SplashDown.Automation` | `SafeCatalog`, `ActionExecutor` mechanism ladder, `AppPathResolver`, Win32 input |
+| `SplashDown.Cloud` | Gemini Live WebSocket client, Gemini/Groq REST adapters, `ProviderRouter`, Decision 2 client, `CredentialVaultSecretStore` |
+| `SplashDown.Orchestration` | `Orchestrator`, `TaskContext`, `LocalIntentRouter`, verification, shortcut catalog, voice contracts |
+| `SplashDown.App` | WinUI 3 notch HUD, Mica Start Guide, audio I/O, cursor ripple overlay, updater, bootstrapper |
+
+---
+
+## Safety & Privacy Guarantees
+
+- **No Raw Shell Execution:** The model cannot invoke `cmd`, `powershell`, or arbitrary shell strings — only vetted, schema-validated `SafeCatalog` intents.
+- **Per-Window Privacy:** Only the active target application window is captured. Terminals, IDEs, coding agents, and SplashDown's own UI are strictly excluded via `ExclusionList`.
+- **Mandatory Confirmation Gates:** Destructive/high-impact actions (`system_power`, close shortcuts/buttons, top-right `×` clicks, quiz/exam submission, executable/script `open_file`, `edge://`/`chrome://` internal pages, and unrequested AI chat inputs) pause and expand a Confirm/Cancel prompt.
+- **Secure Secret Storage:** API keys are stored exclusively in **Windows Credential Manager** (`PasswordVault`), never written to `.env` or `settings.json`, and redacted from `%LOCALAPPDATA%\SplashDown\logs\run.log`.
+
+---
+
+## Getting Started
+
+### Option 1: Install Prebuilt Release (Recommended)
+1. Download the latest release from [**GitHub Releases**](https://github.com/XN-25/SplashDown/releases/latest):
+   - **`SplashDown-Setup-v<version>.exe`** — Per-user Windows installer (no admin rights required), **or**
+   - **`SplashDown-v<version>-win-x64.zip`** — Portable zip (extract anywhere and run `SplashDown.exe`).
+2. *(Optional)* Verify checksums against `SHA256SUMS.txt`:
+   ```powershell
+   Get-FileHash .\SplashDown-Setup-v2.0.1.exe -Algorithm SHA256
+   ```
+   *(On unsigned open-source builds, click **More info → Run anyway** if Windows SmartScreen prompts after verifying the hash.)*
+3. On first launch, enter your free **Gemini** and **Groq** API keys in the **Start Guide**:
+   - **Gemini API Key:** Get a free key from [Google AI Studio](https://aistudio.google.com/).
+   - **Groq API Key:** Get a free key from [Groq Console](https://console.groq.com/) *(Tip: sign in with **Continue with Google** or **GitHub**).*
+
+### Quick Controls
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Alt+Space` | Open/close notch input (customizable) |
+| `Ctrl+Alt+V` | Start/stop push-to-talk voice capture (customizable) |
+| `Esc` | Cancel active task or voice recording globally |
+
+---
+
+## Building & Testing from Source
+
+Requires **Windows 10/11 (x64)** and the **.NET 8 SDK** (see [`docs/INSTALL.md`](docs/INSTALL.md) for full details and Inno Setup 6 packaging).
+
+```powershell
+git clone https://github.com/XN-25/SplashDown.git
+cd SplashDown
+
+dotnet restore SplashDown.sln
+dotnet build SplashDown.sln --no-restore -m:1
+dotnet test SplashDown.sln --no-build -m:1
+```
+
+- All **1,263** unit tests across 8 test projects run **100% offline** (mocked transports, fake window providers, zero network calls or real keystrokes).
+- Build a local self-contained executable (`dist\local\SplashDown.exe`):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Launch
+  ```
+- Package portable `.zip`, Inno Setup `.exe`, `SHA256SUMS.txt`, and `latest.json`:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\publish.ps1
+  ```
+
+---
+
+## Documentation
+
+- [`docs/INSTALL.md`](docs/INSTALL.md) — Installation, local build, and GitHub Actions release guide
+- [`docs/Decisions.md`](docs/Decisions.md) — Architectural & safety decisions
+- [`docs/STATE.md`](docs/STATE.md) & [`docs/TASKS.md`](docs/TASKS.md) — Development history (`S-000` through `S-048`)
+- [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md) — Contributor & coding-agent rules
+```
