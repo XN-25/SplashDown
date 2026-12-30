@@ -44,11 +44,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     // surface never shows antialiased seams while the silhouette animates.
     private const double BackdropOverlap = 2;
     private const double SettingsPanelMaxHeight = 320;
-    // Wide enough for medallion + step text (MaxWidth 220) + the 32px
-    // close/stop button + column spacing + pill padding, so the × is never
-    // clipped at the right edge.
+    // Wide enough for medallion + step text (MaxWidth 248) + progress track
+    // (248 wide) + the 32px close/stop button + column spacing + pill padding,
+    // so the × is never clipped at the right edge and the step text + track
+    // align flush-left together across the running notch.
     private const double RunningPillWidth = 380;
-    private const double RunningProgressTrackWidth = 160;
+    private const double RunningProgressTrackWidth = 248;
     private const double RunningProgressHighlightWidth = 56;
 
     private const int GwlWndProc = -4;

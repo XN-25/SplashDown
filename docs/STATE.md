@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-044 - omit 0-byte images from Decision 2/planners on empty desktop and pin running Stop button right
+- Phase: S-044b - align running step text and expand progress track across running notch
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1241/1241 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-044 omits null/empty (0-byte) images from Decision 2 (`GeminiDecisionClient.BuildImagePartAsync` returns `null` and `VerifyGoalAsync`/`ClassifyDifficultyAsync` drop null image parts from `input`), from OpenAI-compatible planners (`OpenAiCompatibleAdapterBase.BuildRequestBodyAsync` skips null/empty screenshots before base64-encoding), and from Gemini (`GeminiProviderAdapter.BuildRequestBodyAsync` skips null/empty screenshots), so `EmptyFrame()` sends `screenshots=0` instead of a 0-byte array. `Orchestrator.PlanAsync` passes `before.PngBytes is { Length: > 0 } ? new[] { before.PngBytes } : Array.Empty<byte>()` and Live completion (`done` and speech) skips the visual Judge on empty-desktop pure greetings/questions with zero actions taken. Running Stop button (`CloseButton` ×) is pinned to the far right edge of the 380px running notch by making the middle header column `Width="*"` so it never sits in a blank right void. Preserves S-043c GPU morph, ears, click-through, running progress animation, 36x36 Stop button, Settings, Confirm gate, and Light/Dark themes. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
+- S-044b aligns the running step text and progress track flush-left together across the running notch: `RunningPanel` gets `HorizontalAlignment="Stretch"` and `Margin="0,0,8,0"` to fill the middle `*` column up to just before `CloseButton` (`×`); `RunningStepText` sets `HorizontalAlignment="Left"`/`TextAlignment="Left"` with `MaxWidth` raised 220->248 so WinUI never auto-centers the text offset from the bar below; `RunningProgressTrackWidth` raised 160->248 with `RunningProgressTrack.Width="248"`, its `RectangleGeometry` rect `0,0,248,3`, and `RunningProgressFill.Width="248"` so the step text and progress bar align flush-left together. Render-transform-only progress animation (`ScaleX` / `TranslateTransform.X`) preserved with zero layout passes while running; `RunningPillWidth=380` and the unclipped 36x36 Stop button preserved; collapsed idle sizing unaffected. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks

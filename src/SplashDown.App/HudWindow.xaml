@@ -571,11 +571,14 @@
                                 x:Name="RunningPanel"
                                 Orientation="Vertical"
                                 VerticalAlignment="Center"
+                                HorizontalAlignment="Stretch"
+                                Margin="0,0,8,0"
                                 Spacing="6"
                                 Visibility="Collapsed">
                                 <TextBlock
                                     x:Name="RunningStepText"
-                                    MaxWidth="220"
+                                    MaxWidth="248"
+                                    HorizontalAlignment="Left"
                                     VerticalAlignment="Center"
                                     FontFamily="Segoe UI Variable"
                                     FontSize="14"
@@ -583,15 +586,16 @@
                                     Foreground="{ThemeResource HudTextPrimary}"
                                     MaxLines="1"
                                     Text="Working"
+                                    TextAlignment="Left"
                                     TextTrimming="CharacterEllipsis"
                                     TextWrapping="NoWrap" />
                                 <Grid
                                     x:Name="RunningProgressTrack"
-                                    Width="160"
+                                    Width="248"
                                     Height="3"
                                     HorizontalAlignment="Left">
                                     <Grid.Clip>
-                                        <RectangleGeometry Rect="0,0,160,3" />
+                                        <RectangleGeometry Rect="0,0,248,3" />
                                     </Grid.Clip>
                                     <Border
                                         x:Name="RunningProgressTrackBackground"
@@ -599,7 +603,7 @@
                                         CornerRadius="1.5" />
                                     <Border
                                         x:Name="RunningProgressFill"
-                                        Width="160"
+                                        Width="248"
                                         HorizontalAlignment="Left"
                                         Background="{ThemeResource HudAccentBlue}"
                                         CornerRadius="1.5"
