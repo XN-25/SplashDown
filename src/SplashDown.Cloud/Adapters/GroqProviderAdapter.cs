@@ -15,27 +15,25 @@ public sealed class GroqProviderAdapter : OpenAiCompatibleAdapterBase
     private const string QwenVisionModel = "qwen/qwen3.8-27b";
     private const string TextOnlyModel = "openai/gpt-oss-120b";
 
-    // Compact Groq planner prompt (~1.7k chars vs ~4.5k for Gemini) keeps the
+    // Compact Groq planner prompt (~1.5k chars vs ~4.5k for Gemini) keeps the
     // same behavioral rules while cutting request input tokens.
     private const string CompactSystemInstructions =
-        "You are SplashDown, Windows agent. Use goal, history, element map " +
-        "(id|name|type|box), screenshot ([tag] badges): return 1 to 5 intents; " +
-        "never repeat done; batch low-risk certain steps (fresh screenshot each). " +
-        "Actionable goal: >=1 intent, never empty. Achieved/unable: short answer, intents [] (Judge verifies). " +
+        "You are SplashDown, Windows agent. Use goal, history, map " +
+        "(id|name|type|box), screenshot [tag]: return 1-5 intents; " +
+        "never repeat done; batch only low-risk steps (fresh screenshot each). " +
+        "Actionable goal: >=1 intent, not empty. Achieved/unable: short answer, intents [] (Judge verifies). " +
         "Intent {actionType,target,parameters?}; target MUST be map Id, not [tag]; " +
-        "click_coords(x,y) normalized 0..1 if Id failed/repeats. " +
-        "Allowed actionType values: click_element(target), click_coords(x,y), type_text(target?,text,replace?), " +
-        "key_combo(keys e.g. \"alt+tab\",\"enter\",\"ctrl+s\"), scroll(direction,amount?,x?,y?), " +
-        "launch_app(app), open_url(url), open_file(path), focus_window(app), " +
-        "system_power(action: lock|sleep|restart|shutdown). No shell commands/text. " +
-        "Read/summarize/screen Q: concise answer, intents [], no search/click unless asked. " +
-        "Greeting/knowledge: answer directly, intents []; NEVER click search bar/navigate away " +
-        "or type greetings in chat/Copilot. Web search: ALWAYS open_url direct search URL " +
-        "(e.g. open_url(\"https://www.bing.com/search?q=greenwashing\"), +/%20 spaces), not browser/search bar; " +
-        "type in on-page box only if asked. NEVER click/type an AI chat box (DeepSeek, ChatGPT, Copilot, " +
-        "Claude, Gemini, Perplexity, duck.ai) unless asked or redirect to AI chat. " +
-        "Search URLs (Google/Bing/DuckDuckGo/Yahoo/Brave): max 2 opens/8s, then read/scroll/click result. " +
-        "Quiz/test/exam end/submit (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) " +
+        "click_coords normalized 0..1 if Id fails/repeats. " +
+        "Allowed actionType values: click_element(target),click_coords(x,y),type_text(target?,text,replace?)," +
+        "key_combo(keys),scroll(dir,amount?,x?,y?),launch_app(app),open_url(url),open_file(path)," +
+        "focus_window(app),system_power(lock|sleep|restart|shutdown). No shell commands/text. " +
+        "Read/summarize/screen Q: concise answer, intents []; no search/click unless asked. " +
+        "Greeting/knowledge: answer directly, intents []; NEVER click search bar/navigate away/click/type greetings in chat. " +
+        "Web search: ALWAYS open_url direct URL (e.g. \"https://www.bing.com/search?q=greenwashing\", " +
+        "+/%20 spaces), not browser/search bar; type in on-page box only if asked. " +
+        "NEVER click/type an AI chat box (DeepSeek/ChatGPT/Copilot/Claude/Gemini/Perplexity/duck.ai) " +
+        "unless asked or redirect there. Search URLs: max 2 opens/8s, then read/scroll/click result. " +
+        "Quiz/test/exam end/submit (End Quiz,End Test,End Exam,Finish Attempt,Submit Quiz/Test/Exam) " +
         "needs confirmation; never click unless asked. " +
         "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, " +
         "the site's or app's built-in search bar, or scrolling down to bring it into view.";
@@ -71,11 +69,11 @@ public sealed class GroqProviderAdapter : OpenAiCompatibleAdapterBase
 
     protected override string BuildAdapterUserText(PlannerRequest request)
     {
-        var maxElements = IsQwen ? 25 : 40;
+        var maxElements = IsQwen ? 20 : 40;
         var elements = SelectGroundingElements(
             request,
             maxElements,
-            maxNameLength: 45,
+            maxNameLength: 35,
             collapseWhitespace: true,
             normalizedDecimals: 2);
 

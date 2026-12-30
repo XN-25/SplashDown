@@ -306,6 +306,72 @@ public class InputSimulatorTests
         Assert.Equal(1, ups);
     }
 
+    [Theory]
+    [InlineData("up", 0x26)]
+    [InlineData("down", 0x28)]
+    [InlineData("left", 0x25)]
+    [InlineData("right", 0x27)]
+    [InlineData("home", 0x24)]
+    [InlineData("end", 0x23)]
+    [InlineData("pageup", 0x21)]
+    [InlineData("pagedown", 0x22)]
+    [InlineData("insert", 0x2D)]
+    [InlineData("delete", 0x2E)]
+    public void Win32InputSimulator_KeyCombo_ExtendedArrowAndNavKeys_SetExtendedFlag(
+        string key,
+        int expectedVirtualKey)
+    {
+        var events = new List<(ushort VirtualKey, uint Flags)>();
+        var simulator = CreateKeyboardSimulator(events);
+
+        simulator.KeyCombo([key]);
+
+        var virtualKey = (ushort)expectedVirtualKey;
+        Assert.Equal(
+            new (ushort VirtualKey, uint Flags)[]
+            {
+                (virtualKey, 0x0001u),
+                (virtualKey, 0x0003u)
+            },
+            events);
+    }
+
+    [Fact]
+    public void Win32InputSimulator_KeyCombo_NormalKeys_UseNoExtendedFlag_AndReleaseInReverseOrder()
+    {
+        var events = new List<(ushort VirtualKey, uint Flags)>();
+        var simulator = CreateKeyboardSimulator(events);
+
+        simulator.KeyCombo(["ctrl", "c", "enter"]);
+
+        Assert.Equal(
+            new (ushort VirtualKey, uint Flags)[]
+            {
+                (0x11, 0x0000u),
+                (0x43, 0x0000u),
+                (0x0D, 0x0000u),
+                (0x0D, 0x0002u),
+                (0x43, 0x0002u),
+                (0x11, 0x0002u)
+            },
+            events);
+        Assert.Equal(0x0001u, Win32InputSimulator.BuildKeyFlags(0x26, 0x0000u));
+        Assert.Equal(0x0003u, Win32InputSimulator.BuildKeyFlags(0x2E, 0x0002u));
+        Assert.Equal(0x0002u, Win32InputSimulator.BuildKeyFlags(0x11, 0x0002u));
+    }
+
+    private static Win32InputSimulator CreateKeyboardSimulator(
+        List<(ushort VirtualKey, uint Flags)> events)
+    {
+        return new Win32InputSimulator(
+            new InMemoryClipboard(),
+            _ => { },
+            () => { },
+            () => { },
+            (_, _) => { },
+            (virtualKey, flags) => events.Add((virtualKey, flags)));
+    }
+
     private sealed class UnwritableClipboard : IClipboard
     {
         private string? _text;

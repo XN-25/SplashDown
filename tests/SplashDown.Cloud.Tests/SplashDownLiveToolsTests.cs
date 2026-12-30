@@ -493,6 +493,14 @@ public class SplashDownLiveToolsTests
             "Ending or submitting a quiz, test, or exam (End Quiz, End Test, End Exam, Finish Attempt, Submit Quiz/Test/Exam) requires the user's confirmation",
             instruction,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "Keep spoken/text replies and done(summary) answers short and concise (1-3 brief sentences, direct to the point) unless the user explicitly asks for a detailed explanation",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "this governs reply verbosity only, not UI action thoroughness",
+            instruction,
+            StringComparison.Ordinal);
     }
 
     [Fact]

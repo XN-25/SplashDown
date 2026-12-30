@@ -98,6 +98,7 @@ public static class SplashDownLiveTools
             "If the target control is not visible on the current view, scroll down before bouncing between tabs, and avoid repeating failed actions. " +
             "Call consult_planner(question) if the UI is complex, an action failed verification, or you need the deeper planner's full UI element map. " +
             "For read/tell/summarize goals (for example read the page, tell me what it says, or summarize this document), put the FULL actual answer inside done(summary) — never just \"Done.\" — and make sure the summary states the real content that is visibly shown on the latest screenshot. " +
+            "Keep spoken/text replies and done(summary) answers short and concise (1-3 brief sentences, direct to the point) unless the user explicitly asks for a detailed explanation — this governs reply verbosity only, not UI action thoroughness. " +
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands. " +
             "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel. " +

@@ -15,15 +15,30 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
     private const uint MouseEventLeftDown = 0x0002;
     private const uint MouseEventLeftUp = 0x0004;
     private const uint MouseEventWheel = 0x0800;
+    private const uint KeyEventExtendedKey = 0x0001;
     private const uint KeyEventKeyUp = 0x0002;
     private const uint KeyEventUnicode = 0x0004;
 
     private static readonly IReadOnlyDictionary<string, ushort> VirtualKeys = BuildVirtualKeyMap();
+    private static readonly HashSet<ushort> ExtendedVirtualKeys =
+    [
+        0x21, // PageUp
+        0x22, // PageDown
+        0x23, // End
+        0x24, // Home
+        0x25, // Left
+        0x26, // Up
+        0x27, // Right
+        0x28, // Down
+        0x2D, // Insert
+        0x2E  // Delete
+    ];
 
     private readonly Action<Point> _movePointer;
     private readonly Action _mouseButtonDown;
     private readonly Action _mouseButtonUp;
     private readonly Action<uint, uint> _sendMouseInput;
+    private readonly Action<ushort, uint> _sendKeyboardInput;
 
     public Win32InputSimulator()
         : base(new Win32Clipboard())
@@ -32,6 +47,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         _mouseButtonDown = () => SendMouseInput(MouseEventLeftDown, 0);
         _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
         _sendMouseInput = SendMouseInput;
+        _sendKeyboardInput = SendKeyboardInput;
     }
 
     public Win32InputSimulator(IClipboard clipboard)
@@ -41,6 +57,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         _mouseButtonDown = () => SendMouseInput(MouseEventLeftDown, 0);
         _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
         _sendMouseInput = SendMouseInput;
+        _sendKeyboardInput = SendKeyboardInput;
     }
 
     internal Win32InputSimulator(
@@ -48,13 +65,15 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         Action<Point> movePointer,
         Action mouseButtonDown,
         Action mouseButtonUp,
-        Action<uint, uint> sendMouseInput)
+        Action<uint, uint> sendMouseInput,
+        Action<ushort, uint>? sendKeyboardInput = null)
         : base(clipboard)
     {
         _movePointer = movePointer ?? throw new ArgumentNullException(nameof(movePointer));
         _mouseButtonDown = mouseButtonDown ?? throw new ArgumentNullException(nameof(mouseButtonDown));
         _mouseButtonUp = mouseButtonUp ?? throw new ArgumentNullException(nameof(mouseButtonUp));
         _sendMouseInput = sendMouseInput ?? throw new ArgumentNullException(nameof(sendMouseInput));
+        _sendKeyboardInput = sendKeyboardInput ?? SendKeyboardInput;
     }
 
     /// <summary>
@@ -175,14 +194,21 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
                 continue;
             }
 
-            SendKeyboardInput(virtualKey, 0);
+            _sendKeyboardInput(virtualKey, BuildKeyFlags(virtualKey, 0));
             pressed.Add(virtualKey);
         }
 
         for (var i = pressed.Count - 1; i >= 0; i--)
         {
-            SendKeyboardInput(pressed[i], KeyEventKeyUp);
+            _sendKeyboardInput(pressed[i], BuildKeyFlags(pressed[i], KeyEventKeyUp));
         }
+    }
+
+    internal static uint BuildKeyFlags(ushort virtualKey, uint baseFlags)
+    {
+        return ExtendedVirtualKeys.Contains(virtualKey)
+            ? baseFlags | KeyEventExtendedKey
+            : baseFlags;
     }
 
     protected override void MovePointer(Point point)

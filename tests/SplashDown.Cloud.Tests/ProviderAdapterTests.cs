@@ -676,11 +676,16 @@ public class ProviderAdapterTests
             .GetProperty("messages")[0]
             .GetProperty("content")
             .GetString()!;
-        Assert.InRange(system.Length, 1000, 1900);
+        Assert.InRange(system.Length, 1000, 1600);
         Assert.Contains("Allowed actionType values:", system, StringComparison.Ordinal);
+        Assert.Contains("open_url", system, StringComparison.Ordinal);
+        Assert.Contains("Achieved/unable", system, StringComparison.Ordinal);
+        Assert.Contains("answer", system, StringComparison.Ordinal);
+        Assert.Contains("No shell commands/text.", system, StringComparison.Ordinal);
         Assert.Contains("NEVER click/type an AI chat box", system, StringComparison.Ordinal);
         Assert.Contains("End Quiz", system, StringComparison.Ordinal);
         Assert.Contains("https://www.bing.com/search?q=greenwashing", system, StringComparison.Ordinal);
+        Assert.Contains("max 2 opens/8s", system, StringComparison.Ordinal);
         Assert.Contains(searchTip, system, StringComparison.Ordinal);
         Assert.Equal(512, qwenRoot.GetProperty("max_tokens").GetInt32());
         Assert.False(qwenRoot.TryGetProperty("tools", out _));
@@ -697,7 +702,7 @@ public class ProviderAdapterTests
         var lines = userText[(headerIndex + mapHeader.Length)..]
             .Trim()
             .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(25, lines.Length);
+        Assert.Equal(20, lines.Length);
         Assert.Equal(
             "target-payment-history|Payment history|TabItem|0.5,0.5,0.1,0.1",
             lines[0]);
@@ -706,7 +711,7 @@ public class ProviderAdapterTests
             lines.Where(line => line.StartsWith("long-name|", StringComparison.Ordinal)));
         var fields = longNameLine.Split('|');
         Assert.Equal(4, fields.Length);
-        Assert.InRange(fields[1].Length, 1, 45);
+        Assert.Equal(35, fields[1].Length);
         Assert.DoesNotContain("  ", fields[1], StringComparison.Ordinal);
         Assert.DoesNotContain("\t", fields[1], StringComparison.Ordinal);
 
