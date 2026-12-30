@@ -20,6 +20,59 @@ public static class HudOutcome
     public const string StopAutomationName = "Stop";
     public const string CloseAutomationName = "Close";
 
+    // Collapsed idle status padding. With a visible result/reply line the
+    // label keeps symmetric 40px margins so it stays centered over the result;
+    // without one it uses compact padding that clears the 28px rocket medallion
+    // by 16px on the left and leaves 16px on the right.
+    public const double IdleStatusSymmetricMargin = 40;
+    public const double IdleStatusCompactLeftMargin = 44;
+    public const double IdleStatusCompactRightMargin = 16;
+
+    // The expanded input text starts 46px from the content edge:
+    // 28px medallion + 10px column spacing + 8px PromptTextBox left padding.
+    public const double ExpandedOutcomeInputLeftMargin = 46;
+
+    /// <summary>
+    /// Left/right margins for the collapsed idle status label.
+    /// </summary>
+    public static (double Left, double Right) IdleStatusMargins(bool hasVisibleResult)
+    {
+        return hasVisibleResult
+            ? (IdleStatusSymmetricMargin, IdleStatusSymmetricMargin)
+            : (IdleStatusCompactLeftMargin, IdleStatusCompactRightMargin);
+    }
+
+    /// <summary>
+    /// Whether an expanded outcome line should sit left-aligned under the input
+    /// prompt instead of centered.
+    /// </summary>
+    public static bool ShouldAlignExpandedOutcomeWithInput(bool expandedInput)
+    {
+        return expandedInput;
+    }
+
+    /// <summary>
+    /// Left margin for the expanded outcome line. When the input is visible it
+    /// matches the prompt text edge; otherwise the outcome stays centered with
+    /// a zero margin.
+    /// </summary>
+    public static double ExpandedOutcomeLeftMargin(bool alignWithInput)
+    {
+        return alignWithInput ? ExpandedOutcomeInputLeftMargin : 0;
+    }
+
+    /// <summary>
+    /// Adjusts the outer window Y so the client-area top lands on the desired
+    /// screen Y after WinUI/DWM applies any non-client top inset.
+    /// </summary>
+    public static int ComputeTopCorrectedOuterY(
+        int desiredClientTopPx,
+        int actualClientTopPx,
+        int currentOuterY)
+    {
+        return currentOuterY + (desiredClientTopPx - actualClientTopPx);
+    }
+
     /// <summary>Running tasks and active voice recordings expose a Stop action.</summary>
     public static bool IsStopState(bool isRunning, bool isRecording)
     {

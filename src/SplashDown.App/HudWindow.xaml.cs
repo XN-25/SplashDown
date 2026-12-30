@@ -31,11 +31,10 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
     private const double BaseDpi = 96.0;
 
     // Transparent margin around the pill so the soft shadow is not clipped.
-    // The top shadow margin is 0 so the notch sits flush with the work-area top.
-    // The horizontal margin also reserves the 12px concave ears outside the pill.
+    // There is no top padding: the notch and concave ears sit flush with the
+    // work-area top. The horizontal margin also reserves the 12px ears.
     private const double HudShadowPadding = 8;
     private const double HudHorizontalPadding = 12;
-    private const double HudTopShadowPadding = 0;
     private const double ExpandMorphDurationMs = 200;
     private const double ContractMorphDurationMs = 160;
     private const double ContentFadeDurationMs = 130;
@@ -383,6 +382,8 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             _expandedOutcome,
             _isRunning,
             State != HudState.Collapsed);
+        var alignOutcomeWithInput = HudOutcome.ShouldAlignExpandedOutcomeWithInput(
+            State == HudState.ExpandedInput);
         if (ExpandedOutcomeTextBlock is not null)
         {
             ExpandedOutcomeTextBlock.Text = outcome ?? string.Empty;
@@ -392,6 +393,17 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             ExpandedOutcomeTextBlock.Visibility = outcome is null
                 ? Visibility.Collapsed
                 : Visibility.Visible;
+            ExpandedOutcomeTextBlock.HorizontalAlignment = alignOutcomeWithInput
+                ? HorizontalAlignment.Left
+                : HorizontalAlignment.Center;
+            ExpandedOutcomeTextBlock.TextAlignment = alignOutcomeWithInput
+                ? TextAlignment.Left
+                : TextAlignment.Center;
+            ExpandedOutcomeTextBlock.Margin = new Thickness(
+                HudOutcome.ExpandedOutcomeLeftMargin(alignOutcomeWithInput),
+                0,
+                0,
+                0);
         }
 
         DetailsButton.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
@@ -411,6 +423,13 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         ResultPanel.Visibility = (!_isRunning && (hasAnswer || hasError || outcome is not null))
             ? Visibility.Visible
             : Visibility.Collapsed;
+
+        if (StatusTextBlock is not null)
+        {
+            var idleMargins = HudOutcome.IdleStatusMargins(
+                ResultPanel.Visibility == Visibility.Visible);
+            StatusTextBlock.Margin = new Thickness(idleMargins.Left, 0, idleMargins.Right, 0);
+        }
     }
 
     private void DetailsButton_Click(object sender, RoutedEventArgs e)
@@ -655,6 +674,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpShowWindow);
         UpdateWindow(_hwnd);
         PositionWindow(_hwnd);
+        QueueTopAlignment();
     }
 
     /// <summary>
@@ -692,6 +712,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         UpdateWindow(_hwnd);
         PositionWindow(_hwnd);
         ApplyStylesForState(State);
+        QueueTopAlignment();
     }
 
     /// <summary>
@@ -2869,7 +2890,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             var height = desired.Height > 0 ? desired.Height : PillHeight;
 
             var maxLogicalHeight = workArea.Height / scale;
-            var excess = (height + HudTopShadowPadding + HudShadowPadding) - maxLogicalHeight;
+            var excess = (height + HudShadowPadding) - maxLogicalHeight;
             if (excess > 0 &&
                 SettingsPanel.Visibility == Visibility.Visible &&
                 SettingsScrollViewer.MaxHeight > 60)
@@ -3108,7 +3129,7 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
         var logicalWidth = desired.Width > 0 ? desired.Width : 0;
         var logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
         var totalLogicalWidth = logicalWidth + (HudHorizontalPadding * 2);
-        var totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
+        var totalLogicalHeight = logicalHeight + HudShadowPadding;
 
         // If the settings panel is open and the measured content is still taller
         // than the work area, trim its scroll region and re-measure.
@@ -3127,11 +3148,12 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
                 logicalWidth = desired.Width > 0 ? desired.Width : 0;
                 logicalHeight = desired.Height > 0 ? desired.Height : PillHeight;
                 totalLogicalWidth = logicalWidth + (HudHorizontalPadding * 2);
-                totalLogicalHeight = logicalHeight + HudTopShadowPadding + HudShadowPadding;
+                totalLogicalHeight = logicalHeight + HudShadowPadding;
             }
         }
 
-        var topInsetPx = (int)Math.Round(HudTopShadowPadding * scale);
+        // No top shadow inset is passed: the visible notch and ears must touch
+        // workArea.Y with zero transparent padding above them.
         var placement = HudOutcome.ComputeTopCenterOrigin(
             workArea.X,
             workArea.Y,
@@ -3139,9 +3161,14 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
             workArea.Height,
             totalLogicalWidth,
             totalLogicalHeight,
-            scale,
-            topInsetPx);
+            scale);
 
+        PositionAndAlignWindow(hwnd, placement);
+        RootGrid.UpdateLayout();
+    }
+
+    private static void PositionAndAlignWindow(IntPtr hwnd, HudPlacement placement)
+    {
         var outerX = placement.X;
         var outerY = placement.Y;
         var outerWidth = placement.Width;
@@ -3170,16 +3197,57 @@ public sealed partial class HudWindow : Window, INotifyPropertyChanged
 
         // Single atomic move+resize without the DWM copy-bits recomposition
         // flash: SWP_NOCOPYBITS forces a clean redraw of the stationary layout.
+        SetWindowBounds(hwnd, outerX, outerY, outerWidth, outerHeight);
+
+        // Verify the actual client top after the move. WinUI/DWM can settle a
+        // small non-client top inset after the borderless window is first shown
+        // or resized; nudge the outer rect once so the notch stays flush with
+        // workArea.Y instead of showing a 2-3px wallpaper band above it.
+        var actualClientOrigin = new NativePoint();
+        if (ClientToScreen(hwnd, ref actualClientOrigin))
+        {
+            var correctedY = HudOutcome.ComputeTopCorrectedOuterY(
+                placement.Y,
+                actualClientOrigin.Y,
+                outerY);
+            if (correctedY != outerY)
+            {
+                SetWindowBounds(hwnd, outerX, correctedY, outerWidth, outerHeight);
+            }
+        }
+    }
+
+    private static void SetWindowBounds(
+        IntPtr hwnd,
+        int x,
+        int y,
+        int width,
+        int height)
+    {
         _ = SetWindowPos(
             hwnd,
             IntPtr.Zero,
-            outerX,
-            outerY,
-            outerWidth,
-            outerHeight,
+            x,
+            y,
+            width,
+            height,
             SwpNoZOrder | SwpNoActivate | SwpNoCopyBits);
+    }
 
-        RootGrid.UpdateLayout();
+    private void QueueTopAlignment()
+    {
+        if (DispatcherQueue is not { } queue)
+        {
+            return;
+        }
+
+        queue.TryEnqueue(() =>
+        {
+            if (_isShown)
+            {
+                PositionWindow(_hwnd);
+            }
+        });
     }
 
     private IntPtr HudWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)

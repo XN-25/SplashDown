@@ -723,9 +723,10 @@
                             </Button>
                         </StackPanel>
                     </Grid>
-                    <!-- Idle status text is centered across the full notch width while
-                         the rocket stays balanced on the left. The symmetric 40px
-                         horizontal margins keep long status text clear of the medallion. -->
+                    <!-- Idle status text is centered while the rocket stays balanced on the
+                         left. UpdateResultPanel gives it symmetric 40px margins when a result
+                         line is visible (to stay centered above it) and compact 44/16 padding
+                         that clears the 28px medallion when collapsed with no outcome. -->
                     <TextBlock
                         x:Name="StatusTextBlock"
                         Margin="40,0,40,0"

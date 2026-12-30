@@ -131,4 +131,41 @@ public class HudOutcomeTests
             expectedStopRun,
             HudOutcome.ShouldStopRunOnClose(isRunning, isRecording));
     }
+    [Theory]
+    [InlineData(false, 44, 16)]
+    [InlineData(true, 40, 40)]
+    public void IdleStatusMargins_CompactWithoutResult_SymmetricWithResult(
+        bool hasVisibleResult,
+        double expectedLeft,
+        double expectedRight)
+    {
+        var margins = HudOutcome.IdleStatusMargins(hasVisibleResult);
+
+        Assert.Equal(expectedLeft, margins.Left);
+        Assert.Equal(expectedRight, margins.Right);
+    }
+
+    [Fact]
+    public void IdleStatusMargins_ClearMedallionAndBalanceRightEdge()
+    {
+        var compact = HudOutcome.IdleStatusMargins(hasVisibleResult: false);
+        Assert.Equal(28 + 16, compact.Left);
+        Assert.Equal(compact.Left - 28, compact.Right);
+    }
+
+    [Theory]
+    [InlineData(true, true, 46)]
+    [InlineData(false, false, 0)]
+    public void ExpandedOutcomeLayout_AlignsUnderPromptTextOnlyForExpandedInput(
+        bool expandedInput,
+        bool expectedAlign,
+        double expectedLeftMargin)
+    {
+        Assert.Equal(
+            expectedAlign,
+            HudOutcome.ShouldAlignExpandedOutcomeWithInput(expandedInput));
+        Assert.Equal(
+            expectedLeftMargin,
+            HudOutcome.ExpandedOutcomeLeftMargin(expectedAlign));
+    }
 }

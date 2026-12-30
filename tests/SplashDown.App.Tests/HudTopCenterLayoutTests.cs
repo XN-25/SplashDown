@@ -187,4 +187,41 @@ public class HudTopCenterLayoutTests
 
         Assert.Equal(0, placement.Y);
     }
+    [Fact]
+    public void ComputeTopCenterOrigin_ZeroInsetIsExactlyFlushWithWorkAreaTop()
+    {
+        var placement = HudOutcome.ComputeTopCenterOrigin(
+            workAreaX: 0,
+            workAreaY: 0,
+            workAreaWidth: 1920,
+            workAreaHeight: 1040,
+            logicalWidth: 500,
+            logicalHeight: 46,
+            scale: 1.0,
+            topShadowInsetPx: 0);
+
+        Assert.Equal(0, placement.Y);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(0, 3, 0, -3)]
+    [InlineData(0, 2, -2, -4)]
+    [InlineData(40, 43, 40, 37)]
+    public void ComputeTopCorrectedOuterY_LandsClientTopOnDesiredY(
+        int desiredClientTopPx,
+        int actualClientTopPx,
+        int currentOuterY,
+        int expectedOuterY)
+    {
+        var corrected = HudOutcome.ComputeTopCorrectedOuterY(
+            desiredClientTopPx,
+            actualClientTopPx,
+            currentOuterY);
+
+        Assert.Equal(expectedOuterY, corrected);
+        Assert.Equal(
+            desiredClientTopPx,
+            actualClientTopPx + (corrected - currentOuterY));
+    }
 }
