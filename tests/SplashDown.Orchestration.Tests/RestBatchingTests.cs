@@ -122,13 +122,16 @@ public class RestBatchingTests
         return tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private static ActionIntent Intent(string action, string target)
+    private static ActionIntent Intent(
+        string action,
+        string target,
+        params (string Key, string Value)[] parameters)
     {
         return new ActionIntent
         {
             ActionType = action,
             Target = target,
-            Parameters = new Dictionary<string, string>()
+            Parameters = parameters.ToDictionary(pair => pair.Key, pair => pair.Value)
         };
     }
 
@@ -237,6 +240,103 @@ public class RestBatchingTests
         Assert.Equal(3, windowProvider.CaptureCalls);
         Assert.Contains(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.CannotSeeWindow));
         Assert.DoesNotContain(harness.Hud.IdleStatuses, status => status == StatusNarrator.For(StatusPhase.Success));
+    }
+
+    [Fact]
+    public async Task RestBatch_DistinctKeyCombosOnSameTarget_AreNotBlockedAsRepeats()
+    {
+        var planner = new ScriptedPlanner(call => call switch
+        {
+            1 => Plan(Intent("key_combo", "RootWebArea", ("keys", "up"))),
+            2 => Plan(Intent("key_combo", "RootWebArea", ("keys", "right"))),
+            _ => new PlannerResponse(Array.Empty<ActionIntent>(), false, "All done.")
+        });
+        var executor = new FakeExecutor();
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(planner, executor, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("navigate");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, planner.Calls);
+        Assert.Equal(2, executor.Executed.Count);
+        Assert.Equal("up", executor.Executed[0].Parameters["keys"]);
+        Assert.Equal("right", executor.Executed[1].Parameters["keys"]);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[step]", StringComparison.Ordinal) &&
+                    line.Contains("repeat", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("rest completion rejected", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.Hud.IdleStatuses,
+            status => status == StatusNarrator.For(StatusPhase.VerifyFailed));
+    }
+
+    [Fact]
+    public async Task RestBatch_DistinctClickCoords_AreNotBlockedAsRepeats()
+    {
+        var planner = new ScriptedPlanner(call => call switch
+        {
+            1 => Plan(Intent("click_coords", string.Empty, ("x", "0.2"), ("y", "0.3"))),
+            2 => Plan(Intent("click_coords", string.Empty, ("x", "0.8"), ("y", "0.7"))),
+            _ => new PlannerResponse(Array.Empty<ActionIntent>(), false, "All done.")
+        });
+        var executor = new FakeExecutor();
+        var judge = new FakeGoalJudge();
+        var harness = new Harness(planner, executor, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click both");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, planner.Calls);
+        Assert.Equal(2, executor.Executed.Count);
+        Assert.Equal("0.2", executor.Executed[0].Parameters["x"]);
+        Assert.Equal("0.8", executor.Executed[1].Parameters["x"]);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("[step]", StringComparison.Ordinal) &&
+                    line.Contains("repeat", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("rest completion rejected", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            harness.Hud.IdleStatuses,
+            status => status == StatusNarrator.For(StatusPhase.VerifyFailed));
+    }
+
+    [Fact]
+    public async Task RestBatch_IdenticalClickElementRepeat_StopsAndConsultsJudge()
+    {
+        var planner = new ScriptedPlanner(_ => Plan(Intent("click_element", "btn-save")));
+        var executor = new FakeExecutor();
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.2d, 0.9d, "Not visible yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.95d, 0.9d, "Visible now.", WasEvaluated: true));
+        var harness = new Harness(planner, executor, judge: judge);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, planner.Calls);
+        Assert.Single(executor.Executed);
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[step]", StringComparison.Ordinal) &&
+                    line.Contains("repeat click_element btn-save", StringComparison.Ordinal));
     }
 
     [Fact]

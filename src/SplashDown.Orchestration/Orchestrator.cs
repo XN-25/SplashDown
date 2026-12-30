@@ -5266,9 +5266,11 @@ public sealed class Orchestrator : IOrchestrator
         var restHadFailure = false;
         var restAnyVerifiedSuccess = false;
         var milestoneFrames = new List<JudgeEvidenceFrame>();
-        // Repeat detection still matches the exact "{action} {target}"
-        // signature in `history`; the Judge gets the richer entries.
+        // Repeat detection matches the normalized action signature (including
+        // key combo keys, scroll direction/coords, and click coords) in
+        // `history`; the Judge gets the richer entries.
         var judgeHistory = new List<string>(history);
+        string? lastActionSignature = null;
 
         void RememberRestMilestone(IntPtr oldHwnd, IntPtr newHwnd, CapturedFrame? frame)
         {
@@ -5663,8 +5665,12 @@ public sealed class Orchestrator : IOrchestrator
                         $"elements={batchGroundings?.Count ?? 0} batch-step={index + 1}");
                 }
 
-                var signature = $"{intent.ActionType} {intent.Target}";
-                if (history.Contains(signature, StringComparer.OrdinalIgnoreCase))
+                var signature = BuildRestHistorySignature(intent);
+                var consecutiveOnly = IsConsecutiveOnlyRestRepeat(intent);
+                var isRepeat = consecutiveOnly
+                    ? string.Equals(signature, lastActionSignature, StringComparison.OrdinalIgnoreCase)
+                    : history.Contains(signature, StringComparer.OrdinalIgnoreCase);
+                if (isRepeat)
                 {
                     // The model repeated a completed action: the previous step
                     // already succeeded, so treat the goal as finished unless
@@ -5883,6 +5889,7 @@ public sealed class Orchestrator : IOrchestrator
                 }
 
                 history.Add(signature);
+                lastActionSignature = signature;
                 judgeHistory.Add(
                     DescribeHistoryEntry(intent, receipt, batchFrame, batchGroundings));
                 executed++;
@@ -6045,7 +6052,7 @@ public sealed class Orchestrator : IOrchestrator
             }
 
             RecordReceipt(receipt);
-            history.Add($"{intent.ActionType} {intent.Target}");
+            history.Add(BuildRestHistorySignature(intent));
             if (receipt.Status != ActionStatus.Success || !receipt.Verified)
             {
                 _runLog?.Log(
@@ -6609,6 +6616,84 @@ public sealed class Orchestrator : IOrchestrator
         var target = intent.Target?.Trim();
         return !string.IsNullOrEmpty(target) &&
                target.StartsWith("view_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BuildRestHistorySignature(ActionIntent intent)
+    {
+        var baseSignature = $"{intent.ActionType} {intent.Target}";
+        var action = intent.ActionType?.Trim().ToLowerInvariant();
+        if (action is null)
+        {
+            return baseSignature;
+        }
+
+        var parameters = intent.Parameters ?? new Dictionary<string, string>();
+        if (action == "key_combo")
+        {
+            var rawKeys = GetParameter(parameters, "keys");
+            if (string.IsNullOrWhiteSpace(rawKeys))
+            {
+                return baseSignature;
+            }
+
+            var keys = rawKeys
+                .Replace(" ", string.Empty, StringComparison.Ordinal)
+                .ToLowerInvariant();
+            return $"{baseSignature} {keys}";
+        }
+
+        if (action is not ("scroll" or "click_coords" or "vision_click"))
+        {
+            return baseSignature;
+        }
+
+        var details = new List<string>();
+        if (action == "scroll")
+        {
+            var direction = GetParameter(parameters, "direction")?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(direction))
+            {
+                details.Add(direction);
+            }
+        }
+
+        var coordinates = FormatRestCoordinates(parameters);
+        if (coordinates is not null)
+        {
+            details.Add(coordinates);
+        }
+
+        return details.Count == 0
+            ? baseSignature
+            : $"{baseSignature} {string.Join(' ', details)}";
+    }
+
+    private static string? FormatRestCoordinates(IDictionary<string, string> parameters)
+    {
+        if (!double.TryParse(
+                GetParameter(parameters, "x"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var x) ||
+            !double.TryParse(
+                GetParameter(parameters, "y"),
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var y))
+        {
+            return null;
+        }
+
+        var roundedX = Math.Round(x, 3).ToString("F3", CultureInfo.InvariantCulture);
+        var roundedY = Math.Round(y, 3).ToString("F3", CultureInfo.InvariantCulture);
+        return $"{roundedX},{roundedY}";
+    }
+
+    private static bool IsConsecutiveOnlyRestRepeat(ActionIntent intent)
+    {
+        var action = intent.ActionType?.Trim();
+        return string.Equals(action, "key_combo", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(action, "scroll", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? GetParameter(IDictionary<string, string> parameters, string key)
