@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-045 - focus and retarget newly launched windows and stabilize native Ctrl+V paste timing
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1241/1241 passed across 8 test projects)
+- Phase: S-047 - write BOM-free latest.json, strip manifest BOM in UpdateService, and bump to 2.0.1
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1246/1246 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: flat top with 12px concave top ears seamlessly joined to a 22px rounded-bottom notch, local theme fills shared by body and ears (Dark obsidian `#EE111317`, Light frosted `#F2F5F7FA`), borderless single silhouette with soft outer shadow, and no bottom accent line (the separate in-pill running progress track is preserved). The notch and ears sit flush at `workArea.Y` with zero top padding, client-top verification/nudging in `PositionWindow`, and a queued post-show alignment pass; expand/contract uses a GPU-only 9-slice backdrop + content cross-fade/clip with symmetric ear slide, and the HWND moves/resizes at most once per transition with `SetWindowPos`/`SWP_NOCOPYBITS`. No status dot; status conveyed by text color only.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-045 restores, focuses, and retargets directly to newly detected launch windows: `WaitForLaunchedWindowAsync` returns `(bool Appeared, IntPtr LaunchedHwnd)` and calls `EnsureForeground` on the found HWND (restoring minimized Word), `WaitForPostActionSettleAsync` returns `(string? SettleFailure, IntPtr LaunchedHwnd)`, and `ProcessIntentAsync` passes `launchedHwnd` to `CaptureTargetWindow(launchedHwnd)` plus `EnsureForeground` in the post-action retarget check. `Win32InputSimulator.KeyCombo` pauses 15ms after pressing a modifier key down (Shift/Ctrl/Alt/Win) and 15ms after releasing non-modifier keys before releasing modifiers in native keyboard mode, with `internal static bool IsModifierVirtualKey(ushort vk)`; injected offline test senders do not sleep. `Invokers.cs` Type/DocInsert pauses 50ms after clicking before Ctrl+A/Paste. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
+- S-047 writes BOM-free `SHA256SUMS.txt` and `latest.json` in `scripts/publish.ps1` via `[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))` instead of `Set-Content -Encoding UTF8` (PowerShell AST `ParseFile` validates with 0 syntax errors); `UpdateService.CheckForUpdateAsync` strips a leading UTF-8 BOM (`\uFEFF`) from manifest text before `JsonDocument.Parse`; added offline test `CheckForUpdateAsync_ParsesManifestWithUtf8Bom`. Version bumped `2.0.0` -> `2.0.1` in `SplashDown.App.csproj`, `HudWindow.xaml`, and `scripts/SplashDown.iss`. No new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -115,6 +116,33 @@ public class UpdateServiceTests : IDisposable
             "0.2.0",
             "https://github.com/XN-25/SplashDown/releases/download/v0.2.0/SplashDown-v0.2.0-win-x64.zip",
             hash);
+        var service = new UpdateService(
+            (_, _) => Task.FromResult(bytes),
+            new Version(0, 1, 0));
+
+        var result = await service.CheckForUpdateAsync(
+            "https://github.com/XN-25/SplashDown/releases/latest/download/latest.json",
+            CancellationToken.None);
+
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.NotNull(result.Manifest);
+        Assert.Equal("0.2.0", result.Manifest!.Version);
+        Assert.Equal(hash, result.Manifest.Sha256);
+    }
+
+    [Fact]
+    public async Task CheckForUpdateAsync_ParsesManifestWithUtf8Bom()
+    {
+        var hash = ValidHash();
+        var json =
+            "{" +
+            $"\"version\":\"0.2.0\"," +
+            $"\"downloadUrl\":\"https://github.com/XN-25/SplashDown/releases/download/v0.2.0/SplashDown-v0.2.0-win-x64.zip\"," +
+            $"\"sha256\":\"{hash}\"," +
+            $"\"notes\":\"Release notes\"" +
+            "}";
+        var bom = Encoding.UTF8.GetPreamble(); // 0xEF, 0xBB, 0xBF
+        var bytes = bom.Concat(Encoding.UTF8.GetBytes(json)).ToArray();
         var service = new UpdateService(
             (_, _) => Task.FromResult(bytes),
             new Version(0, 1, 0));

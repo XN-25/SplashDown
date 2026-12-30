@@ -7390,7 +7390,7 @@ public sealed class Orchestrator : IOrchestrator
             await Task.Delay(slice, ct).ConfigureAwait(false);
             elapsed += slice;
 
-            if (TryFindPaintedLaunchedWindow(snapshot, expectedProcess, out var window))
+            if (TryFindPaintedLaunchedWindow(snapshot, expectedProcess, out var window) && window is not null)
             {
                 // Restore minimized windows (e.g. Word) and bring the newly
                 // launched app to the foreground before the paint settle delay.
@@ -7398,7 +7398,7 @@ public sealed class Orchestrator : IOrchestrator
                 {
                     try
                     {
-                        focuser.EnsureForeground(window!.Hwnd);
+                        focuser.EnsureForeground(window.Hwnd);
                     }
                     catch
                     {
@@ -7408,7 +7408,7 @@ public sealed class Orchestrator : IOrchestrator
 
                 _runLog?.Log(
                     "settle",
-                    $"launch-window detected hwnd=0x{window!.Hwnd.ToInt64():X} " +
+                    $"launch-window detected hwnd=0x{window.Hwnd.ToInt64():X} " +
                     $"waited={elapsed.TotalMilliseconds:0}ms action={intent.ActionType}");
                 return (true, window.Hwnd);
             }

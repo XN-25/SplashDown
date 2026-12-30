@@ -127,7 +127,8 @@ public sealed class UpdateService
         string notes;
         try
         {
-            using var document = JsonDocument.Parse(Encoding.UTF8.GetString(json));
+            var manifestText = Encoding.UTF8.GetString(json).TrimStart('\uFEFF');
+            using var document = JsonDocument.Parse(manifestText);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !TryGetStringProperty(root, "version", out versionText) ||

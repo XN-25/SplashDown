@@ -89,7 +89,8 @@ if ($setupExePath) {
 }
 
 $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
-Set-Content -Path $sumsPath -Value ($checksumLines -join "`r`n") -Encoding UTF8
+$sumsText = ($checksumLines -join "`r`n") + "`n"
+[System.IO.File]::WriteAllText($sumsPath, $sumsText, (New-Object System.Text.UTF8Encoding($false)))
 
 $baseTrimmed = $DownloadBaseUrl.TrimEnd('/')
 $manifest = [ordered]@{
@@ -99,7 +100,8 @@ $manifest = [ordered]@{
     notes       = "SplashDown v$Version release"
 }
 $manifestPath = Join-Path $distDir "latest.json"
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ""
 Write-Host "Release artifacts ready:" -ForegroundColor Green
