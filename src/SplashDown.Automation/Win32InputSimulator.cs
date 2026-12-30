@@ -18,6 +18,8 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
     private const uint KeyEventExtendedKey = 0x0001;
     private const uint KeyEventKeyUp = 0x0002;
     private const uint KeyEventUnicode = 0x0004;
+    private const uint MapVkToVsc = 0;
+    private const int NativeKeyHoldMs = 25;
 
     private static readonly IReadOnlyDictionary<string, ushort> VirtualKeys = BuildVirtualKeyMap();
     private static readonly HashSet<ushort> ExtendedVirtualKeys =
@@ -39,6 +41,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
     private readonly Action _mouseButtonUp;
     private readonly Action<uint, uint> _sendMouseInput;
     private readonly Action<ushort, uint> _sendKeyboardInput;
+    private readonly bool _isNativeKeyboard;
 
     public Win32InputSimulator()
         : base(new Win32Clipboard())
@@ -48,6 +51,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
         _sendMouseInput = SendMouseInput;
         _sendKeyboardInput = SendKeyboardInput;
+        _isNativeKeyboard = true;
     }
 
     public Win32InputSimulator(IClipboard clipboard)
@@ -58,6 +62,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         _mouseButtonUp = () => SendMouseInput(MouseEventLeftUp, 0);
         _sendMouseInput = SendMouseInput;
         _sendKeyboardInput = SendKeyboardInput;
+        _isNativeKeyboard = true;
     }
 
     internal Win32InputSimulator(
@@ -74,6 +79,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         _mouseButtonUp = mouseButtonUp ?? throw new ArgumentNullException(nameof(mouseButtonUp));
         _sendMouseInput = sendMouseInput ?? throw new ArgumentNullException(nameof(sendMouseInput));
         _sendKeyboardInput = sendKeyboardInput ?? SendKeyboardInput;
+        _isNativeKeyboard = sendKeyboardInput is null;
     }
 
     /// <summary>
@@ -198,6 +204,12 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
             pressed.Add(virtualKey);
         }
 
+        if (pressed.Count > 0 && _isNativeKeyboard)
+        {
+            // Frame-polled apps/games need a brief key-down window to see the tap.
+            Thread.Sleep(NativeKeyHoldMs);
+        }
+
         for (var i = pressed.Count - 1; i >= 0; i--)
         {
             _sendKeyboardInput(pressed[i], BuildKeyFlags(pressed[i], KeyEventKeyUp));
@@ -209,6 +221,11 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
         return ExtendedVirtualKeys.Contains(virtualKey)
             ? baseFlags | KeyEventExtendedKey
             : baseFlags;
+    }
+
+    internal static ushort ResolveScanCode(ushort virtualKey)
+    {
+        return (ushort)MapVirtualKeyW(virtualKey, MapVkToVsc);
     }
 
     protected override void MovePointer(Point point)
@@ -272,6 +289,7 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
                 Keyboard = new KEYBDINPUT
                 {
                     VirtualKey = virtualKey,
+                    ScanCode = ResolveScanCode(virtualKey),
                     Flags = flags
                 }
             }
@@ -346,6 +364,9 @@ public sealed class Win32InputSimulator : InputSimulatorBase, ITargetFocuser
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

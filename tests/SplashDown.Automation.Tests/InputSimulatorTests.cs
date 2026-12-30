@@ -360,6 +360,29 @@ public class InputSimulatorTests
         Assert.Equal(0x0002u, Win32InputSimulator.BuildKeyFlags(0x11, 0x0002u));
     }
 
+    [Theory]
+    [InlineData("up", 0x26)]
+    [InlineData("down", 0x28)]
+    [InlineData("left", 0x25)]
+    [InlineData("right", 0x27)]
+    [InlineData("home", 0x24)]
+    [InlineData("end", 0x23)]
+    [InlineData("pageup", 0x21)]
+    [InlineData("pagedown", 0x22)]
+    [InlineData("insert", 0x2D)]
+    [InlineData("delete", 0x2E)]
+    [InlineData("enter", 0x0D)]
+    public void Win32InputSimulator_ResolveScanCode_ReturnsNonZeroForArrowNavAndEnterKeys(
+        string key,
+        int virtualKey)
+    {
+        _ = key;
+
+        var scanCode = Win32InputSimulator.ResolveScanCode((ushort)virtualKey);
+
+        Assert.NotEqual((ushort)0, scanCode);
+    }
+
     private static Win32InputSimulator CreateKeyboardSimulator(
         List<(ushort VirtualKey, uint Flags)> events)
     {
