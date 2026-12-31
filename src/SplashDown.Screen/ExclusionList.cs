@@ -58,7 +58,35 @@ public sealed class ExclusionList
         "taskmgr"
     ];
 
-    public IReadOnlyList<string> DefaultTitleMarkers { get; } = ["SplashDown"];
+    public IReadOnlyList<string> DefaultTitleMarkers { get; } =
+    [
+        "SplashDown HUD",
+        "SplashDown Settings",
+        "SplashDown Start Guide",
+        "SplashDown Setup"
+    ];
+
+    /// <summary>
+    /// Common application processes (browsers, document/office apps) that must
+    /// NEVER be excluded by default title markers, even if their window title
+    /// happens to mention "SplashDown" (for example a browser viewing
+    /// github.com/XN-25/SplashDown or Word editing a SplashDown document).
+    /// Custom title markers added by the user still apply to these processes.
+    /// </summary>
+    public IReadOnlyList<string> DefaultNonExcludedProcesses { get; } =
+    [
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc",
+        "winword",
+        "notepad",
+        "excel",
+        "powerpnt"
+    ];
 
     public static ExclusionList Default => new();
 
@@ -87,7 +115,11 @@ public sealed class ExclusionList
     public bool IsExcluded(CapturedWindow window)
     {
         ArgumentNullException.ThrowIfNull(window);
-        return IsExcludedProcess(window.ProcessName) || IsExcludedTitle(window.Title);
+        if (IsExcludedProcess(window.ProcessName))
+        {
+            return true;
+        }
+        return IsExcludedTitle(window.Title, window.ProcessName);
     }
 
     public bool IsExcludedProcess(string? processName)
@@ -104,7 +136,7 @@ public sealed class ExclusionList
         }
     }
 
-    public bool IsExcludedTitle(string? title)
+    public bool IsExcludedTitle(string? title, string? processName = null)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -117,12 +149,32 @@ public sealed class ExclusionList
             {
                 if (title.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 {
+                    // Non-excluded processes (browsers, docs) are never
+                    // excluded by default title markers only. Custom title
+                    // markers added by the user still apply.
+                    if (processName is not null &&
+                        IsNonExcludedProcess(processName) &&
+                        DefaultTitleMarkers.Contains(marker))
+                    {
+                        continue;
+                    }
                     return true;
                 }
             }
         }
 
         return false;
+    }
+
+    private bool IsNonExcludedProcess(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        var normalized = NormalizeProcessName(processName);
+        return DefaultNonExcludedProcesses.Contains(normalized);
     }
 
     /// <summary>

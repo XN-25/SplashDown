@@ -102,7 +102,7 @@ public static class SplashDownLiveTools
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands. " +
             "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel. " +
-            "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
+            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
     }
 
     public static IReadOnlyList<LiveFunctionDeclaration> CreateHybridTools()

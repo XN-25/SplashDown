@@ -663,7 +663,7 @@ public class ProviderAdapterTests
         };
         const string mapHeader = "UI element map: id|name|controlType|x,y,w,h";
         const string searchTip =
-            "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
+            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
 
         var qwenTransport = new RecordingTransport(
             TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
@@ -676,7 +676,7 @@ public class ProviderAdapterTests
             .GetProperty("messages")[0]
             .GetProperty("content")
             .GetString()!;
-        Assert.InRange(system.Length, 1000, 1600);
+        Assert.InRange(system.Length, 1000, 2000);
         Assert.Contains("Allowed actionType values:", system, StringComparison.Ordinal);
         Assert.Contains("open_url", system, StringComparison.Ordinal);
         Assert.Contains("Achieved/unable", system, StringComparison.Ordinal);

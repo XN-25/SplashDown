@@ -35,8 +35,7 @@ public sealed class GroqProviderAdapter : OpenAiCompatibleAdapterBase
         "unless asked or redirect there. Search URLs: max 2 opens/8s, then read/scroll/click result. " +
         "Quiz/test/exam end/submit (End Quiz,End Test,End Exam,Finish Attempt,Submit Quiz/Test/Exam) " +
         "needs confirmation; never click unless asked. " +
-        "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, " +
-        "the site's or app's built-in search bar, or scrolling down to bring it into view.";
+        "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
 
     private readonly string _model;
 
