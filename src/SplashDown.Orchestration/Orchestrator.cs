@@ -44,6 +44,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly IFileLookup _fileLookup;
+    private readonly IFileAgent? _fileAgent;
     private readonly IUiElementFinder? _uiElementFinder;
     private readonly IShortcutCatalog? _shortcutCatalog;
     private readonly Func<(string Name, string ControlType)?>? _focusedControlReader;
@@ -170,6 +171,7 @@ public sealed class Orchestrator : IOrchestrator
         TimeSpan? launchPaintSettleDelay = null,
         Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>>? judgeTiebreaker = null,
         IFileLookup? fileLookup = null,
+        IFileAgent? fileAgent = null,
         TimeSpan? turnStallTimeout = null,
         IUiElementFinder? uiElementFinder = null,
         IShortcutCatalog? shortcutCatalog = null,
@@ -198,6 +200,7 @@ public sealed class Orchestrator : IOrchestrator
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _delayAsync = delayAsync ?? ((delay, token) => Task.Delay(delay, token));
         _fileLookup = fileLookup ?? new LocalFileLookup();
+        _fileAgent = fileAgent;
         _uiElementFinder = uiElementFinder;
         _shortcutCatalog = shortcutCatalog;
         _focusedControlReader = focusedControlReader;
@@ -3834,6 +3837,77 @@ public sealed class Orchestrator : IOrchestrator
                                             }).ToArray()
                                         })],
                                         ct).ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.FileAgent:
+                                {
+                                    if (_fileAgent is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "file_agent is not available."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    lastTurnProgressUtc = _utcNow();
+                                    var fileResult = await _fileAgent.RunAsync(action.Text ?? string.Empty, ct)
+                                        .ConfigureAwait(false);
+                                    _runLog?.Log(
+                                        "file-agent",
+                                        $"ok={fileResult.Ok} executed={fileResult.Executed.Count} opened={fileResult.OpenedPaths.Count}");
+
+                                    var historyEntry = $"file_agent: {fileResult.Summary}";
+                                    history.Add(historyEntry);
+
+                                    if (fileResult.OpenedPaths.Count > 0)
+                                    {
+                                        try
+                                        {
+                                            await Task.Delay(TimeSpan.FromMilliseconds(500), ct)
+                                                .ConfigureAwait(false);
+                                            var (openedFrame, openedHwnd) = CaptureTargetWindow(IntPtr.Zero);
+                                            if (openedHwnd != IntPtr.Zero)
+                                            {
+                                                RetargetContextTo(openedHwnd);
+                                            }
+                                        }
+                                        catch
+                                        {
+                                            // Best-effort retarget; don't fail the tool response.
+                                        }
+                                    }
+
+                                    if (fileResult.Ok)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = true,
+                                                summary = fileResult.Summary,
+                                                executed = fileResult.Executed.ToArray(),
+                                                openedPaths = fileResult.OpenedPaths.ToArray(),
+                                                workingNotes = workingNotes.ToArray(),
+                                                completedSteps = history.TakeLast(10).ToArray()
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = fileResult.Error ?? "file_agent failed.",
+                                                summary = fileResult.Summary,
+                                                executed = fileResult.Executed.ToArray()
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                    }
                                     break;
                                 }
 
@@ -8967,6 +9041,19 @@ public sealed class Orchestrator : IOrchestrator
 
         var text = goal.Trim();
         if (IsPureGreetingOrQuestion(text))
+        {
+            return true;
+        }
+
+        // File/folder/plain-text commands can start without a visible window
+        // because the file_agent specialist handles them off-screen.
+        var lower = text.ToLowerInvariant();
+        if (lower.Contains("folder") || lower.Contains("directory") ||
+            lower.Contains("move ") || lower.Contains("rename ") ||
+            lower.Contains(".txt") || lower.Contains(".md") ||
+            lower.Contains(".csv") || lower.Contains("downloads") ||
+            lower.Contains("documents") || lower.Contains("desktop") ||
+            lower.Contains("pictures"))
         {
             return true;
         }

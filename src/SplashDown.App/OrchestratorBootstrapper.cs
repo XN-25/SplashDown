@@ -450,6 +450,19 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             backgroundDiscovery: true);
 
         var audioPlayer = new Audio.Win32AudioPlayer();
+
+        var fileAgentTransport = transport ?? new HttpCloudTransport(httpClient, diagnostics);
+        var fileAgentPlanner = new GroqFileAgentClient(
+            fileAgentTransport,
+            ProviderConfig.Default.Get("groq") with { Model = "openai/gpt-oss-120b" },
+            new ProviderScopedSecretStore(secrets, AiProviderCatalog.Groq),
+            diagnostics);
+        var fileAgent = new FileAgentService(
+            fileAgentPlanner,
+            new DefaultProcessLauncher(),
+            null,
+            diagnostics);
+
         var orchestrator = new Orchestrator(
             hud,
             grounding,
@@ -486,7 +499,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             judgeTiebreaker: judgeTiebreaker,
             uiElementFinder: uiElementFinder,
             shortcutCatalog: shortcutCatalog,
-            focusedControlReader: uiaTextReader.ReadFocusedControl);
+            focusedControlReader: uiaTextReader.ReadFocusedControl,
+            fileAgent: fileAgent);
         hudWindow.VoiceAudioSubmitted += pcm => orchestrator.SubmitVoiceAudio(pcm);
 
         return new OrchestratorBootstrapper(

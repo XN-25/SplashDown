@@ -391,7 +391,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(18, tools.Count);
+        Assert.Equal(19, tools.Count);
         Assert.StartsWith("SILENT SPEED MODE:", SplashDownLiveTools.BuildHybridSystemInstruction());
         Assert.Equal(
             new[]
@@ -399,7 +399,7 @@ public class SplashDownLiveToolsTests
                 "click", "type", "hover", "scroll", "key", "wait", "find_ui",
                 "focus_window", "open_url", "open_file", "save_note",
                 "system_power", "consult_planner", "done", "cannot_do",
-                "drag", "launch_app", "find_files"
+                "drag", "launch_app", "find_files", "file_agent"
             }.OrderBy(name => name, StringComparer.Ordinal),
             tools.Select(tool => tool.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.Contains(tools, tool => tool.Name == "click");
