@@ -107,35 +107,7 @@ public sealed class FileAgentService : IFileAgent
         var lower = task.ToLowerInvariant();
         var lines = new List<string>();
 
-        foreach (var rootName in AllowedRootNames)
-        {
-            if (lower.Contains(rootName))
-            {
-                var path = _folderResolver(rootName);
-                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
-                {
-                    lines.Add($"Root [{rootName}]: {path}");
-                    // Add compact listing
-                    try
-                    {
-                        var entries = Directory.GetFileSystemEntries(path)
-                            .Take(80)
-                            .Select(e => Path.GetFileName(e))
-                            .ToArray();
-                        if (entries.Length > 0)
-                        {
-                            lines.Add($"  Contents: {string.Join(", ", entries)}");
-                        }
-                    }
-                    catch
-                    {
-                        // Skip unreadable roots
-                    }
-                }
-            }
-        }
-
-        // Look for subfolder tokens like sd_files
+        // First: inspect any subfolder mentioned in task (e.g. sd_files inside Downloads)
         foreach (var rootName in AllowedRootNames)
         {
             var rootPath = _folderResolver(rootName);
@@ -144,11 +116,10 @@ public sealed class FileAgentService : IFileAgent
                 continue;
             }
 
-            // Check for subfolders mentioned in task
             foreach (var dir in Directory.GetDirectories(rootPath))
             {
                 var dirName = Path.GetFileName(dir);
-                if (lower.Contains(dirName.ToLowerInvariant()) && !lines.Any(l => l.Contains(dir)))
+                if (lower.Contains(dirName.ToLowerInvariant()))
                 {
                     lines.Add($"Subfolder [{dirName}]: {dir}");
                     try
@@ -163,6 +134,51 @@ public sealed class FileAgentService : IFileAgent
                         }
                     }
                     catch { }
+                }
+            }
+        }
+
+        // Then: root-level scan with subdirs first, skip noise files
+        foreach (var rootName in AllowedRootNames)
+        {
+            if (lower.Contains(rootName))
+            {
+                var path = _folderResolver(rootName);
+                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                {
+                    lines.Add($"Root [{rootName}]: {path}");
+                    try
+                    {
+                        var dirs = Directory.GetDirectories(path)
+                            .Select(d => $"[D] {Path.GetFileName(d)}")
+                            .ToList();
+                        var files = Directory.GetFiles(path)
+                            .Where(f =>
+                            {
+                                var ext = Path.GetExtension(f);
+                                if (lower.Contains(".dll") || lower.Contains("dll"))
+                                {
+                                    return true;
+                                }
+                                return !string.Equals(ext, ".dll", StringComparison.OrdinalIgnoreCase) &&
+                                       !string.Equals(ext, ".winmd", StringComparison.OrdinalIgnoreCase) &&
+                                       !string.Equals(ext, ".pri", StringComparison.OrdinalIgnoreCase) &&
+                                       !string.Equals(ext, ".mui", StringComparison.OrdinalIgnoreCase);
+                            })
+                            .Select(f => $"[F] {Path.GetFileName(f)}")
+                            .Take(60 - dirs.Count)
+                            .ToList();
+
+                        var entries = dirs.Concat(files).Take(60).ToArray();
+                        if (entries.Length > 0)
+                        {
+                            lines.Add($"  Contents: {string.Join(", ", entries)}");
+                        }
+                    }
+                    catch
+                    {
+                        // Skip unreadable roots
+                    }
                 }
             }
         }

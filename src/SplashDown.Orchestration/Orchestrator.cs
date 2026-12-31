@@ -1602,6 +1602,8 @@ public sealed class Orchestrator : IOrchestrator
             var actionAttempts = 0;
             var lastActionFailed = false;
             var anyActionVerified = false;
+            var fileAgentVerified = false;
+            var fileAgentOpenedWindow = false;
             // Hard goals get a tighter budget before the Doer takes over.
             var maxConsecutiveFailures = difficulty == TaskDifficulty.Hard
                 ? 2
@@ -2952,6 +2954,29 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (_judge is not null)
                                     {
+                                        // Pure on-disk file_agent work: skip visual
+                                        // Judge when no window was opened, since
+                                        // disk changes happened off-screen.
+                                        if (fileAgentVerified &&
+                                            !fileAgentOpenedWindow &&
+                                            !GoalRequestsOpenWindow(goal))
+                                        {
+                                            _runLog?.Log(
+                                                "result",
+                                                $"status=live-done reason=file-agent-on-disk actions={actionsTaken} goal=\"{Truncate(goal, 120)}\"");
+                                            var message = string.IsNullOrWhiteSpace(action.Text)
+                                                ? "Done."
+                                                : action.Text.Trim();
+                                            _hudAdapter.ShowResult(message);
+                                            var success = StatusNarrator.For(StatusPhase.Success);
+                                            RaiseStatus(success);
+                                            _hudAdapter.SetIdle(success);
+                                            return new LiveGoalOutcome(
+                                                LiveGoalResult.Completed,
+                                                history,
+                                                targetHwnd);
+                                        }
+
                                         // Empty desktop + pure greeting/question +
                                         // no actions taken: there is nothing to
                                         // verify visually, so complete cleanly
@@ -3854,6 +3879,9 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
+                                    _hudAdapter.SetRunning("Working on files…");
+                                    RaiseStatus(StatusNarrator.For(StatusPhase.Execute));
+
                                     lastTurnProgressUtc = _utcNow();
                                     var fileResult = await _fileAgent.RunAsync(action.Text ?? string.Empty, ct)
                                         .ConfigureAwait(false);
@@ -3863,6 +3891,19 @@ public sealed class Orchestrator : IOrchestrator
 
                                     var historyEntry = $"file_agent: {fileResult.Summary}";
                                     history.Add(historyEntry);
+
+                                    if (fileResult.Ok && fileResult.Executed.Count > 0)
+                                    {
+                                        actionsTaken++;
+                                        anyActionVerified = true;
+                                        consecutiveFailures = 0;
+                                        plainTextNudges = 0;
+                                        fileAgentVerified = true;
+                                    }
+                                    if (fileResult.OpenedPaths.Count > 0)
+                                    {
+                                        fileAgentOpenedWindow = true;
+                                    }
 
                                     if (fileResult.OpenedPaths.Count > 0)
                                     {
@@ -8860,6 +8901,23 @@ public sealed class Orchestrator : IOrchestrator
         return Regex.IsMatch(
             goal,
             @"\b(?:close|exit|quit|shut\s+down)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    /// <summary>
+    /// Returns true when the user's goal explicitly asks to leave a window or
+    /// file visibly open after completion.
+    /// </summary>
+    public static bool GoalRequestsOpenWindow(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(
+            goal,
+            @"\b(?:open|leave\s+open|show|display)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 

@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-052 - add sequential gpt-oss-120b file_agent specialist for vetted file/folder and plain-text tasks
+- Phase: S-052b - fix file_agent action tracking, notch status, clean pre-scan, and add missing S-052 unit tests
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1284/1284 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-052 adds sequential gpt-oss-120b file_agent specialist: `GroqFileAgentClient.cs` (Groq `openai/gpt-oss-120b`, text-only, strict `json_schema`, `max_tokens=768`, `temperature=0`, 18s timeout, omits `tools`/`tool_choice`) and `FileAgentService.cs` (sandboxed executor: list_dir, read_text, create_folder, move with wildcards, rename, write_text, replace_text, open_path; strict path sandbox inside Downloads/Documents/Desktop/Pictures; rejects executables/scripts; no delete op). Added `IFileAgent` and `IFileAgentPlanner` interfaces + `FileAgentResult`/`FileAgentPlan`/`FileAgentOperation` records in Core. Exposed `file_agent(task)` tool in `SplashDownLiveTools` (tool count 18->19), mapped `LiveToolActionKind.FileAgent`, added instruction. Orchestrator: added `IFileAgent? fileAgent` constructor param, `CanStartWithoutWindow` returns true for file/folder/text commands, dispatches `FileAgent` in LiveToolCallEvent (retargets when OpenedPaths non-empty). Bootstrapper wires `GroqFileAgentClient` + `FileAgentService` with `DefaultProcessLauncher`. Build 0 warnings/0 errors; tests 1284/1284 passed across 8 test projects; no new NuGet packages; Live tool count 19; UIElement.cs unchanged.
+- S-052b fixes file_agent action tracking (HUD status "Working on files…", increments actionsTaken/anyActionVerified, resets consecutiveFailures/plainTextNudges), pure on-disk completion without visual Decision 2, and de-noises FileAgentService pre-scan (subdirs first, skip .dll/.winmd/.pri/.mui, cap 60). Build 0 warnings/0 errors; tests 1284/1284 passed across 8 test projects; no new NuGet packages; Live tool count 19; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks
