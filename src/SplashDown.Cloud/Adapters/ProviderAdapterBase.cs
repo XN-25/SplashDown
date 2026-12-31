@@ -33,7 +33,7 @@ public abstract class ProviderAdapterBase : IProviderAdapter, IProviderModel
         "Example: goal \"click the Save button\" with element map [{\"id\":\"btn-save\",\"name\":\"Save\",\"controlType\":\"Button\"}] -> " +
         "{\"intents\":[{\"actionType\":\"click_element\",\"target\":\"btn-save\",\"parameters\":[]}]}. " +
         "After the button is clicked, the next call includes history [\"click_element btn-save\"] and you should return a confirmation like \"Saved.\" " +
-        "If what you're looking for isn't visible yet, you can try Ctrl+F on a website/browser, the site's or app's built-in search bar, or scrolling down to bring it into view.";
+        "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
 
     protected ProviderAdapterBase(
         string providerId,

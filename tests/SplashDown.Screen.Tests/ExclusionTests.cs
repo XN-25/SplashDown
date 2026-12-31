@@ -87,6 +87,19 @@ public class ExclusionTests
     }
 
     [Fact]
+    public void IsExcluded_BrowserOrDocumentViewingSplashDownContent_ReturnsFalse()
+    {
+        var exclusion = new ExclusionList();
+
+        // Browsers viewing SplashDown-related content must NOT be excluded.
+        Assert.False(exclusion.IsExcluded(Window(25, "msedge.exe", "XN-25/SplashDown: Native Windows AI Agent - Microsoft Edge")));
+        Assert.False(exclusion.IsExcluded(Window(26, "chrome.exe", "SplashDown — Native Windows AI Computer-Use Agent - Google Chrome")));
+
+        // Document apps with SplashDown in the title must NOT be excluded.
+        Assert.False(exclusion.IsExcluded(Window(27, "winword.exe", "SplashDown Project Notes.docx - Word")));
+    }
+
+    [Fact]
     public void ExcludedForegroundWindow_IsNeverCaptured_NonExcludedWindowBehindIsChosen()
     {
         var hwndOpenCode = new IntPtr(100);
