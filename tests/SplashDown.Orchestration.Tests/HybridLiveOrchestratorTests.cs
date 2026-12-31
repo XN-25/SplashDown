@@ -5507,6 +5507,118 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_PingPongAlternatingClicks_FourthBlocked()
+    {
+        var executor = new FakeCanvasExecutor();
+        var targetA = new GroundedElement
+        {
+            Id = "btn-a",
+            Name = "Button A",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(100, 100, 80, 30),
+            Source = "uia"
+        };
+        var targetB = new GroundedElement
+        {
+            Id = "btn-b",
+            Name = "Button B",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(200, 100, 80, 30),
+            Source = "uia"
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-a"}"""),
+                    Tool("click_element", """{"target":"btn-b"}"""),
+                    Tool("click_element", """{"target":"btn-a"}"""),
+                    Tool("click_element", """{"target":"btn-b"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            grounding: [targetA, targetB]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("toggle between buttons");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // First 3 alternating clicks executed; 4th blocked by ping-pong guard.
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.Equal(4, harness.Live.ToolResponses.Count);
+        var blocked = JsonSerializer.Serialize(harness.Live.ToolResponses[3][0].Response);
+        Assert.Contains("\"ok\":false", blocked, StringComparison.Ordinal);
+        Assert.Contains("\"repeated\":true", blocked, StringComparison.Ordinal);
+        Assert.Contains(
+            "alternating between the same two actions without progress",
+            blocked,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ThreeNoVisibleChangeActions_InjectsUnblockNote()
+    {
+        var executor = new FakeCanvasExecutor();
+        var targetA = new GroundedElement
+        {
+            Id = "btn-a",
+            Name = "Button A",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(100, 100, 80, 30),
+            Source = "uia"
+        };
+        var targetB = new GroundedElement
+        {
+            Id = "btn-b",
+            Name = "Button B",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(200, 100, 80, 30),
+            Source = "uia"
+        };
+        var targetC = new GroundedElement
+        {
+            Id = "btn-c",
+            Name = "Button C",
+            ControlType = "ControlType.Button",
+            BoundingBox = TestData.Box(300, 100, 80, 30),
+            Source = "uia"
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-a"}"""),
+                    Tool("click_element", """{"target":"btn-b"}"""),
+                    Tool("click_element", """{"target":"btn-c"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            grounding: [targetA, targetB, targetC],
+            verification: new VerificationResult(
+                false,
+                "No visible change (0.00% <= floor 0.05%) and no UIA post-condition matched."));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click three different buttons");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // All 3 actions attempted; 3rd response carries the no-visible-change note.
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        var third = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains(
+            "Three actions in a row produced no visible screen change",
+            third,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task LiveGoal_PureTypeDoesNotPressEnterButClicksStillRefreshGrounding()
     {
         static async Task<int> RunAsync(string tool, string args)

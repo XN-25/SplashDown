@@ -102,7 +102,10 @@ public static class SplashDownLiveTools
             "Call done(summary) ONLY after visually confirming the final result on the latest screenshot and updated tags; otherwise take the next tool step or call cannot_do(reason) if it is impossible or unsafe. " +
             "Never emit shell scripts or raw system commands. " +
             "Only call find_ui when the target is NOT already clearly visible in the numbered tags or you're unsure on a crowded screen — if it's already visible, act directly without calling find_ui. When you do need it, pass 2–5 short keywords at once in find_ui(queries=[...]) so accessibility names, tooltips, and screenshot OCR are searched in parallel. " +
-            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
+            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target. " +
+            "Modal/menu first: if a blocking popup or error dialog (OK/Cancel) or an open dropdown/file menu is visible, click its button or press esc to clear it before clicking tabs or editors underneath. " +
+            "Browser <select> dropdowns: to pick an option from a webpage dropdown (ComboBox / <select>) when popup items aren't clickable tags, click the dropdown once, then type the option text with press_enter=true (or use down arrow + enter). " +
+            "Replace shortcut: in Notepad and editors, use ctrl+h for Find &amp; Replace (never ctrl+r).";
     }
 
     public static IReadOnlyList<LiveFunctionDeclaration> CreateHybridTools()

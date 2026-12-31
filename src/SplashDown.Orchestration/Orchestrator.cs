@@ -88,6 +88,8 @@ public sealed class Orchestrator : IOrchestrator
         "That tab is already active/selected. Do NOT click it again — interact with controls inside the page or call wait(2) if loading.";
     private const string LiveRepeatedClickError =
         "You already clicked that exact control twice in a row. Stop clicking it — pick a different control, call wait(2) if the page is loading, or call done(summary) if finished.";
+    private const string LivePingPongBlockedError =
+        "You are alternating between the same two actions without progress. Stop repeating — dismiss any open popup/menu first (click OK or press Esc), or use find_ui / Ctrl+F / a different control.";
     private const int SearchThrottleMaxOpens = 2;
     private const int SearchThrottleWindowSeconds = 8;
     private const int SameHostThrottleWindowSeconds = 60;
@@ -1614,6 +1616,13 @@ public sealed class Orchestrator : IOrchestrator
             var lastActionStrategyHint = string.Empty;
             var turns = 0;
             var events = 0;
+            // Ping-pong (A->B->A->B) guard: track last 4 executed click/key
+            // action signatures to detect alternating cycles without progress.
+            var recentActionSignatures = new List<string>(4);
+            // No-visible-change guard: count consecutive Success+!Verified
+            // actions whose error is "No visible change". Reset on verified
+            // true or context-switching/wait actions.
+            var consecutiveNoVisibleChange = 0;
 
             void ResetRepeatClick()
             {
@@ -1622,6 +1631,7 @@ public sealed class Orchestrator : IOrchestrator
                 lastClickPixelX = 0d;
                 lastClickPixelY = 0d;
                 repeatClickCount = 0;
+                recentActionSignatures.Clear();
             }
 
             bool IsRepeatClickBlocked(ActionIntent intent)
@@ -1657,6 +1667,80 @@ public sealed class Orchestrator : IOrchestrator
                 lastClickPixelX = pixelX;
                 lastClickPixelY = pixelY;
                 return same && repeatClickCount > MaxConsecutiveIdenticalClicks;
+            }
+
+            string GetActionSignature(ActionIntent intent)
+            {
+                var action = intent.ActionType?.Trim().ToLowerInvariant() ?? string.Empty;
+                if (action is "click_element" or "click_coords" or "vision_click")
+                {
+                    var target = (intent.Target ?? string.Empty).Trim();
+                    if (target.Length > 0)
+                    {
+                        return $"click:{target}";
+                    }
+                    var parameters = intent.Parameters ?? new Dictionary<string, string>();
+                    if (double.TryParse(
+                            GetParameter(parameters, "x"),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out var nx) &&
+                        double.TryParse(
+                            GetParameter(parameters, "y"),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out var ny))
+                    {
+                        return $"click:px:{Math.Floor(nx / 0.15d):0},{Math.Floor(ny / 0.15d):0}";
+                    }
+                    return "click:unknown";
+                }
+
+                if (action == "key_combo")
+                {
+                    var parameters = intent.Parameters ?? new Dictionary<string, string>();
+                    var keys = GetParameter(parameters, "keys") ?? string.Empty;
+                    return $"key:{keys}";
+                }
+
+                if (action == "type_text")
+                {
+                    return "type:text";
+                }
+
+                if (action == "scroll")
+                {
+                    return $"scroll:{intent.Target}";
+                }
+
+                return $"other:{action}";
+            }
+
+            bool IsPingPongBlocked(string signature)
+            {
+                // Need at least 3 previous signatures to form A->B->A with
+                // current=B completing the alternating cycle.
+                if (recentActionSignatures.Count < 3)
+                {
+                    return false;
+                }
+
+                var a = recentActionSignatures[^3];
+                var b = recentActionSignatures[^2];
+                var c = recentActionSignatures[^1];
+
+                return string.Equals(a, c, StringComparison.OrdinalIgnoreCase) &&
+                       !string.Equals(a, b, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(signature, b, StringComparison.OrdinalIgnoreCase);
+            }
+
+            void RecordActionSignature(string signature)
+            {
+                recentActionSignatures.Add(signature);
+                if (recentActionSignatures.Count > 4)
+                {
+                    recentActionSignatures.RemoveAt(0);
+                }
             }
 
             async Task<(bool Achieved, string? MissingReason)> TryTiebreakerAsync(
@@ -1924,6 +2008,16 @@ public sealed class Orchestrator : IOrchestrator
                     if (receipt.Verified)
                     {
                         anyActionVerified = true;
+                        consecutiveNoVisibleChange = 0;
+                    }
+                    else if (receipt.Error is { } err &&
+                             err.Contains("No visible change", StringComparison.OrdinalIgnoreCase))
+                    {
+                        consecutiveNoVisibleChange++;
+                    }
+                    else
+                    {
+                        consecutiveNoVisibleChange = 0;
                     }
 
                     if (IsSystemPower(intent))
@@ -1991,6 +2085,7 @@ public sealed class Orchestrator : IOrchestrator
                             $"from=0x{targetHwnd.ToInt64():X} to=0x{newHwnd.ToInt64():X}");
                         if (IsExplicitContextSwitch(intent))
                         {
+                            consecutiveNoVisibleChange = 0;
                             RetargetContextTo(newHwnd);
                         }
                         else
@@ -2009,6 +2104,7 @@ public sealed class Orchestrator : IOrchestrator
                 var stayedOnSameWindow = afterHwnd != IntPtr.Zero && afterHwnd == preActionHwnd;
                 if (IsExplicitContextSwitch(intent))
                 {
+                    consecutiveNoVisibleChange = 0;
                     RetargetContextTo(afterHwnd);
                 }
                 else
@@ -2186,6 +2282,10 @@ public sealed class Orchestrator : IOrchestrator
                 var note = lastActionHadMajorScreenChange
                     ? "Screen changed significantly — inspect the new state before clicking the same spot again."
                     : "Step recorded; use the fresh screenshot and tags to take the next unfinished step, never repeat a worked action, and call done only when the whole goal is finished.";
+                if (consecutiveNoVisibleChange >= 3)
+                {
+                    note = "Three actions in a row produced no visible screen change — check if a blocking modal popup/menu needs OK or Esc, or use find_ui / Ctrl+F / focus_window to reach the target.";
+                }
                 var response = new Dictionary<string, object?>
                 {
                     ["status"] = receipt.Status.ToString(),
@@ -3466,6 +3566,30 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
+                                    var signature = GetActionSignature(intent);
+                                    if (IsPingPongBlocked(signature))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            "ping-pong blocked cycle");
+                                        await session.SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        repeated = true,
+                                                        error = LivePingPongBlockedError
+                                                    })
+                                            ],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    RecordActionSignature(signature);
+
                                     var result = await RunLiveIntentAsync(
                                             intent,
                                             allowGroundingReuseAfterType: !action.PressEnter)
@@ -3997,6 +4121,30 @@ public sealed class Orchestrator : IOrchestrator
                                             ct).ConfigureAwait(false);
                                         break;
                                     }
+
+                                    var signature = GetActionSignature(clickIntent);
+                                    if (IsPingPongBlocked(signature))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            "ping-pong blocked cycle");
+                                        await session.SendToolResponsesAsync(
+                                            [
+                                                new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        repeated = true,
+                                                        error = LivePingPongBlockedError
+                                                    })
+                                            ],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    RecordActionSignature(signature);
 
                                     var result = await RunLiveIntentAsync(clickIntent)
                                         .ConfigureAwait(false);

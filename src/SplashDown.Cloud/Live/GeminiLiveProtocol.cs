@@ -30,7 +30,8 @@ public static class GeminiLiveProtocol
             ["model"] = model,
             ["generationConfig"] = new JsonObject
             {
-                ["responseModalities"] = JsonSerializer.SerializeToNode(options.ResponseModalities)
+                ["responseModalities"] = JsonSerializer.SerializeToNode(options.ResponseModalities),
+                ["mediaResolution"] = "MEDIA_RESOLUTION_HIGH"
             }
         };
 
@@ -43,6 +44,11 @@ public static class GeminiLiveProtocol
         {
             setup["inputAudioTranscription"] = new JsonObject();
         }
+
+        setup["contextWindowCompression"] = new JsonObject
+        {
+            ["slidingWindow"] = new JsonObject()
+        };
 
         if (!string.IsNullOrWhiteSpace(options.SystemInstruction))
         {

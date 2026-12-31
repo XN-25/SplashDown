@@ -567,6 +567,16 @@ public sealed class SafeCatalog
             return false;
         }
 
+        // Values 1..12 are wheel notches used directly. Values above 12 are
+        // treated as pixel deltas: Win32 wheel input fires in multiples of
+        // WHEEL_DELTA (120), so a model sending pixels (e.g. 500 or 999)
+        // would otherwise blast hundreds of notches past the target. Convert
+        // pixels to notches and clamp to a sane range.
+        if (amount > 12)
+        {
+            amount = Math.Clamp((int)Math.Round(amount / 100.0), 1, 8);
+        }
+
         var hasX = GetParam(intent, "x") is not null;
         var hasY = GetParam(intent, "y") is not null;
         var hasCoords = false;

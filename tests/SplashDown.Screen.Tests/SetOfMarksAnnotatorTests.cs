@@ -479,4 +479,33 @@ public class SetOfMarksAnnotatorTests
         Assert.Equal(blue, rgba[offset + 2]);
         Assert.Equal(alpha, rgba[offset + 3]);
     }
+
+    [Fact]
+    public void SelectTags_DialogActionButtonStaysAboveBackgroundItems_OnCrowdedScreen()
+    {
+        var frame = Frame();
+        // Many background elements that would normally outrank a plain button.
+        var elements = new List<UIElement>
+        {
+            Element("bg1", "Background text", "ControlType.Text", 0, 0, 640, 480),
+            Element("bg2", "Another pane", "ControlType.Pane", 0, 0, 600, 460),
+            Element("bg3", "List item", "ControlType.ListItem", 300, 300, 100, 30),
+            Element("ok", "OK", "ControlType.Button", 10, 10, 80, 30),
+            Element("bg4", "More text", "ControlType.Text", 100, 100, 200, 50)
+        };
+
+        var tags = SetOfMarksAnnotator.SelectTags(frame, elements);
+
+        // The dialog OK button must be in the top tags despite background items.
+        Assert.Contains(tags, tag => tag.Element.Id == "ok");
+        // It should rank ahead of non-dialog background buttons/panes.
+        var tagList = tags.ToList();
+        var okIndex = tagList.FindIndex(tag => tag.Element.Id == "ok");
+        var bgIndex = tagList.FindIndex(tag => tag.Element.Id == "bg3");
+        Assert.True(okIndex >= 0);
+        if (bgIndex >= 0)
+        {
+            Assert.True(okIndex < bgIndex);
+        }
+    }
 }

@@ -443,6 +443,39 @@ public class SafeCatalogTests
         Assert.False(_catalog.TryResolve(intent, out _));
     }
 
+    [Theory]
+    [InlineData("down", "1", 1)]
+    [InlineData("up", "12", 12)]
+    [InlineData("down", "2", 2)]
+    public void TryResolve_Scroll_KeepsSmallAmountsAsNotches(string direction, string amount, int expectedAmount)
+    {
+        var intent = TestData.Intent(
+            "scroll",
+            direction,
+            new Dictionary<string, string> { ["amount"] = amount });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.Equal(expectedAmount, command.Amount);
+    }
+
+    [Theory]
+    [InlineData("down", "200", 2)]
+    [InlineData("up", "500", 5)]
+    [InlineData("down", "999", 8)]
+    [InlineData("up", "1000", 8)]
+    [InlineData("down", "150", 2)]
+    [InlineData("up", "750", 8)]
+    public void TryResolve_Scroll_ConvertsPixelAmountsToNotches(string direction, string amount, int expectedNotches)
+    {
+        var intent = TestData.Intent(
+            "scroll",
+            direction,
+            new Dictionary<string, string> { ["amount"] = amount });
+
+        Assert.True(_catalog.TryResolve(intent, out var command));
+        Assert.Equal(expectedNotches, command.Amount);
+    }
+
     [Fact]
     public void TryResolve_Scroll_WithNormalizedPoint_CarriesCanvasCoords()
     {

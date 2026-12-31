@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-049 - refine title exclusions for SplashDown web/docs, prioritize Ctrl+F, and add multi-keyword search guidance
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1264/1264 passed across 8 test projects)
+- Phase: S-050 - high-res Live vision, scroll unit normalization, ping-pong/stuck guards, and modal/dropdown fixes
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1278/1278 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: flat top with 12px concave top ears seamlessly joined to a 22px rounded-bottom notch, local theme fills shared by body and ears (Dark obsidian `#EE111317`, Light frosted `#F2F5F7FA`), borderless single silhouette with soft outer shadow, and no bottom accent line (the separate in-pill running progress track is preserved). The notch and ears sit flush at `workArea.Y` with zero top padding, client-top verification/nudging in `PositionWindow`, and a queued post-show alignment pass; expand/contract uses a GPU-only 9-slice backdrop + content cross-fade/clip with symmetric ear slide, and the HWND moves/resizes at most once per transition with `SetWindowPos`/`SWP_NOCOPYBITS`. No status dot; status conveyed by text color only.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-049 refines title exclusions (`DefaultTitleMarkers` from `["SplashDown"]` to `["SplashDown HUD", "SplashDown Settings", "SplashDown Start Guide", "SplashDown Setup"]` so only SplashDown's own UI windows match; `DefaultNonExcludedProcesses` added for browsers and docs; `IsExcluded`/`IsExcludedTitle` never exclude browsers/docs by default title markers only, custom markers still apply), replaces the passive Ctrl+F sentence across `BuildHybridSystemInstruction`, `ProviderAdapterBase.SystemInstructions`, and `GroqProviderAdapter.CompactSystemInstructions` with active prioritized guidance ("strongly prefer using Ctrl+F..." + keyword iteration fallback), and updates the `ProviderAdapterTests` searchTip assertion. Version stays 2.0.1. Build 0 warnings/0 errors; tests 1264/1264 passed across 8 test projects; no new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
+- S-050 adds high-res Live vision (`mediaResolution="MEDIA_RESOLUTION_HIGH"` + `contextWindowCompression.slidingWindow` in `GeminiLiveProtocol.BuildSetupMessage`), scroll unit normalization (`SafeCatalog.TryResolve` converts pixel amounts >12 to notches via `Math.Clamp((int)Math.Round(amount/100.0),1,8)`, keeps 1..12 as direct notches, default 3), ping-pong/stuck guards in `Orchestrator.TryRunLiveHybridGoalAsync` (A->B->A->B blocked on 4th step; 3 consecutive no-visible-change actions inject an unblocking note), and modal/dropdown fixes (`SetOfMarksAnnotator` boosts dialog action buttons; system instructions add modal/menu-first, `<select>` dropdown, and `ctrl+h` replace guidance). Build 0 warnings/0 errors; tests 1278/1278 passed across 8 test projects; no new NuGet packages; Live tool count stays 18; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks

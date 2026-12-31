@@ -219,6 +219,17 @@ public static class SetOfMarksAnnotator
                 priority += 15;
             }
 
+            // Dialog action buttons (OK, Close, Yes, No, Cancel, Continue,
+            // Dismiss, Retry, "Don't save") must never be pushed out of the
+            // top tags by background items when a modal/popup is blocking the
+            // screen. Give them an extra boost so they stay visible to the
+            // planner even on crowded frames.
+            if (string.Equals(element.ControlType, "Button", StringComparison.OrdinalIgnoreCase) &&
+                IsDialogActionButton(element.Name))
+            {
+                priority += 20;
+            }
+
             if (newlyAppearedKeys is not null &&
                 newlyAppearedKeys.Count > 0 &&
                 newlyAppearedKeys.Contains(UiElementIdentity.Key(element)))
@@ -985,6 +996,26 @@ public static class SetOfMarksAnnotator
         }
 
         return false;
+    }
+
+    private static bool IsDialogActionButton(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var n = name.Trim();
+        return string.Equals(n, "OK", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Close", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Yes", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "No", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Cancel", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Continue", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Dismiss", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Retry", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Don't save", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(n, "Do not save", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool AllowsGiantWrapper(string? controlType)

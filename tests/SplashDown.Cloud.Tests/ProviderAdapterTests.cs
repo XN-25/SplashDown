@@ -663,7 +663,10 @@ public class ProviderAdapterTests
         };
         const string mapHeader = "UI element map: id|name|controlType|x,y,w,h";
         const string searchTip =
-            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target.";
+            "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target. " +
+            "Modal/menu first: if a blocking popup or error dialog (OK/Cancel) or an open dropdown/file menu is visible, click its button or press esc to clear it before clicking tabs or editors underneath. " +
+            "Browser <select> dropdowns: to pick an option from a webpage dropdown (ComboBox / <select>) when popup items aren't clickable tags, click the dropdown once, then type the option text with press_enter=true (or use down arrow + enter). " +
+            "Replace shortcut: in Notepad and editors, use ctrl+h for Find &amp; Replace (never ctrl+r).";
 
         var qwenTransport = new RecordingTransport(
             TestSupport.OpenAiContentResponse("{\"intents\":[]}"));
@@ -676,7 +679,7 @@ public class ProviderAdapterTests
             .GetProperty("messages")[0]
             .GetProperty("content")
             .GetString()!;
-        Assert.InRange(system.Length, 1000, 2000);
+        Assert.InRange(system.Length, 1000, 3000);
         Assert.Contains("Allowed actionType values:", system, StringComparison.Ordinal);
         Assert.Contains("open_url", system, StringComparison.Ordinal);
         Assert.Contains("Achieved/unable", system, StringComparison.Ordinal);
