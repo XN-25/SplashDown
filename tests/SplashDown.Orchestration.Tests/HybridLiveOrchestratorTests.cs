@@ -1312,6 +1312,105 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_MultiCallBatch_StopsBeforeSecondMutatingAction()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("key_combo", """{"keys":"enter"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save and enter");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // Only the first mutating action executes; second is skipped with skipped=true.
+        Assert.Single(executor.Intents);
+        Assert.Equal("click_element", executor.Intents[0].ActionType);
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        var skipped = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("\"skipped\":true", skipped, StringComparison.Ordinal);
+        Assert.Contains(
+            "Paused batch after first screen-changing action",
+            skipped,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AccidentalWindowCloseDuringNonCloseGoal_DoesNotCompleteAsWindowClosed()
+    {
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [TestData.Frame([1, 2, 3]), null]);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "key_combo")
+                {
+                    provider.Windows.Clear();
+                }
+            });
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: CloseShortcutIntent("alt+f4"),
+            isLivePreferred: false,
+            executor: executor,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("edit and save sd_t1_result.txt");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // alt+f4 during a non-close goal should NOT complete as window-closed success.
+        Assert.DoesNotContain(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=window-closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_CloseNotepad_CompletesAsWindowClosed()
+    {
+        var provider = new FakeWindowProvider(
+            [TestData.Window()],
+            [TestData.Frame([1, 2, 3]), null]);
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "key_combo")
+                {
+                    provider.Windows.Clear();
+                }
+            });
+        var harness = new Harness(
+            Array.Empty<LiveServerEvent?>(),
+            headIntent: CloseShortcutIntent("alt+f4"),
+            isLivePreferred: false,
+            executor: executor,
+            windowProvider: provider);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("close notepad");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        // "close notepad" goal should complete as window-closed success.
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("reason=window-closed", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task LiveGoal_TextCompletionAfterFailedAction_NeverReportsSuccessOrDone()
     {
         var executor = new FakeCanvasExecutor(
@@ -1422,14 +1521,11 @@ public class HybridLiveOrchestratorTests
     {
         var executor = new FakeCanvasExecutor();
         var batch = Enumerable.Range(0, 35)
-            .Select(index => Tool("click_element", $$"""{"target":"btn-save-{{index}}"}"""))
+            .Select(index => (LiveServerEvent)new LiveToolCallEvent(
+                [Tool("click_element", $$"""{"target":"btn-save-{{index}}"}""")]))
+            .Concat([new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])])
             .ToArray();
-        var harness = new Harness(
-            [
-                new LiveToolCallEvent(batch),
-                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")])
-            ],
-            executor: executor);
+        var harness = new Harness(batch, executor: executor);
         var limit = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.StepLimit));
 
         await harness.Orchestrator.StartAsync(CancellationToken.None);
@@ -5403,12 +5499,9 @@ public class HybridLiveOrchestratorTests
         var executor = new FakeCanvasExecutor();
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_element", """{"target":"btn-save"}"""),
-                    Tool("click_element", """{"target":"btn-save"}"""),
-                    Tool("click_element", """{"target":"btn-save"}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor);
@@ -5440,12 +5533,9 @@ public class HybridLiveOrchestratorTests
         var executor = new FakeCanvasExecutor();
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_coords", """{"x":0.5,"y":0.5}"""),
-                    Tool("click_coords", """{"x":0.515625,"y":0.5}"""),
-                    Tool("click_coords", """{"x":0.53125,"y":0.5}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.5,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.515625,"y":0.5}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.53125,"y":0.5}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor,
@@ -5481,12 +5571,9 @@ public class HybridLiveOrchestratorTests
         };
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_element", """{"target":"uia-212"}"""),
-                    Tool("click_coords", """{"x":0.4265625,"y":0.8395833333}"""),
-                    Tool("click_coords", """{"x":0.428125,"y":0.8375}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"uia-212"}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.4265625,"y":0.8395833333}""")]),
+                new LiveToolCallEvent([Tool("click_coords", """{"x":0.428125,"y":0.8375}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor,
@@ -5528,13 +5615,10 @@ public class HybridLiveOrchestratorTests
         };
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_element", """{"target":"btn-a"}"""),
-                    Tool("click_element", """{"target":"btn-b"}"""),
-                    Tool("click_element", """{"target":"btn-a"}"""),
-                    Tool("click_element", """{"target":"btn-b"}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-a"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-b"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-a"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-b"}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor,
@@ -5588,12 +5672,9 @@ public class HybridLiveOrchestratorTests
         };
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_element", """{"target":"btn-a"}"""),
-                    Tool("click_element", """{"target":"btn-b"}"""),
-                    Tool("click_element", """{"target":"btn-c"}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-a"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-b"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-c"}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor,
@@ -5707,13 +5788,10 @@ public class HybridLiveOrchestratorTests
         var executor = new FakeCanvasExecutor();
         var harness = new Harness(
             [
-                new LiveToolCallEvent(
-                [
-                    Tool("click_element", """{"target":"btn-save"}"""),
-                    Tool("click_element", """{"target":"btn-save"}"""),
-                    Tool("type_text", """{"text":"hello"}"""),
-                    Tool("click_element", """{"target":"btn-save"}""")
-                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("type_text", """{"text":"hello"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
                 new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
             ],
             executor: executor);

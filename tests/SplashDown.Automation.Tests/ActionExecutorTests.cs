@@ -881,6 +881,57 @@ public class ActionExecutorTests
     }
 
     [Fact]
+    public async Task SynthesizedType_ComboBoxTarget_UsesSendKeysInsteadOfPaste()
+    {
+        var target = new UIElement
+        {
+            Id = "color-select",
+            Name = "Color",
+            ControlType = "ControlType.ComboBox",
+            BoundingBox = TestData.Button().BoundingBox
+        };
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+
+        var result = await invoker.InvokeAsync(
+            new SafeCommand { Kind = SafeCommandKind.UiType, Text = "QA" },
+            target,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Single(input.Clicks);
+        Assert.Single(input.TypedKeys);
+        Assert.Equal("QA", input.TypedKeys[0]);
+        Assert.DoesNotContain(
+            input.KeyCombos,
+            keys => keys.SequenceEqual(new[] { "Ctrl", "V" }, StringComparer.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task SynthesizedType_EditTarget_StillUsesPaste()
+    {
+        var target = new UIElement
+        {
+            Id = "search-box",
+            Name = "Search",
+            ControlType = "ControlType.Edit",
+            BoundingBox = TestData.Button().BoundingBox
+        };
+        var input = new FakeInputSimulator();
+        var invoker = new SynthesizedInputInvoker(input);
+
+        var result = await invoker.InvokeAsync(
+            new SafeCommand { Kind = SafeCommandKind.UiType, Text = "greenwashing" },
+            target,
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Single(input.Clicks);
+        Assert.Equal(new[] { "Ctrl", "V" }, Assert.Single(input.KeyCombos));
+        Assert.Empty(input.TypedKeys);
+    }
+
+    [Fact]
     public async Task SynthesizedScroll_WithCanvasCoords_WheelsAtMappedPoint()
     {
         var input = new FakeInputSimulator();

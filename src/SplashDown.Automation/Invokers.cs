@@ -437,6 +437,26 @@ public sealed class SynthesizedInputInvoker : IMechanismInvoker
                         Thread.Sleep(40);
                     }
 
+                    var normalizedControlType = target?.ControlType ?? string.Empty;
+                    const string ctrlPrefix = "ControlType.";
+                    if (normalizedControlType.StartsWith(ctrlPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        normalizedControlType = normalizedControlType[ctrlPrefix.Length..];
+                    }
+                    var isComboBox = normalizedControlType.Equals(
+                        "ComboBox", StringComparison.OrdinalIgnoreCase);
+
+                    if (isComboBox && !command.ReplaceExisting)
+                    {
+                        // HTML <select> / native ComboBox ignores Ctrl+V paste
+                        // in Chromium/Edge; character keystrokes trigger native
+                        // typeahead option selection instead.
+                        _input.SendKeys(command.Text);
+                        return Task.FromResult(new InvocationResult(
+                            true,
+                            $"Inserted text ({command.Text.Length} chars) via SendKeys typeahead."));
+                    }
+
                     _input.Paste(command.Text);
                     return Task.FromResult(new InvocationResult(
                         true,

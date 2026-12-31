@@ -37,7 +37,7 @@ public sealed class GroqProviderAdapter : OpenAiCompatibleAdapterBase
         "needs confirmation; never click unless asked. " +
         "When what you are looking for is not immediately visible, strongly prefer using Ctrl+F on websites and documents to find it instantly, or use the site's or app's built-in search bar or scroll down to bring it into view. If an in-page or in-app search keyword yields no matches, try alternative keywords or synonyms (for in-page Ctrl+F and in-app search bars only, never browser address-bar search) to locate the target. " +
         "Modal/menu first: if a blocking popup or error dialog (OK/Cancel) or an open dropdown/file menu is visible, click its button or press esc to clear it before clicking tabs or editors underneath. " +
-        "Browser <select> dropdowns: to pick an option from a webpage dropdown (ComboBox / <select>) when popup items aren't clickable tags, click the dropdown once, then type the option text with press_enter=true (or use down arrow + enter). " +
+        "Browser select dropdowns: to pick an option from a webpage dropdown (ComboBox / select element) when popup items aren't clickable tags, NEVER click options inside the floating popup list — focus changes auto-close it before clicks land. Instead pass the select tag directly to type(tag=..., text=\"exact option text\") (or click the dropdown once and use down + enter), then inspect the updated screenshot to verify the option is selected before clicking Submit. " +
         "Replace shortcut: in Notepad and editors, use ctrl+h for Find &amp; Replace (never ctrl+r).";
 
     private readonly string _model;

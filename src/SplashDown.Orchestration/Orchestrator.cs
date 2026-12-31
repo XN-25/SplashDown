@@ -2041,6 +2041,7 @@ public sealed class Orchestrator : IOrchestrator
                         IsTopRightCloseClick(intent, latestFrame) ||
                         string.Equals(receipt.Error, TargetWindowClosedMessage, StringComparison.Ordinal);
                     if (closeIntent &&
+                        GoalRequestsWindowClose(goal) &&
                         IsTargetWindowGone(targetHwnd) &&
                         (!HasOtherUsableWindow(targetHwnd) || !IsMultiStepGoal(goal, difficulty)))
                     {
@@ -2808,6 +2809,7 @@ public sealed class Orchestrator : IOrchestrator
                         lastTurnProgressUtc = _utcNow();
                         turns++;
                         transcript.Clear();
+                        var mutatingActionExecuted = false;
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
@@ -2874,6 +2876,23 @@ public sealed class Orchestrator : IOrchestrator
                             if (!IsLiveClickToolAction(action))
                             {
                                 ResetRepeatClick();
+                            }
+
+                            if (mutatingActionExecuted &&
+                                (action.Kind is LiveToolActionKind.ExecuteIntent or LiveToolActionKind.FocusWindow))
+                            {
+                                _runLog?.Log(
+                                    "guard",
+                                    $"live-batch-stopped after=previous-mutating-action skipped={call.Name}");
+                                await session.SendToolResponsesAsync(
+                                    [new LiveToolResult(call.Id, call.Name, new
+                                    {
+                                        ok = false,
+                                        skipped = true,
+                                        note = "Paused batch after first screen-changing action — inspect the fresh screenshot and updatedTags before taking the next step."
+                                    })],
+                                    ct).ConfigureAwait(false);
+                                break;
                             }
 
                             switch (action.Kind)
@@ -3628,6 +3647,7 @@ public sealed class Orchestrator : IOrchestrator
                                         liveFrameUpdated |= enterResult.FrameUpdated;
                                     }
 
+                                    mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(
                                             call,
                                             liveReceipt,
@@ -3994,6 +4014,7 @@ public sealed class Orchestrator : IOrchestrator
 
                                     await Task.Delay(WindowSwitchDelay, ct).ConfigureAwait(false);
                                     RetargetContextTo(matched.Hwnd);
+                                    mutatingActionExecuted = true;
                                     history.Add(
                                         $"focus_window {matched.ProcessName}: " +
                                         $"{Truncate(matched.Title, 40)}");
@@ -6040,6 +6061,7 @@ public sealed class Orchestrator : IOrchestrator
                     IsTopRightCloseClick(intent, batchFrame) ||
                     string.Equals(receipt.Error, TargetWindowClosedMessage, StringComparison.Ordinal);
                 if (closeIntent &&
+                    GoalRequestsWindowClose(goal) &&
                     IsTargetWindowGone(targetHwnd) &&
                     (!HasOtherUsableWindow(targetHwnd) || !IsMultiStepGoal(goal)))
                 {
@@ -8747,6 +8769,24 @@ public sealed class Orchestrator : IOrchestrator
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Returns true when the user's goal explicitly asks to close/exit/quit/shut
+    /// down a window or app. Whole-word match so an accidental alt+f4 during a
+    /// save/edit/search task never terminates the task as window-closed.
+    /// </summary>
+    public static bool GoalRequestsWindowClose(string? goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal))
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(
+            goal,
+            @"\b(?:close|exit|quit|shut\s+down)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private static bool IsTypeOnlyGoal(string? goal)
