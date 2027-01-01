@@ -7659,6 +7659,7 @@ public sealed class Orchestrator : IOrchestrator
         var elapsed = TimeSpan.Zero;
         var canDetectSameWindowTab =
             string.Equals(intent.ActionType?.Trim(), "open_url", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(intent.ActionType?.Trim(), "open_file", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(intent.ActionType?.Trim(), "web_search", StringComparison.OrdinalIgnoreCase);
         var tabPaintSettleDelay = _minPostActionSettle > TimeSpan.Zero
             ? (_launchPaintSettleDelay == DefaultLaunchPaintSettleDelay

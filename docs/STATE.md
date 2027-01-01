@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-052b - fix file_agent action tracking, notch status, clean pre-scan, and add missing S-052 unit tests
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1284/1284 passed across 8 test projects)
+- Phase: S-052c - fix open_file tab-change detection, gpt-oss-120b reasoning/tokens, FileAgent overwrite & failure handling, and add offline FileAgent tests
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1285/1285 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: flat top with 12px concave top ears seamlessly joined to a 22px rounded-bottom notch, local theme fills shared by body and ears (Dark obsidian `#EE111317`, Light frosted `#F2F5F7FA`), borderless single silhouette with soft outer shadow, and no bottom accent line (the separate in-pill running progress track is preserved). The notch and ears sit flush at `workArea.Y` with zero top padding, client-top verification/nudging in `PositionWindow`, and a queued post-show alignment pass; expand/contract uses a GPU-only 9-slice backdrop + content cross-fade/clip with symmetric ear slide, and the HWND moves/resizes at most once per transition with `SetWindowPos`/`SWP_NOCOPYBITS`. No status dot; status conveyed by text color only.
@@ -15,7 +15,7 @@
 - No Hugging Face auditor
 
 ## Current Task
-- S-052b fixes file_agent action tracking (HUD status "Working on files…", increments actionsTaken/anyActionVerified, resets consecutiveFailures/plainTextNudges), pure on-disk completion without visual Decision 2, and de-noises FileAgentService pre-scan (subdirs first, skip .dll/.winmd/.pri/.mui, cap 60). Build 0 warnings/0 errors; tests 1284/1284 passed across 8 test projects; no new NuGet packages; Live tool count 19; UIElement.cs unchanged.
+- S-052c fixes open_file tab-change detection (WaitForLaunchedWindowAsync includes "open_file" in canDetectSameWindowTab), gpt-oss-120b reasoning/tokens (max_tokens=850, reasoning_effort="low" in both GroqProviderAdapter and GroqFileAgentClient), FileAgent overwrite & failure handling (failed ops not counted as succeeded, errors reported in feedback, all-failed turns return Ok=false), and adds offline GroqFileAgentClientTests + FileAgentServiceTests. Build 0 warnings/0 errors; tests 1285/1285 passed across 8 test projects; no new NuGet packages; Live tool count 19; UIElement.cs unchanged.
 - No raw shell execution from model
 
 ## Completed Tasks

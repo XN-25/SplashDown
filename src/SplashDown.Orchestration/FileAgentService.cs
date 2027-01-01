@@ -70,6 +70,8 @@ public sealed class FileAgentService : IFileAgent
             }
 
             var receipts = new List<string>();
+            var turnHadFailure = false;
+            var turnHadSuccess = false;
             foreach (var op in plan.Operations)
             {
                 if (executed.Count >= MaxOperations * MaxTurns)
@@ -84,7 +86,16 @@ public sealed class FileAgentService : IFileAgent
                     opened.Add(openedPath);
                 }
 
-                executed.Add($"{op.Op}: {receipt}");
+                if (ok)
+                {
+                    turnHadSuccess = true;
+                    executed.Add($"{op.Op}: {receipt}");
+                }
+                else
+                {
+                    turnHadFailure = true;
+                    executed.Add($"FAILED {op.Op}: {receipt}");
+                }
                 receipts.Add(ok ? $"OK: {receipt}" : $"FAIL: {receipt}");
                 _runLog?.Log("file-agent", $"{op.Op} {receipt}");
             }
@@ -92,7 +103,16 @@ public sealed class FileAgentService : IFileAgent
             if (plan.Done)
             {
                 var summary = string.IsNullOrWhiteSpace(plan.Summary) ? "Done." : plan.Summary;
-                return new FileAgentResult(true, summary, executed, opened, null);
+                if (turnHadFailure && !turnHadSuccess)
+                {
+                    return new FileAgentResult(false, summary, executed, opened, "all-operations-failed");
+                }
+                return new FileAgentResult(true, summary, executed, opened, turnHadFailure ? "some-operations-failed" : null);
+            }
+
+            if (turnHadFailure && !turnHadSuccess)
+            {
+                return new FileAgentResult(false, "All operations failed.", executed, opened, "all-operations-failed");
             }
 
             // Feed receipts back for next turn

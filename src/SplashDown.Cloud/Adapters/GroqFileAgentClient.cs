@@ -13,7 +13,7 @@ public sealed class GroqFileAgentClient : IFileAgentPlanner
 {
     public const string ModelId = "openai/gpt-oss-120b";
     public const string DefaultHost = "api.groq.com";
-    public const int MaxTokens = 768;
+    public const int MaxTokens = 850;
     public const int TimeoutSeconds = 18;
 
     private const string SystemPrompt =
@@ -29,7 +29,10 @@ public sealed class GroqFileAgentClient : IFileAgentPlanner
         "replace_text reads path, replaces find with replace, writes to destination if non-empty else back to path. " +
         "open_path opens existing file/folder via shell. " +
         "Batch all obvious operations when listings are shown. Use \"\"/false for unused fields. " +
-        "Set done=true when complete. JSON: {done, summary, operations:[{op,path,destination,new_name,find,replace,content,overwrite}]}.";
+        "Set done=true when complete. " +
+        "When the user asks to save/write to a specific target file (e.g. 'Save the result as ...'), " +
+        "set \"overwrite\": true on replace_text/write_text. " +
+        "JSON: {done, summary, operations:[{op,path,destination,new_name,find,replace,content,overwrite}]}.";
 
     private readonly ICloudTransport _transport;
     private readonly ISecretStore? _secretStore;
@@ -70,6 +73,7 @@ public sealed class GroqFileAgentClient : IFileAgentPlanner
             model = model,
             temperature = 0,
             max_tokens = MaxTokens,
+            reasoning_effort = "low",
             response_format = new
             {
                 type = "json_schema",

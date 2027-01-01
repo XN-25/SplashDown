@@ -129,10 +129,17 @@ public sealed class GroqProviderAdapter : OpenAiCompatibleAdapterBase
         // calling"); send pure structured output instead.
         body.Remove("tools");
         body.Remove("tool_choice");
-        body["max_tokens"] = 512;
         if (IsQwen)
         {
+            body["max_tokens"] = 512;
             body["reasoning_effort"] = request.EnableThinking ? "low" : "none";
+        }
+        else
+        {
+            // gpt-oss-120b: avoid burning all tokens in default "medium"
+            // reasoning and emitting empty "" JSON (json_validate_failed).
+            body["max_tokens"] = 850;
+            body["reasoning_effort"] = "low";
         }
     }
 

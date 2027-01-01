@@ -103,7 +103,7 @@ public class ProviderAdapterTests
     }
 
     [Fact]
-    public async Task Groq_GptOss_RemainsTextOnly_WithoutReasoningEffort()
+    public async Task Groq_GptOss_SendsLowReasoningEffort()
     {
         var transport = new RecordingTransport(
             TestSupport.OpenAiContentResponse(TestSupport.PlanJson));
@@ -117,7 +117,8 @@ public class ProviderAdapterTests
         Assert.DoesNotContain("image_url", body, StringComparison.Ordinal);
         Assert.DoesNotContain(Convert.ToBase64String(TestSupport.ScreenshotBytes), body);
         using var document = JsonDocument.Parse(body);
-        Assert.False(document.RootElement.TryGetProperty("reasoning_effort", out _));
+        Assert.Equal("low", document.RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(850, document.RootElement.GetProperty("max_tokens").GetInt32());
     }
 
     [Theory]
@@ -135,7 +136,8 @@ public class ProviderAdapterTests
 
         using var document = JsonDocument.Parse(transport.LastRequestBody!);
         var root = document.RootElement;
-        Assert.Equal(512, root.GetProperty("max_tokens").GetInt32());
+        var expectedMaxTokens = qwen ? 512 : 850;
+        Assert.Equal(expectedMaxTokens, root.GetProperty("max_tokens").GetInt32());
         Assert.True(root.TryGetProperty("response_format", out var responseFormat));
         Assert.False(root.TryGetProperty("tools", out _));
         Assert.False(root.TryGetProperty("tool_choice", out _));
