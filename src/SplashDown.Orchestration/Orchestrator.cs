@@ -9527,7 +9527,13 @@ public sealed class Orchestrator : IOrchestrator
             lower.Contains(".txt") || lower.Contains(".md") ||
             lower.Contains(".csv") || lower.Contains("downloads") ||
             lower.Contains("documents") || lower.Contains("desktop") ||
-            lower.Contains("pictures"))
+            lower.Contains("pictures") || lower.Contains(".docx") ||
+            lower.Contains(".xlsx") || lower.Contains(".pptx") ||
+            lower.Contains(".pdf") || lower.Contains(".rtf") ||
+            lower.Contains(".png") || lower.Contains(".jpg") ||
+            lower.Contains(".jpeg") || lower.Contains(".webp") ||
+            lower.Contains(".bmp") || lower.Contains("convert ") ||
+            lower.Contains("resize "))
         {
             return true;
         }

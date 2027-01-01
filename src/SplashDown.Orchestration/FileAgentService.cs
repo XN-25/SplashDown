@@ -23,7 +23,9 @@ public sealed class FileAgentService : IFileAgent
 
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".txt", ".md", ".csv", ".json", ".log", ".xml", ".yaml", ".yml", ".ini", ".html", ".htm", ".css"
+        ".txt", ".md", ".csv", ".json", ".log", ".xml", ".yaml", ".yml", ".ini", ".html", ".htm", ".css",
+        ".rtf", ".svg", ".toml", ".env", ".conf", ".cfg", ".sql", ".py", ".cs", ".ts", ".tsx", ".jsx",
+        ".java", ".cpp", ".c", ".h", ".rs", ".go", ".rb", ".php", ".tex", ".srt", ".vtt"
     };
 
     private static readonly string[] AllowedRootNames = ["downloads", "documents", "desktop", "pictures"];
@@ -32,17 +34,20 @@ public sealed class FileAgentService : IFileAgent
     private readonly IProcessLauncher? _launcher;
     private readonly Func<string, string?> _folderResolver;
     private readonly IRunLogSink? _runLog;
+    private readonly IFileMediaProcessor? _mediaProcessor;
 
     public FileAgentService(
         IFileAgentPlanner planner,
         IProcessLauncher? launcher = null,
         Func<string, string?>? folderResolver = null,
-        IRunLogSink? runLog = null)
+        IRunLogSink? runLog = null,
+        IFileMediaProcessor? mediaProcessor = null)
     {
         _planner = planner ?? throw new ArgumentNullException(nameof(planner));
         _launcher = launcher;
         _folderResolver = folderResolver ?? LocalFileLookup.ResolveDefaultFolder;
         _runLog = runLog;
+        _mediaProcessor = mediaProcessor ?? new WindowsFileMediaProcessor();
     }
 
     public async Task<FileAgentResult> RunAsync(string task, CancellationToken ct = default)
@@ -219,13 +224,15 @@ public sealed class FileAgentService : IFileAgent
             return opName switch
             {
                 "list_dir" => ListDir(op),
-                "read_text" => ReadText(op),
+                "read_text" or "read_file" => ReadFile(op),
                 "create_folder" => CreateFolder(op),
                 "move" => Move(op),
                 "rename" => Rename(op),
-                "write_text" => WriteText(op),
-                "replace_text" => ReplaceText(op),
+                "write_text" or "write_file" => WriteFile(op),
+                "replace_text" => ReplaceFile(op),
                 "open_path" => OpenPath(op),
+                "convert_photo" or "convert_image" => ConvertPhoto(op),
+                "resize_photo" or "resize_image" => ResizePhoto(op),
                 _ => (false, $"Unknown op '{op.Op}'.", null)
             };
         }
@@ -270,7 +277,7 @@ public sealed class FileAgentService : IFileAgent
         return (true, $"{resolved}: {listing}", null);
     }
 
-    private (bool, string, string?) ReadText(FileAgentOperation op)
+    private (bool, string, string?) ReadFile(FileAgentOperation op)
     {
         var resolved = ResolvePath(op.Path);
         if (resolved is null)
@@ -283,7 +290,48 @@ public sealed class FileAgentService : IFileAgent
             return (false, $"File not found: {resolved}", null);
         }
 
-        var ext = Path.GetExtension(resolved);
+        var ext = Path.GetExtension(resolved).ToLowerInvariant();
+
+        // Office documents
+        if (ext == ".docx")
+        {
+            var text = OfficeDocumentHelper.ReadDocxText(resolved, MaxReadChars);
+            return (true, $"{resolved}: {text}", null);
+        }
+        if (ext == ".xlsx")
+        {
+            var text = OfficeDocumentHelper.ReadXlsxText(resolved, MaxReadChars);
+            return (true, $"{resolved}: {text}", null);
+        }
+        if (ext == ".pptx")
+        {
+            var text = OfficeDocumentHelper.ReadPptxText(resolved, MaxReadChars);
+            return (true, $"{resolved}: {text}", null);
+        }
+        if (ext == ".rtf")
+        {
+            var text = OfficeDocumentHelper.ReadRtfText(resolved, MaxReadChars);
+            return (true, $"{resolved}: {text}", null);
+        }
+        if (ext == ".pdf")
+        {
+            var text = _mediaProcessor is not null
+                ? _mediaProcessor.ReadPdfTextAsync(resolved, MaxReadChars, CancellationToken.None).GetAwaiter().GetResult()
+                : string.Empty;
+            return (true, $"{resolved}: {text}", null);
+        }
+
+        var photoExts = new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tiff", ".webp" };
+        if (photoExts.Contains(ext))
+        {
+            if (_mediaProcessor is not null)
+            {
+                var info = _mediaProcessor.ReadPhotoInfoAndOcrAsync(resolved, CancellationToken.None).GetAwaiter().GetResult();
+                return (true, $"{resolved}: {info.Width}x{info.Height} {info.Format} ({info.SizeBytes} bytes) OCR: {info.OcrText}", null);
+            }
+            return (true, $"{resolved}: (photo)", null);
+        }
+
         if (!TextExtensions.Contains(ext))
         {
             return (false, $"Not a supported text file: {ext}", null);
@@ -291,12 +339,12 @@ public sealed class FileAgentService : IFileAgent
 
         try
         {
-            var text = File.ReadAllText(resolved, Encoding.UTF8);
-            if (text.Length > MaxReadChars)
+            var text2 = File.ReadAllText(resolved, Encoding.UTF8);
+            if (text2.Length > MaxReadChars)
             {
-                text = text[..MaxReadChars] + "\n... (truncated)";
+                text2 = text2[..MaxReadChars] + "\n... (truncated)";
             }
-            return (true, $"{resolved}: {text}", null);
+            return (true, $"{resolved}: {text2}", null);
         }
         catch (Exception ex)
         {
@@ -449,7 +497,7 @@ public sealed class FileAgentService : IFileAgent
         return (true, $"Renamed: {Path.GetFileName(resolved)} -> {newName}", null);
     }
 
-    private (bool, string, string?) WriteText(FileAgentOperation op)
+    private (bool, string, string?) WriteFile(FileAgentOperation op)
     {
         var resolved = ResolvePath(op.Path);
         if (resolved is null)
@@ -457,7 +505,29 @@ public sealed class FileAgentService : IFileAgent
             return (false, "Path outside allowed roots or invalid.", null);
         }
 
-        var ext = Path.GetExtension(resolved);
+        var ext = Path.GetExtension(resolved).ToLowerInvariant();
+
+        if (ext == ".docx")
+        {
+            string? photoPath = null;
+            if (!string.IsNullOrWhiteSpace(op.Destination))
+            {
+                var dstResolved = ResolvePath(op.Destination);
+                if (dstResolved is not null && File.Exists(dstResolved))
+                {
+                    photoPath = dstResolved;
+                }
+            }
+            OfficeDocumentHelper.WriteDocx(resolved, op.Content ?? string.Empty, photoPath);
+            return (true, $"Wrote DOCX: {resolved}", null);
+        }
+
+        if (ext == ".rtf")
+        {
+            OfficeDocumentHelper.WriteRtf(resolved, op.Content ?? string.Empty);
+            return (true, $"Wrote RTF: {resolved}", null);
+        }
+
         if (ExecutableExtensions.Contains(ext))
         {
             return (false, $"Rejected executable extension: {ext}", null);
@@ -488,7 +558,7 @@ public sealed class FileAgentService : IFileAgent
         }
     }
 
-    private (bool, string, string?) ReplaceText(FileAgentOperation op)
+    private (bool, string, string?) ReplaceFile(FileAgentOperation op)
     {
         var resolved = ResolvePath(op.Path);
         if (resolved is null)
@@ -501,10 +571,36 @@ public sealed class FileAgentService : IFileAgent
             return (false, $"File not found: {resolved}", null);
         }
 
-        var ext = Path.GetExtension(resolved);
-        if (!TextExtensions.Contains(ext))
+        var ext = Path.GetExtension(resolved).ToLowerInvariant();
+
+        if (ext == ".docx")
         {
-            return (false, $"Not a supported text file: {ext}", null);
+            var count = OfficeDocumentHelper.ReplaceDocxText(resolved, string.IsNullOrWhiteSpace(op.Destination) ? resolved : ResolvePath(op.Destination) ?? resolved, op.Find ?? string.Empty, op.Replace ?? string.Empty);
+            if (count == 0)
+            {
+                return (false, $"No matches found for '{op.Find}'.", null);
+            }
+            var target = string.IsNullOrWhiteSpace(op.Destination) ? resolved : (ResolvePath(op.Destination) ?? resolved);
+            return (true, $"Replaced {count} occurrence(s) -> {target}", null);
+        }
+
+        if (ext == ".rtf")
+        {
+            // Basic RTF replace: read, replace, write
+            var rtfContent = OfficeDocumentHelper.ReadRtfText(resolved, MaxReadChars);
+            var rtfCount = rtfContent.Split(op.Find ?? string.Empty).Length - 1;
+            if (rtfCount == 0 || string.IsNullOrEmpty(op.Find))
+            {
+                return (false, $"No matches found for '{op.Find}'.", null);
+            }
+            var rtfReplaced = rtfContent.Replace(op.Find ?? string.Empty, op.Replace ?? string.Empty);
+            var target = string.IsNullOrWhiteSpace(op.Destination) ? resolved : (ResolvePath(op.Destination) ?? resolved);
+            if (!string.Equals(target, resolved, StringComparison.OrdinalIgnoreCase) && File.Exists(target) && !op.Overwrite)
+            {
+                return (false, $"Destination exists (overwrite=false): {target}", null);
+            }
+            OfficeDocumentHelper.WriteRtf(target, rtfReplaced);
+            return (true, $"Replaced {rtfCount} occurrence(s) -> {target}", null);
         }
 
         var find = op.Find ?? string.Empty;
@@ -523,8 +619,8 @@ public sealed class FileAgentService : IFileAgent
             return (false, ex.Message, null);
         }
 
-        var count = content.Split(find).Length - 1;
-        if (count == 0)
+        var count2 = content.Split(find).Length - 1;
+        if (count2 == 0)
         {
             return (false, $"No matches found for '{find}'.", null);
         }
@@ -554,7 +650,80 @@ public sealed class FileAgentService : IFileAgent
                 Directory.CreateDirectory(parent);
             }
             File.WriteAllText(targetPath, replaced, new UTF8Encoding(false));
-            return (true, $"Replaced {count} occurrence(s) -> {targetPath}", null);
+            return (true, $"Replaced {count2} occurrence(s) -> {targetPath}", null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message, null);
+        }
+    }
+
+    private (bool, string, string?) ConvertPhoto(FileAgentOperation op)
+    {
+        var srcResolved = ResolvePath(op.Path);
+        var dstResolved = ResolvePath(op.Destination);
+        if (srcResolved is null || dstResolved is null)
+        {
+            return (false, "Source or destination outside allowed roots or invalid.", null);
+        }
+
+        if (!File.Exists(srcResolved))
+        {
+            return (false, $"Source not found: {srcResolved}", null);
+        }
+
+        if (File.Exists(dstResolved) && !op.Overwrite)
+        {
+            return (false, $"Destination exists (overwrite=false): {dstResolved}", null);
+        }
+
+        if (_mediaProcessor is null)
+        {
+            return (false, "Media processor unavailable.", null);
+        }
+
+        var targetFormat = string.IsNullOrWhiteSpace(op.Content) ? Path.GetExtension(dstResolved).TrimStart('.') : op.Content.Trim();
+        try
+        {
+            var ok = _mediaProcessor.ConvertPhotoAsync(srcResolved, dstResolved, targetFormat, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            return ok ? (true, $"Converted: {srcResolved} -> {dstResolved}", null) : (false, "Conversion failed.", null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message, null);
+        }
+    }
+
+    private (bool, string, string?) ResizePhoto(FileAgentOperation op)
+    {
+        var srcResolved = ResolvePath(op.Path);
+        var dstResolved = ResolvePath(op.Destination);
+        if (srcResolved is null || dstResolved is null)
+        {
+            return (false, "Source or destination outside allowed roots or invalid.", null);
+        }
+
+        if (!File.Exists(srcResolved))
+        {
+            return (false, $"Source not found: {srcResolved}", null);
+        }
+
+        if (File.Exists(dstResolved) && !op.Overwrite)
+        {
+            return (false, $"Destination exists (overwrite=false): {dstResolved}", null);
+        }
+
+        if (_mediaProcessor is null)
+        {
+            return (false, "Media processor unavailable.", null);
+        }
+
+        try
+        {
+            var ok = _mediaProcessor.ResizePhotoAsync(srcResolved, dstResolved, op.Content ?? string.Empty, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            return ok ? (true, $"Resized: {srcResolved} -> {dstResolved}", null) : (false, "Resize failed.", null);
         }
         catch (Exception ex)
         {

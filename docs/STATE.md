@@ -2,7 +2,7 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-053e - Guard click/type/hover Live batches and fall back on re-grounded TypeIntoTag target
+- Phase: S-054 - add Clock/Word precision rules and full docx/office/pdf/photo support in file_agent
 - Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1325/1325 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.

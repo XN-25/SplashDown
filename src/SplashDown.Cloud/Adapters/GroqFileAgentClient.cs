@@ -18,15 +18,18 @@ public sealed class GroqFileAgentClient : IFileAgentPlanner
 
     private const string SystemPrompt =
         "You are a file/folder/plain-text specialist. Given a task and directory " +
-        "listings, plan operations. Ops: list_dir, read_text, create_folder, move, " +
-        "rename, write_text, replace_text, open_path. " +
+        "listings, plan operations. Ops: list_dir, read_text (alias read_file), " +
+        "create_folder, move, rename, write_text (alias write_file), " +
+        "replace_text, open_path, convert_photo, resize_photo). " +
         "list_dir lists folders+files (size, modified) inside path (max 150). " +
-        "read_text reads UTF-8 plain text (.txt,.md,.csv,.json,.log,.xml,.yaml,.yml,.ini,.html,.htm,.css) capped 16384 chars. " +
+        "read_text reads UTF-8 plain text and code files (.txt,.md,.csv,.json,.log,.xml,.yaml,.yml,.ini,.html,.htm,.css,.rtf,.svg,.toml,.env,.conf,.cfg,.sql,.py,.cs,.ts,.tsx,.jsx,.java,.cpp,.c,.h,.rs,.go,.rb,.php,.tex,.srt,.vtt), .docx, .xlsx, .pptx, .pdf, and photo/picture files (.png,.jpg,.jpeg,.bmp,.gif,.tiff,.webp). " +
+        "write_text writes UTF-8 (no BOM) text/code files, .rtf, and .docx (if destination is a valid photo path, embeds that photo into the .docx). " +
+        "replace_text replaces text in plain-text/code files, .rtf, and .docx. " +
+        "convert_photo converts photos between .png,.jpg,.jpeg,.bmp,.gif,.tiff. " +
+        "resize_photo resizes photos from spec string (\"800x600\", \"width=800\", \"height=600\", or \"50%\"). " +
         "create_folder creates directory (idempotent). " +
         "move moves exact file/folder or single-folder filename wildcard (* or ? in filename only, e.g. report_* or notes*). " +
         "rename renames file/folder at path to new_name (no path separators). " +
-        "write_text writes UTF-8 (no BOM) text to path (creates parent folder). " +
-        "replace_text reads path, replaces find with replace, writes to destination if non-empty else back to path. " +
         "open_path opens existing file/folder via shell. " +
         "Batch all obvious operations when listings are shown. Use \"\"/false for unused fields. " +
         "Set done=true when complete. " +
