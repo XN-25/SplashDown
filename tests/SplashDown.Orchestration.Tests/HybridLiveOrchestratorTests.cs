@@ -295,18 +295,21 @@ public class HybridLiveOrchestratorTests
 
         public AppApiSpec? Spec { get; set; }
         public List<string> Invalidated { get; } = [];
+        public List<string?> WindowTitles { get; } = [];
         public int Calls { get; private set; }
 
         public Task<AppApiSpec?> GetOrCompileAsync(
             string processName,
             IReadOnlyList<UIElement>? grounding,
-            CancellationToken ct)
+            CancellationToken ct,
+            string? windowTitle = null)
         {
             Calls++;
+            WindowTitles.Add(windowTitle);
             return Task.FromResult(Spec);
         }
 
-        public void Invalidate(string processName)
+        public void Invalidate(string processName, string? windowTitle = null)
         {
             Invalidated.Add(processName);
         }
@@ -1571,6 +1574,46 @@ public class HybridLiveOrchestratorTests
             "Action target 'Ghost' not visible on current screen; use UI tags or find_ui.",
             responseDoc.RootElement.GetProperty("error").GetString(),
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionUwpHost_PassesWindowTitleAndListsResolvedAppApiName()
+    {
+        var executor = new FakeCanvasExecutor();
+        var catalog = new FakeAppApiCatalog(new AppApiSpec(
+            "uwp_clock",
+            [new AppApiAction("click_save", "uia_click", "", "btn-save", "Save", "Button", "Click Save")],
+            DateTimeOffset.UtcNow));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"click_save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked the clock button."}""")])
+            ],
+            frames: Enumerable.Range(0, 80)
+                .Select(index => (CapturedFrame?)TestData.Frame(
+                    [(byte)index, (byte)(index + 1)],
+                    processName: "ApplicationFrameHost.exe"))
+                .ToList(),
+            window: TestData.Window(processName: "ApplicationFrameHost.exe", title: "Clock"),
+            executor: executor,
+            appApiCatalog: catalog);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click the clock button");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.NotEmpty(catalog.WindowTitles);
+        Assert.Equal("Clock", catalog.WindowTitles[0]);
+        Assert.Contains(
+            "App API (uwp_clock): click_save[uia_click]",
+            string.Join("\n", harness.Live.SentTexts),
+            StringComparison.Ordinal);
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("btn-save", intent.Target);
+        Assert.Contains("Clicked the clock button.", harness.Hud.Results);
     }
 
     [Fact]

@@ -1515,10 +1515,12 @@ public sealed class Orchestrator : IOrchestrator
                         groundings,
                         ct)
                     .ConfigureAwait(false);
+                var initialWindowTitle = GetCurrentWindowTitle(targetHwnd);
                 var appApi = await GetAppApiSafeAsync(
                         initialFrame.ProcessName,
                         groundings,
-                        ct)
+                        ct,
+                        initialWindowTitle)
                     .ConfigureAwait(false);
                 await session!
                     .SendClientTextAsync(
@@ -1530,7 +1532,8 @@ public sealed class Orchestrator : IOrchestrator
                             BuildOpenWindowsSummary(),
                             shortcuts,
                             taskContext,
-                            appApi),
+                            appApi,
+                            initialWindowTitle),
                         true,
                         ct)
                     .ConfigureAwait(false);
@@ -3709,10 +3712,12 @@ public sealed class Orchestrator : IOrchestrator
                                     }
 
                                     var appProcessName = latestFrame.ProcessName;
+                                    var appWindowTitle = GetCurrentWindowTitle(targetHwnd);
                                     var appApiSpec = await GetAppApiSafeAsync(
                                             appProcessName,
                                             groundings,
-                                            ct)
+                                            ct,
+                                            appWindowTitle)
                                         .ConfigureAwait(false);
                                     var specAction = appApiSpec?.Actions.FirstOrDefault(candidate =>
                                         candidate is not null &&
@@ -3764,7 +3769,7 @@ public sealed class Orchestrator : IOrchestrator
                                             if (matchedTarget is null ||
                                                 string.IsNullOrWhiteSpace(matchedTarget.Id))
                                             {
-                                                _appApiCatalog.Invalidate(appProcessName);
+                                                _appApiCatalog.Invalidate(appProcessName, appWindowTitle);
                                                 var targetLabel = !string.IsNullOrWhiteSpace(specAction.TargetName)
                                                     ? specAction.TargetName.Trim()
                                                     : !string.IsNullOrWhiteSpace(specAction.TargetId)
@@ -4323,7 +4328,8 @@ public sealed class Orchestrator : IOrchestrator
                                     var switchedAppApi = await GetAppApiSafeAsync(
                                             matched.ProcessName,
                                             groundings,
-                                            ct)
+                                            ct,
+                                            matched.Title)
                                         .ConfigureAwait(false);
 
                                     var focusResponse = new Dictionary<string, object?>
@@ -4332,7 +4338,7 @@ public sealed class Orchestrator : IOrchestrator
                                         ["focused"] = matched.Title,
                                         ["openWindows"] = BuildOpenWindowsSummary(),
                                         ["shortcuts"] = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
-                                        ["appApi"] = FormatAppApiLine(matched.ProcessName, switchedAppApi),
+                                        ["appApi"] = FormatAppApiLine(matched.ProcessName, switchedAppApi, matched.Title),
                                         ["tags"] = BuildLiveTagTable(
                                             latestTags,
                                             latestFrame,
@@ -5108,7 +5114,8 @@ public sealed class Orchestrator : IOrchestrator
     private async Task<AppApiSpec?> GetAppApiSafeAsync(
         string? processName,
         IReadOnlyList<UIElement>? grounding,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? windowTitle = null)
     {
         if (_appApiCatalog is null || string.IsNullOrWhiteSpace(processName))
         {
@@ -5118,7 +5125,7 @@ public sealed class Orchestrator : IOrchestrator
         try
         {
             return await _appApiCatalog
-                .GetOrCompileAsync(processName, grounding, ct)
+                .GetOrCompileAsync(processName, grounding, ct, windowTitle)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -5133,17 +5140,24 @@ public sealed class Orchestrator : IOrchestrator
 
     internal static string? FormatAppApiLine(
         string? processName,
-        AppApiSpec? spec)
+        AppApiSpec? spec,
+        string? windowTitle = null)
     {
         if (spec?.Actions is null || spec.Actions.Count == 0)
         {
             return null;
         }
 
-        var app = FileShortcutCatalog.NormalizeProcessName(processName);
-        if (app.Length == 0)
+        var app = FileAppApiCatalog.ResolveAppKey(processName, windowTitle);
+        if (app.Length == 0 ||
+            (string.Equals(app, "applicationframehost", StringComparison.OrdinalIgnoreCase) &&
+             !string.IsNullOrWhiteSpace(spec.App)))
         {
-            app = FileShortcutCatalog.NormalizeProcessName(spec.App);
+            var specApp = FileShortcutCatalog.NormalizeProcessName(spec.App);
+            if (specApp.Length > 0)
+            {
+                app = specApp;
+            }
         }
 
         if (app.Length == 0)
@@ -5232,7 +5246,8 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<string>? openWindows,
         IReadOnlyDictionary<string, string>? shortcuts = null,
         TaskContext? taskContext = null,
-        AppApiSpec? appApi = null)
+        AppApiSpec? appApi = null,
+        string? windowTitle = null)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null && IsLiveInteractiveElement(element))
@@ -5260,7 +5275,7 @@ public sealed class Orchestrator : IOrchestrator
             : $"{frame.ProcessName} size={frame.Width}x{frame.Height}";
         var shortcutLine = FormatShortcutsLine(frame.ProcessName, shortcuts);
         var shortcutSection = shortcutLine is null ? string.Empty : $"{shortcutLine}\n";
-        var appApiLine = FormatAppApiLine(frame.ProcessName, appApi);
+        var appApiLine = FormatAppApiLine(frame.ProcessName, appApi, windowTitle);
         var appApiSection = appApiLine is null ? string.Empty : $"{appApiLine}\n";
         var goalSteps = taskContext is null ? string.Empty : $"{taskContext.FormatChecklist()}\n";
 

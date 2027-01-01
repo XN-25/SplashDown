@@ -111,6 +111,13 @@ public class GroqAppApiCompilerTests
         Assert.DoesNotContain("image_url", transport.LastRequestBody!, StringComparison.Ordinal);
         Assert.DoesNotContain("image", transport.LastRequestBody!, StringComparison.Ordinal);
 
+        // The system prompt tells the compiler to skip generic OS window chrome.
+        Assert.Contains("Ignore generic OS window chrome", transport.LastRequestBody!, StringComparison.Ordinal);
+        Assert.Contains("System Menu Bar", transport.LastRequestBody!, StringComparison.Ordinal);
+        Assert.Contains("Minimize", transport.LastRequestBody!, StringComparison.Ordinal);
+        Assert.Contains("Maximize", transport.LastRequestBody!, StringComparison.Ordinal);
+        Assert.Contains("title bar", transport.LastRequestBody!, StringComparison.Ordinal);
+
         // The API key never lands in the request body or the run log.
         Assert.DoesNotContain("super-secret-key-999", transport.LastRequestBody!, StringComparison.Ordinal);
         Assert.DoesNotContain(runLog.Lines, line => line.Contains("super-secret-key-999", StringComparison.Ordinal));

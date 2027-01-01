@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using SplashDown.Automation;
 using SplashDown.Core.Interfaces;
@@ -17,6 +18,7 @@ public sealed class FileAppApiCatalog : IAppApiCatalog
 {
     public const int MaxActions = 15;
     public const int MinGroundingElements = 4;
+    public const int MaxAppKeyLength = 48;
 
     private static readonly HashSet<string> BrowserProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -83,12 +85,69 @@ public sealed class FileAppApiCatalog : IAppApiCatalog
         return Path.Combine(localAppData, "SplashDown", "app_apis");
     }
 
+    /// <summary>
+    /// Resolves the cache/App API key for a process. Normal Win32 apps use the
+    /// normalized process name; UWP apps hosted in <c>ApplicationFrameHost.exe</c>
+    /// share one process, so they are keyed by a slug of their window title
+    /// (e.g. <c>uwp_clock</c>, <c>uwp_calculator</c>).
+    /// </summary>
+    public static string ResolveAppKey(string? processName, string? windowTitle)
+    {
+        var normalized = FileShortcutCatalog.NormalizeProcessName(processName);
+        if (!string.Equals(normalized, "applicationframehost", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized;
+        }
+
+        var slug = SanitizeTitleSlug(windowTitle);
+        if (slug.Length == 0)
+        {
+            return "applicationframehost";
+        }
+
+        const string prefix = "uwp_";
+        const int maxTitleSlugLength = MaxAppKeyLength - 4;
+        if (slug.Length > maxTitleSlugLength)
+        {
+            slug = slug[..maxTitleSlugLength].TrimEnd('_');
+        }
+
+        return slug.Length == 0 ? "applicationframehost" : prefix + slug;
+    }
+
+    private static string SanitizeTitleSlug(string? windowTitle)
+    {
+        if (string.IsNullOrWhiteSpace(windowTitle))
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder(windowTitle.Length);
+        var lastWasUnderscore = false;
+        foreach (var ch in windowTitle.Trim().ToLowerInvariant())
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+            {
+                builder.Append(ch);
+                lastWasUnderscore = false;
+            }
+            else if (builder.Length > 0 && !lastWasUnderscore)
+            {
+                builder.Append('_');
+                lastWasUnderscore = true;
+            }
+        }
+
+        return builder.ToString().Trim('_');
+    }
+
     public async Task<AppApiSpec?> GetOrCompileAsync(
         string processName,
         IReadOnlyList<UIElement>? grounding,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? windowTitle = null)
     {
-        var appKey = FileShortcutCatalog.NormalizeProcessName(processName);
+        var appKey = ResolveAppKey(processName, windowTitle);
         if (appKey.Length == 0 || BrowserProcesses.Contains(appKey) || _exclusion.IsExcludedProcess(appKey))
         {
             return null;
@@ -177,9 +236,9 @@ public sealed class FileAppApiCatalog : IAppApiCatalog
         }
     }
 
-    public void Invalidate(string processName)
+    public void Invalidate(string processName, string? windowTitle = null)
     {
-        var appKey = FileShortcutCatalog.NormalizeProcessName(processName);
+        var appKey = ResolveAppKey(processName, windowTitle);
         if (appKey.Length == 0)
         {
             return;

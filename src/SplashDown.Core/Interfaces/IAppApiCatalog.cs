@@ -37,8 +37,9 @@ public interface IAppApiCatalog
     Task<AppApiSpec?> GetOrCompileAsync(
         string processName,
         IReadOnlyList<UIElement>? grounding,
-        CancellationToken ct);
+        CancellationToken ct,
+        string? windowTitle = null);
 
     /// <summary>Drops any cached spec so the app recompiles on next visit.</summary>
-    void Invalidate(string processName);
+    void Invalidate(string processName, string? windowTitle = null);
 }

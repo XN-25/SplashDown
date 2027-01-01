@@ -229,6 +229,56 @@ public class FileAppApiCatalogTests : IDisposable
     }
 
     [Fact]
+    public void ResolveAppKey_MapsUwpHostByWindowTitle_AndLeavesWin32Unchanged()
+    {
+        Assert.Equal("uwp_clock", FileAppApiCatalog.ResolveAppKey("ApplicationFrameHost.exe", "Clock"));
+        Assert.Equal("uwp_calculator", FileAppApiCatalog.ResolveAppKey("ApplicationFrameHost", "Calculator"));
+        Assert.Equal("uwp_settings", FileAppApiCatalog.ResolveAppKey("applicationframehost.exe", "Settings"));
+        Assert.Equal("uwp_microsoft_store", FileAppApiCatalog.ResolveAppKey("ApplicationFrameHost.exe", "Microsoft Store"));
+        Assert.Equal("applicationframehost", FileAppApiCatalog.ResolveAppKey("ApplicationFrameHost.exe", "   "));
+        Assert.Equal("notepad", FileAppApiCatalog.ResolveAppKey("notepad.exe", "sd_t1.txt - Notepad"));
+
+        var capped = FileAppApiCatalog.ResolveAppKey("ApplicationFrameHost.exe", new string('A', 60));
+        Assert.Equal(FileAppApiCatalog.MaxAppKeyLength, capped.Length);
+        Assert.StartsWith("uwp_", capped, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UwpApps_AreCachedSeparatelyByWindowTitle_WithoutOverwritingEachOther()
+    {
+        var compiler = new FakeCompiler();
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        var clock = await catalog.GetOrCompileAsync(
+            "ApplicationFrameHost.exe", RichGrounding(), CancellationToken.None, "Clock");
+        var calculator = await catalog.GetOrCompileAsync(
+            "ApplicationFrameHost.exe", RichGrounding(), CancellationToken.None, "Calculator");
+
+        Assert.NotNull(clock);
+        Assert.NotNull(calculator);
+        Assert.Equal("uwp_clock", clock!.App);
+        Assert.Equal("uwp_calculator", calculator!.App);
+        Assert.Equal(2, compiler.Calls);
+        Assert.True(File.Exists(Path.Combine(_directory, "uwp_clock.json")));
+        Assert.True(File.Exists(Path.Combine(_directory, "uwp_calculator.json")));
+
+        var reloadCompiler = new FakeCompiler();
+        var reloaded = new FileAppApiCatalog(reloadCompiler, cacheDirectory: _directory);
+        var clockFromDisk = await reloaded.GetOrCompileAsync(
+            "ApplicationFrameHost.exe", null, CancellationToken.None, "Clock");
+        var calculatorFromDisk = await reloaded.GetOrCompileAsync(
+            "ApplicationFrameHost.exe", null, CancellationToken.None, "Calculator");
+
+        Assert.Equal("uwp_clock", clockFromDisk!.App);
+        Assert.Equal("uwp_calculator", calculatorFromDisk!.App);
+        Assert.Equal(0, reloadCompiler.Calls);
+
+        catalog.Invalidate("ApplicationFrameHost.exe", "Clock");
+        Assert.False(File.Exists(Path.Combine(_directory, "uwp_clock.json")));
+        Assert.True(File.Exists(Path.Combine(_directory, "uwp_calculator.json")));
+    }
+
+    [Fact]
     public async Task CompilerReturningNull_IsNotCached_AndRetriesNextTime()
     {
         var compiler = new FakeCompiler

@@ -44,6 +44,7 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
         "Kinds: hotkey (set keys only, other fields empty), uia_click (set target_id/target_name/control_type from one control line), uia_type (same, for editable controls). " +
         "Use empty strings for unused fields. Prefer real accelerator keys shown in the key field for hotkey actions. " +
         "Never emit alt+f4, ctrl+w, ctrl+shift+w, del or delete. " +
+        "Ignore generic OS window chrome (System Menu Bar, Minimize, Maximize, Close, title bar); use action slots only for real app controls. " +
         "Only use target ids/names that appear in the control lines. " +
         "JSON: {actions:[{name,kind,keys,target_id,target_name,control_type,description}]}.";
 
