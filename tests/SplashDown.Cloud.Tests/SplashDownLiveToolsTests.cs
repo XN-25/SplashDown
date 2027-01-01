@@ -454,6 +454,10 @@ public class SplashDownLiveToolsTests
             instruction,
             StringComparison.Ordinal);
         Assert.Contains(
+            "For forms or wizards, fill EVERY required text input, dropdown, checkbox, and option FIRST and visually verify each value is set before clicking Submit, Next, or Send — and once Submit succeeds, do NOT click Submit again.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "When the user asks a general question about content visible on screen",
             instruction,
             StringComparison.Ordinal);
