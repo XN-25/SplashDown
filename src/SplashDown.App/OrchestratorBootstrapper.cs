@@ -463,6 +463,16 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             null,
             diagnostics);
 
+        var appApiCompiler = new GroqAppApiCompiler(
+            fileAgentTransport,
+            ProviderConfig.Default.Get("groq") with { Model = GroqAppApiCompiler.ModelId },
+            new ProviderScopedSecretStore(secrets, AiProviderCatalog.Groq),
+            diagnostics);
+        var appApiCatalog = new FileAppApiCatalog(
+            appApiCompiler,
+            backgroundCompile: true,
+            runLog: diagnostics);
+
         var orchestrator = new Orchestrator(
             hud,
             grounding,
@@ -500,7 +510,8 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             uiElementFinder: uiElementFinder,
             shortcutCatalog: shortcutCatalog,
             focusedControlReader: uiaTextReader.ReadFocusedControl,
-            fileAgent: fileAgent);
+            fileAgent: fileAgent,
+            appApiCatalog: appApiCatalog);
         hudWindow.VoiceAudioSubmitted += pcm => orchestrator.SubmitVoiceAudio(pcm);
 
         return new OrchestratorBootstrapper(

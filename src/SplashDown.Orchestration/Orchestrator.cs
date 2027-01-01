@@ -47,6 +47,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IFileAgent? _fileAgent;
     private readonly IUiElementFinder? _uiElementFinder;
     private readonly IShortcutCatalog? _shortcutCatalog;
+    private readonly IAppApiCatalog? _appApiCatalog;
     private readonly Func<(string Name, string ControlType)?>? _focusedControlReader;
     private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
@@ -176,7 +177,8 @@ public sealed class Orchestrator : IOrchestrator
         IUiElementFinder? uiElementFinder = null,
         IShortcutCatalog? shortcutCatalog = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-        Func<(string Name, string ControlType)?>? focusedControlReader = null)
+        Func<(string Name, string ControlType)?>? focusedControlReader = null,
+        IAppApiCatalog? appApiCatalog = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -204,6 +206,7 @@ public sealed class Orchestrator : IOrchestrator
         _uiElementFinder = uiElementFinder;
         _shortcutCatalog = shortcutCatalog;
         _focusedControlReader = focusedControlReader;
+        _appApiCatalog = appApiCatalog;
         _turnStallTimeout = turnStallTimeout ?? TimeSpan.FromSeconds(25);
         if (_turnStallTimeout <= TimeSpan.Zero)
         {
@@ -1512,6 +1515,11 @@ public sealed class Orchestrator : IOrchestrator
                         groundings,
                         ct)
                     .ConfigureAwait(false);
+                var appApi = await GetAppApiSafeAsync(
+                        initialFrame.ProcessName,
+                        groundings,
+                        ct)
+                    .ConfigureAwait(false);
                 await session!
                     .SendClientTextAsync(
                         BuildLiveContext(
@@ -1521,7 +1529,8 @@ public sealed class Orchestrator : IOrchestrator
                             latestTags,
                             BuildOpenWindowsSummary(),
                             shortcuts,
-                            taskContext),
+                            taskContext,
+                            appApi),
                         true,
                         ct)
                     .ConfigureAwait(false);
@@ -2884,7 +2893,7 @@ public sealed class Orchestrator : IOrchestrator
                             }
 
                             if (mutatingActionExecuted &&
-                                (action.Kind is LiveToolActionKind.ExecuteIntent or LiveToolActionKind.FocusWindow))
+                                (action.Kind is LiveToolActionKind.ExecuteIntent or LiveToolActionKind.FocusWindow or LiveToolActionKind.AppAction))
                             {
                                 _runLog?.Log(
                                     "guard",
@@ -3684,6 +3693,178 @@ public sealed class Orchestrator : IOrchestrator
                                     break;
                                 }
 
+                                case LiveToolActionKind.AppAction:
+                                {
+                                    var appActionName = (action.Id ?? string.Empty).Trim();
+                                    if (_appApiCatalog is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "App actions are unavailable (no App API catalog configured)."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var appProcessName = latestFrame.ProcessName;
+                                    var appApiSpec = await GetAppApiSafeAsync(
+                                            appProcessName,
+                                            groundings,
+                                            ct)
+                                        .ConfigureAwait(false);
+                                    var specAction = appApiSpec?.Actions.FirstOrDefault(candidate =>
+                                        candidate is not null &&
+                                        string.Equals(
+                                            (candidate.Name ?? string.Empty).Trim(),
+                                            appActionName,
+                                            StringComparison.OrdinalIgnoreCase));
+                                    if (specAction is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = $"Unknown app action '{appActionName}' for this app."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    ActionIntent? appIntent = null;
+                                    string? appActionError = null;
+                                    var specKind = (specAction.Kind ?? string.Empty).Trim().ToLowerInvariant();
+                                    if (specKind == "hotkey")
+                                    {
+                                        var keys = (specAction.Keys ?? string.Empty).Trim();
+                                        if (keys.Length == 0)
+                                        {
+                                            appActionError = $"App action '{appActionName}' has no keys.";
+                                        }
+                                        else
+                                        {
+                                            appIntent = new ActionIntent
+                                            {
+                                                ActionType = "key_combo",
+                                                Target = string.Empty,
+                                                Parameters = new Dictionary<string, string> { ["keys"] = keys }
+                                            };
+                                        }
+                                    }
+                                    else if (specKind == "uia_click" || specKind == "uia_type")
+                                    {
+                                        if (specKind == "uia_type" && string.IsNullOrWhiteSpace(action.Text))
+                                        {
+                                            appActionError = "app_action with a uia_type action requires text.";
+                                        }
+                                        else
+                                        {
+                                            var matchedTarget = MatchAppApiTarget(specAction, groundings);
+                                            if (matchedTarget is null ||
+                                                string.IsNullOrWhiteSpace(matchedTarget.Id))
+                                            {
+                                                _appApiCatalog.Invalidate(appProcessName);
+                                                var targetLabel = !string.IsNullOrWhiteSpace(specAction.TargetName)
+                                                    ? specAction.TargetName.Trim()
+                                                    : !string.IsNullOrWhiteSpace(specAction.TargetId)
+                                                        ? specAction.TargetId.Trim()
+                                                        : specAction.Name;
+                                                appActionError =
+                                                    $"Action target '{targetLabel}' not visible on current screen; use UI tags or find_ui.";
+                                            }
+                                            else if (specKind == "uia_click")
+                                            {
+                                                appIntent = new ActionIntent
+                                                {
+                                                    ActionType = "click_element",
+                                                    Target = matchedTarget.Id.Trim(),
+                                                    Parameters = new Dictionary<string, string>()
+                                                };
+                                            }
+                                            else
+                                            {
+                                                appIntent = new ActionIntent
+                                                {
+                                                    ActionType = "type_text",
+                                                    Target = matchedTarget.Id.Trim(),
+                                                    Parameters = new Dictionary<string, string>
+                                                    {
+                                                        ["text"] = action.Text!
+                                                    }
+                                                };
+                                            }
+                                        }
+                                    }
+                                    else
+                                    {
+                                        appActionError = $"App action '{appActionName}' has unsupported kind '{specAction.Kind}'.";
+                                    }
+
+                                    if (appIntent is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = appActionError ?? "Unknown app action."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    if (IsRepeatClickBlocked(appIntent))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            $"app-action repeat-click blocked action={appActionName}");
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                repeated = true,
+                                                error = LiveRepeatedClickError
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var appSignature = GetActionSignature(appIntent);
+                                    if (IsPingPongBlocked(appSignature))
+                                    {
+                                        _runLog?.Log(
+                                            "guard",
+                                            $"app-action ping-pong blocked action={appActionName}");
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                repeated = true,
+                                                error = LivePingPongBlockedError
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    RecordActionSignature(appSignature);
+                                    var appResult = await RunLiveIntentAsync(
+                                            appIntent,
+                                            allowGroundingReuseAfterType: true)
+                                        .ConfigureAwait(false);
+                                    if (appResult.Terminal is not null)
+                                    {
+                                        return appResult.Terminal;
+                                    }
+
+                                    mutatingActionExecuted = true;
+                                    await SendActionFeedbackAsync(
+                                            call,
+                                            appResult.Receipt!,
+                                            appResult.FrameUpdated)
+                                        .ConfigureAwait(false);
+                                    break;
+                                }
+
                                 case LiveToolActionKind.SaveNote:
                                 {
                                     var note = action.Text ?? string.Empty;
@@ -4139,6 +4320,11 @@ public sealed class Orchestrator : IOrchestrator
                                             groundings,
                                             ct)
                                         .ConfigureAwait(false);
+                                    var switchedAppApi = await GetAppApiSafeAsync(
+                                            matched.ProcessName,
+                                            groundings,
+                                            ct)
+                                        .ConfigureAwait(false);
 
                                     var focusResponse = new Dictionary<string, object?>
                                     {
@@ -4146,6 +4332,7 @@ public sealed class Orchestrator : IOrchestrator
                                         ["focused"] = matched.Title,
                                         ["openWindows"] = BuildOpenWindowsSummary(),
                                         ["shortcuts"] = FormatShortcutsLine(matched.ProcessName, switchedShortcuts),
+                                        ["appApi"] = FormatAppApiLine(matched.ProcessName, switchedAppApi),
                                         ["tags"] = BuildLiveTagTable(
                                             latestTags,
                                             latestFrame,
@@ -4918,6 +5105,125 @@ public sealed class Orchestrator : IOrchestrator
         return $"Shortcuts ({app}): {string.Join(" | ", pairs)}";
     }
 
+    private async Task<AppApiSpec?> GetAppApiSafeAsync(
+        string? processName,
+        IReadOnlyList<UIElement>? grounding,
+        CancellationToken ct)
+    {
+        if (_appApiCatalog is null || string.IsNullOrWhiteSpace(processName))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await _appApiCatalog
+                .GetOrCompileAsync(processName, grounding, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static string? FormatAppApiLine(
+        string? processName,
+        AppApiSpec? spec)
+    {
+        if (spec?.Actions is null || spec.Actions.Count == 0)
+        {
+            return null;
+        }
+
+        var app = FileShortcutCatalog.NormalizeProcessName(processName);
+        if (app.Length == 0)
+        {
+            app = FileShortcutCatalog.NormalizeProcessName(spec.App);
+        }
+
+        if (app.Length == 0)
+        {
+            app = "app";
+        }
+
+        var pairs = spec.Actions
+            .Where(action => action is not null && !string.IsNullOrWhiteSpace(action.Name))
+            .Take(12)
+            .Select(action => $"{action.Name.Trim()}[{(action.Kind ?? string.Empty).Trim()}]");
+        return $"App API ({app}): {string.Join(", ", pairs)}";
+    }
+
+    private static UIElement? MatchAppApiTarget(
+        AppApiAction specAction,
+        IReadOnlyList<UIElement>? groundings)
+    {
+        if (groundings is null || specAction is null)
+        {
+            return null;
+        }
+
+        var targetId = (specAction.TargetId ?? string.Empty).Trim();
+        if (targetId.Length > 0)
+        {
+            foreach (var element in groundings)
+            {
+                if (element is not null &&
+                    string.Equals((element.Id ?? string.Empty).Trim(), targetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return element;
+                }
+            }
+        }
+
+        var targetName = (specAction.TargetName ?? string.Empty).Trim();
+        if (targetName.Length == 0)
+        {
+            return null;
+        }
+
+        var wantedType = (specAction.ControlType ?? string.Empty).Trim();
+        UIElement? firstNameMatch = null;
+        foreach (var element in groundings)
+        {
+            if (element is null)
+            {
+                continue;
+            }
+
+            var name = (element.Name ?? string.Empty).Trim();
+            var help = element is GroundedElement grounded
+                ? (grounded.HelpText ?? string.Empty).Trim()
+                : string.Empty;
+            var nameMatches =
+                string.Equals(name, targetName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(help, targetName, StringComparison.OrdinalIgnoreCase);
+            var nameContains =
+                name.Contains(targetName, StringComparison.OrdinalIgnoreCase) ||
+                help.Contains(targetName, StringComparison.OrdinalIgnoreCase);
+            if (!nameMatches && !nameContains)
+            {
+                continue;
+            }
+
+            firstNameMatch ??= element;
+            var controlType = (element.ControlType ?? string.Empty).Trim();
+            if (wantedType.Length == 0 ||
+                string.Equals(controlType, wantedType, StringComparison.OrdinalIgnoreCase) ||
+                controlType.Contains(wantedType, StringComparison.OrdinalIgnoreCase) ||
+                wantedType.Contains(controlType, StringComparison.OrdinalIgnoreCase))
+            {
+                return element;
+            }
+        }
+
+        return firstNameMatch;
+    }
+
     internal static string BuildLiveContext(
         string goal,
         CapturedFrame frame,
@@ -4925,7 +5231,8 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlyList<TaggedElement>? tags,
         IReadOnlyList<string>? openWindows,
         IReadOnlyDictionary<string, string>? shortcuts = null,
-        TaskContext? taskContext = null)
+        TaskContext? taskContext = null,
+        AppApiSpec? appApi = null)
     {
         var elements = (groundings ?? Array.Empty<UIElement>())
             .Where(element => element is not null && IsLiveInteractiveElement(element))
@@ -4953,12 +5260,15 @@ public sealed class Orchestrator : IOrchestrator
             : $"{frame.ProcessName} size={frame.Width}x{frame.Height}";
         var shortcutLine = FormatShortcutsLine(frame.ProcessName, shortcuts);
         var shortcutSection = shortcutLine is null ? string.Empty : $"{shortcutLine}\n";
+        var appApiLine = FormatAppApiLine(frame.ProcessName, appApi);
+        var appApiSection = appApiLine is null ? string.Empty : $"{appApiLine}\n";
         var goalSteps = taskContext is null ? string.Empty : $"{taskContext.FormatChecklist()}\n";
 
         return $"Goal: {goal}\n" +
                $"Window context: {windowContext}\n" +
                goalSteps +
                shortcutSection +
+               appApiSection +
                $"{windowLines}\n" +
                "Use focus_window(app) to switch to an open app instead of launching a duplicate.\n" +
                $"Numbered visual tags on the screenshot ([tag] id|label(help)|controlType[state] @zone):\n" +

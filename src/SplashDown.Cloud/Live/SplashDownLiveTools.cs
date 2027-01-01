@@ -18,6 +18,7 @@ public enum LiveToolActionKind
     FindFiles,
     FindUi,
     FileAgent,
+    AppAction,
     Wait,
     SaveNote,
     Invalid
@@ -70,6 +71,7 @@ public static class SplashDownLiveTools
             "In File Explorer or on the Desktop, opening a folder, file or app icon requires a double-click: use double_click_tag(tag) for tagged items and double_click_coords(x, y) for untagged ones. " +
             "For files in the user's Downloads, Documents, Desktop or Pictures folders, call find_files(folder, query) first (folder defaults to downloads) and then open_file(path) with a returned path — do NOT click the File Explorer search bar or type into it when find_files can locate the file. " +
             "For ANY file/folder organization (create folder, move, rename) or plain-text file editing/reading/replacing inside Downloads/Documents/Desktop/Pictures, ALWAYS call file_agent(task) FIRST instead of clicking File Explorer or Notepad menus. " +
+            "When an 'App API (<app>): ...' line in the context lists a matching action for the active desktop app, prefer calling app_action(action, text?) over manually guessing clicks or hotkeys. " +
             "When working on websites, if a button, link, or menu item on a large page isn't obvious on screen or in the [1]..[N] tags, you may call find_ui(query) (e.g. find_ui('Download')) to locate it across the page — use find_ui only for websites, not for games. " +
             "[N] badges are SplashDown clickable control tags, NEVER page text or redacted placeholders — never treat [N] numbers as hidden values or missing content. " +
             "All coordinates (x, y, fromX, fromY, toX, toY) MUST be normalized 0.0 to 1.0 or 0..1000 relative to the captured window. " +
@@ -344,6 +346,19 @@ public static class SplashDownLiveTools
                         task = new { type = "string" }
                     },
                     required = new[] { "task" }
+                }),
+            new LiveFunctionDeclaration(
+                "app_action",
+                "Run a compiled App API action for the active desktop app by name (see the 'App API (<app>): ...' context line). Pass text only for uia_type actions.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        action = new { type = "string" },
+                        text = new { type = "string" }
+                    },
+                    required = new[] { "action" }
                 })
         ];
     }
@@ -644,6 +659,17 @@ public static class SplashDownLiveTools
                 }
 
                 return new LiveToolAction(LiveToolActionKind.FileAgent, Text: task);
+            }
+
+            case "app_action":
+            {
+                if (!TryString(args, "action", out var actionName))
+                {
+                    return Invalid("app_action requires action.");
+                }
+
+                var text = TryString(args, "text", out var parsedText) ? parsedText : null;
+                return new LiveToolAction(LiveToolActionKind.AppAction, Text: text, Id: actionName);
             }
 
             case "find_ui":

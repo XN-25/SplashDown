@@ -286,6 +286,45 @@ public class HybridLiveOrchestratorTests
         public void Stop() => Stops++;
     }
 
+    private sealed class FakeAppApiCatalog : IAppApiCatalog
+    {
+        public FakeAppApiCatalog(AppApiSpec? spec)
+        {
+            Spec = spec;
+        }
+
+        public AppApiSpec? Spec { get; set; }
+        public List<string> Invalidated { get; } = [];
+        public int Calls { get; private set; }
+
+        public Task<AppApiSpec?> GetOrCompileAsync(
+            string processName,
+            IReadOnlyList<UIElement>? grounding,
+            CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult(Spec);
+        }
+
+        public void Invalidate(string processName)
+        {
+            Invalidated.Add(processName);
+        }
+
+        public static AppApiSpec NotepadSpec()
+        {
+            return new AppApiSpec(
+                "notepad",
+                [
+                    new AppApiAction("save", "hotkey", "ctrl+s", "", "", "", "Save"),
+                    new AppApiAction("click_save", "uia_click", "", "btn-save", "Save", "Button", "Click Save"),
+                    new AppApiAction("type_note", "uia_type", "", "edit-note", "Note", "Edit", "Type a note"),
+                    new AppApiAction("ghost_click", "uia_click", "", "ghost-id", "Ghost", "Button", "Click Ghost")
+                ],
+                DateTimeOffset.UtcNow);
+        }
+    }
+
     private sealed class Harness
     {
         public Harness(
@@ -312,6 +351,7 @@ public class HybridLiveOrchestratorTests
             TimeSpan? turnStallTimeout = null,
             IUiElementFinder? uiElementFinder = null,
             IShortcutCatalog? shortcutCatalog = null,
+            IAppApiCatalog? appApiCatalog = null,
             Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
             Func<(string Name, string ControlType)?>? focusedControlReader = null)
         {
@@ -369,6 +409,7 @@ public class HybridLiveOrchestratorTests
                 uiElementFinder: uiElementFinder,
                 shortcutCatalog: shortcutCatalog,
                 delayAsync: delayAsync,
+                appApiCatalog: appApiCatalog,
                 focusedControlReader: focusedControlReader);
         }
 
@@ -1342,6 +1383,218 @@ public class HybridLiveOrchestratorTests
             "Paused batch after first screen-changing action",
             skipped,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionHotkey_ListsAppApiInContextAndRoutesThroughSafetyAndExecutor()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Saved via app_action."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save the note");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Contains(
+            "App API (notepad): save[hotkey], click_save[uia_click], type_note[uia_type], ghost_click[uia_click]",
+            string.Join("\n", harness.Live.SentTexts),
+            StringComparison.Ordinal);
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("key_combo", intent.ActionType);
+        Assert.Equal("ctrl+s", intent.Parameters["keys"]);
+        Assert.Contains(
+            harness.Safety.Evaluated,
+            evaluated => evaluated.ActionType == "key_combo" &&
+                         evaluated.Parameters.TryGetValue("keys", out var keys) &&
+                         keys == "ctrl+s");
+        Assert.Contains("Saved via app_action.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionUiaClick_ResolvesCachedTargetInCurrentGrounding()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"click_save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Clicked via app_action."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("btn-save", intent.Target);
+        Assert.Contains("Clicked via app_action.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionUiaType_TypesTextIntoMatchedElement()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"type_note","text":"hello note"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Typed via app_action."}""")])
+            ],
+            grounding:
+            [
+                new UIElement
+                {
+                    Id = "btn-save",
+                    Name = "Save",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box()
+                },
+                new UIElement
+                {
+                    Id = "edit-note",
+                    Name = "Note",
+                    ControlType = "ControlType.Edit",
+                    BoundingBox = TestData.Box()
+                }
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hello note");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("type_text", intent.ActionType);
+        Assert.Equal("edit-note", intent.Target);
+        Assert.Equal("hello note", intent.Parameters["text"]);
+        Assert.Contains("Typed via app_action.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionBatch_StopsBeforeSecondMutatingAppAction()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("app_action", """{"action":"save"}"""),
+                    Tool("app_action", """{"action":"click_save"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save twice");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.Equal("key_combo", executor.Intents[0].ActionType);
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        var skipped = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("\"skipped\":true", skipped, StringComparison.Ordinal);
+        Assert.Contains(
+            "Paused batch after first screen-changing action",
+            skipped,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionUnknown_ReturnsCleanToolErrorWithoutExecuting()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"nope"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("do the unknown thing");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "Unknown app action 'nope'",
+            responseDoc.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionMissingTarget_InvalidatesCacheAndReturnsCleanToolError()
+    {
+        var executor = new FakeCanvasExecutor();
+        var catalog = new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec());
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"ghost_click"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: catalog);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click the ghost");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        Assert.Contains("notepad.exe", catalog.Invalidated);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "Action target 'Ghost' not visible on current screen; use UI tags or find_ui.",
+            responseDoc.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppActionUiaTypeWithoutText_ReturnsCleanToolErrorWithoutExecuting()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_action", """{"action":"type_note"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type a note");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
+        Assert.Contains("\"ok\":false", responseJson, StringComparison.Ordinal);
+        Assert.Contains("uia_type action requires text", responseJson, StringComparison.Ordinal);
     }
 
     [Fact]

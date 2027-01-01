@@ -1,0 +1,248 @@
+using SplashDown.Core.Interfaces;
+using SplashDown.Core.Models;
+using SplashDown.Orchestration;
+
+namespace SplashDown.Orchestration.Tests;
+
+public class FileAppApiCatalogTests : IDisposable
+{
+    private readonly string _directory;
+
+    public FileAppApiCatalogTests()
+    {
+        _directory = Path.Combine(
+            Path.GetTempPath(),
+            "SplashDown.FileAppApiCatalogTests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_directory);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_directory))
+            {
+                Directory.Delete(_directory, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    private sealed class FakeCompiler : IAppApiCompiler
+    {
+        public int Calls;
+        public string? LastProcessName;
+        public Func<string, IReadOnlyList<UIElement>, CancellationToken, Task<AppApiSpec?>>? Handler;
+
+        public Task<AppApiSpec?> CompileAsync(
+            string processName,
+            IReadOnlyList<UIElement> grounding,
+            CancellationToken ct)
+        {
+            Interlocked.Increment(ref Calls);
+            LastProcessName = processName;
+            return Handler is not null
+                ? Handler(processName, grounding, ct)
+                : Task.FromResult<AppApiSpec?>(DefaultSpec(processName));
+        }
+
+        public static AppApiSpec DefaultSpec(string app)
+        {
+            return new AppApiSpec(
+                app,
+                [
+                    new AppApiAction("save", "hotkey", "ctrl+s", "", "", "", "Save"),
+                    new AppApiAction("quit_app", "hotkey", "alt+f4", "", "", "", "Quit"),
+                    new AppApiAction("bad_keys", "hotkey", "ctrl+banana", "", "", "", "Bad keys"),
+                    new AppApiAction("click_save", "uia_click", "", "btn-save", "Save", "Button", "Click Save"),
+                    new AppApiAction("type_note", "uia_type", "", "edit-note", "Note", "Edit", "Type a note")
+                ],
+                DateTimeOffset.UtcNow);
+        }
+    }
+
+    private static List<UIElement> RichGrounding()
+    {
+        return
+        [
+            Element("btn-save", "Save", "Button"),
+            Element("edit-note", "Note", "Edit"),
+            Element("btn-find", "Find", "Button"),
+            Element("btn-open", "Open", "Button"),
+            Element("btn-print", "Print", "Button")
+        ];
+    }
+
+    private static UIElement Element(string id, string name, string controlType)
+    {
+        return new UIElement
+        {
+            Id = id,
+            Name = name,
+            ControlType = controlType,
+            BoundingBox = TestData.Box()
+        };
+    }
+
+    [Fact]
+    public async Task DiskCaching_ReloadsWithoutRecompiling_AndStripsUnsafeHotkeys()
+    {
+        var compiler = new FakeCompiler();
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        var spec = await catalog.GetOrCompileAsync("notepad.exe", RichGrounding(), CancellationToken.None);
+
+        Assert.NotNull(spec);
+        Assert.Equal("notepad", spec!.App);
+        Assert.Equal(
+            new[] { "save", "click_save", "type_note" },
+            spec.Actions.Select(action => action.Name));
+        Assert.Equal(1, compiler.Calls);
+        Assert.True(File.Exists(Path.Combine(_directory, "notepad.json")));
+
+        var again = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(again);
+        Assert.Equal(1, compiler.Calls);
+
+        var reloadedCompiler = new FakeCompiler();
+        var reloaded = new FileAppApiCatalog(reloadedCompiler, cacheDirectory: _directory);
+        var fromDisk = await reloaded.GetOrCompileAsync("notepad", null, CancellationToken.None);
+        Assert.NotNull(fromDisk);
+        Assert.Equal(
+            new[] { "save", "click_save", "type_note" },
+            fromDisk!.Actions.Select(action => action.Name));
+        Assert.Equal("ctrl+s", fromDisk.Actions[0].Keys);
+        Assert.Equal(0, reloadedCompiler.Calls);
+    }
+
+    [Fact]
+    public async Task EmptySpec_IsCachedCleanlyAndNotRecompiled()
+    {
+        var compiler = new FakeCompiler
+        {
+            Handler = (app, _, _) => Task.FromResult<AppApiSpec?>(
+                new AppApiSpec(app, [], DateTimeOffset.UtcNow))
+        };
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        var first = await catalog.GetOrCompileAsync("game", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.Empty(first!.Actions);
+
+        var reloadedCompiler = new FakeCompiler();
+        var reloaded = new FileAppApiCatalog(reloadedCompiler, cacheDirectory: _directory);
+        var fromDisk = await reloaded.GetOrCompileAsync("game", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(fromDisk);
+        Assert.Empty(fromDisk!.Actions);
+        Assert.Equal(1, compiler.Calls);
+        Assert.Equal(0, reloadedCompiler.Calls);
+    }
+
+    [Fact]
+    public async Task BrowserBlankAndExcludedProcesses_AreSkippedWithoutCompiling()
+    {
+        var compiler = new FakeCompiler();
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        Assert.Null(await catalog.GetOrCompileAsync("msedge.exe", RichGrounding(), CancellationToken.None));
+        Assert.Null(await catalog.GetOrCompileAsync("chrome", RichGrounding(), CancellationToken.None));
+        Assert.Null(await catalog.GetOrCompileAsync("   ", RichGrounding(), CancellationToken.None));
+        Assert.Null(await catalog.GetOrCompileAsync("powershell.exe", RichGrounding(), CancellationToken.None));
+        Assert.Equal(0, compiler.Calls);
+    }
+
+    [Fact]
+    public async Task InsufficientGrounding_DoesNotCompileOrCache()
+    {
+        var compiler = new FakeCompiler();
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+        var sparse = new List<UIElement>
+        {
+            Element("btn-save", "Save", "Button"),
+            Element("edit-note", "Note", "Edit")
+        };
+
+        Assert.Null(await catalog.GetOrCompileAsync("notepad", sparse, CancellationToken.None));
+        Assert.Equal(0, compiler.Calls);
+        Assert.False(File.Exists(Path.Combine(_directory, "notepad.json")));
+
+        var spec = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(spec);
+        Assert.Equal(1, compiler.Calls);
+    }
+
+    [Fact]
+    public async Task BackgroundCompile_ReturnsImmediatelyThenCaches()
+    {
+        var gate = new TaskCompletionSource<AppApiSpec?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var compiler = new FakeCompiler
+        {
+            Handler = (_, _, _) => gate.Task
+        };
+        var catalog = new FileAppApiCatalog(
+            compiler,
+            cacheDirectory: _directory,
+            backgroundCompile: true);
+
+        var first = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+
+        Assert.Null(first);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref compiler.Calls) == 1, TimeSpan.FromSeconds(2)));
+
+        gate.SetResult(FakeCompiler.DefaultSpec("notepad"));
+
+        AppApiSpec? cached = null;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && cached is null)
+        {
+            cached = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+            if (cached is null)
+            {
+                await Task.Delay(10);
+            }
+        }
+
+        Assert.NotNull(cached);
+        Assert.Equal(1, compiler.Calls);
+    }
+
+    [Fact]
+    public async Task Invalidate_ClearsMemoryAndDisk_AndRecompilesNextTime()
+    {
+        var compiler = new FakeCompiler();
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        var first = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.Equal(1, compiler.Calls);
+
+        catalog.Invalidate("notepad.exe");
+
+        Assert.False(File.Exists(Path.Combine(_directory, "notepad.json")));
+        var second = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.Equal(2, compiler.Calls);
+    }
+
+    [Fact]
+    public async Task CompilerReturningNull_IsNotCached_AndRetriesNextTime()
+    {
+        var compiler = new FakeCompiler
+        {
+            Handler = (_, _, _) => Task.FromResult<AppApiSpec?>(null)
+        };
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        Assert.Null(await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None));
+        Assert.False(File.Exists(Path.Combine(_directory, "notepad.json")));
+
+        compiler.Handler = null;
+        var spec = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+        Assert.NotNull(spec);
+        Assert.Equal(2, compiler.Calls);
+    }
+}
