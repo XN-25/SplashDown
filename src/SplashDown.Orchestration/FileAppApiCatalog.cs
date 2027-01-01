@@ -197,11 +197,21 @@ public sealed class FileAppApiCatalog : IAppApiCatalog
                     var compiled = await _compiler
                         .CompileAsync(appKey, grounding!, CancellationToken.None)
                         .ConfigureAwait(false);
+                    if (compiled is null)
+                    {
+                        _runLog?.Log("app-api", $"empty app={appKey}");
+                    }
+
                     StoreCompiled(appKey, compiled);
                 }
-                catch
+                catch (OperationCanceledException)
+                {
+                    // Background compilation was cancelled; best-effort, never fail a prompt.
+                }
+                catch (Exception ex)
                 {
                     // Background compilation is best-effort; never fail a prompt.
+                    _runLog?.Log("app-api", $"compile-error app={appKey} error={ex.Message}");
                 }
                 finally
                 {
@@ -217,14 +227,24 @@ public sealed class FileAppApiCatalog : IAppApiCatalog
         try
         {
             var compiled = await _compiler.CompileAsync(appKey, grounding!, ct).ConfigureAwait(false);
+            if (compiled is null)
+            {
+                _runLog?.Log("app-api", $"empty app={appKey}");
+            }
+
             return StoreCompiled(appKey, compiled);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (OperationCanceledException)
         {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _runLog?.Log("app-api", $"compile-error app={appKey} error={ex.Message}");
             return null;
         }
         finally

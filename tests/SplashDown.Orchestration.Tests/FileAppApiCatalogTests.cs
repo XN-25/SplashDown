@@ -279,6 +279,68 @@ public class FileAppApiCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task CompileFailures_LogEmptyAndCompileError_ForForegroundPath()
+    {
+        var compiler = new FakeCompiler
+        {
+            Handler = (_, _, _) => Task.FromResult<AppApiSpec?>(null)
+        };
+        var runLog = new FakeRunLog();
+        var catalog = new FileAppApiCatalog(
+            compiler,
+            cacheDirectory: _directory,
+            runLog: runLog);
+
+        Assert.Null(await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None));
+        Assert.Contains(runLog.Lines, line => line.Contains("[app-api] empty app=notepad", StringComparison.Ordinal));
+
+        compiler.Handler = (_, _, _) => throw new InvalidOperationException("boom");
+        Assert.Null(await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None));
+        Assert.Contains(
+            runLog.Lines,
+            line => line.Contains("[app-api] compile-error app=notepad error=boom", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CompileFailures_LogEmptyAndCompileError_ForBackgroundPath()
+    {
+        var compiler = new FakeCompiler
+        {
+            Handler = (_, _, _) => Task.FromResult<AppApiSpec?>(null)
+        };
+        var runLog = new FakeRunLog();
+        var catalog = new FileAppApiCatalog(
+            compiler,
+            cacheDirectory: _directory,
+            backgroundCompile: true,
+            runLog: runLog);
+
+        Assert.Null(await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None));
+        Assert.True(SpinWait.SpinUntil(
+            () => HasRunLogLine(runLog, "[app-api] empty app=notepad"),
+            TimeSpan.FromSeconds(2)));
+
+        compiler.Handler = (_, _, _) => throw new InvalidOperationException("bg-boom");
+        Assert.Null(await catalog.GetOrCompileAsync("calculator", RichGrounding(), CancellationToken.None));
+        Assert.True(SpinWait.SpinUntil(
+            () => HasRunLogLine(runLog, "[app-api] compile-error app=calculator error=bg-boom"),
+            TimeSpan.FromSeconds(2)));
+    }
+
+    private static bool HasRunLogLine(FakeRunLog runLog, string fragment)
+    {
+        try
+        {
+            return runLog.Lines.Any(line => line.Contains(fragment, StringComparison.Ordinal));
+        }
+        catch (InvalidOperationException)
+        {
+            // Background compilation appends to the shared list concurrently.
+            return false;
+        }
+    }
+
+    [Fact]
     public async Task CompilerReturningNull_IsNotCached_AndRetriesNextTime()
     {
         var compiler = new FakeCompiler

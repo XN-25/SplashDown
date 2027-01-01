@@ -288,13 +288,18 @@ public class HybridLiveOrchestratorTests
 
     private sealed class FakeAppApiCatalog : IAppApiCatalog
     {
-        public FakeAppApiCatalog(AppApiSpec? spec)
+        public FakeAppApiCatalog(
+            AppApiSpec? spec,
+            Func<string, string?, AppApiSpec?>? resolver = null)
         {
             Spec = spec;
+            Resolver = resolver;
         }
 
         public AppApiSpec? Spec { get; set; }
+        public Func<string, string?, AppApiSpec?>? Resolver { get; set; }
         public List<string> Invalidated { get; } = [];
+        public List<string> ProcessNames { get; } = [];
         public List<string?> WindowTitles { get; } = [];
         public int Calls { get; private set; }
 
@@ -305,8 +310,10 @@ public class HybridLiveOrchestratorTests
             string? windowTitle = null)
         {
             Calls++;
+            ProcessNames.Add(processName);
             WindowTitles.Add(windowTitle);
-            return Task.FromResult(Spec);
+            var spec = Resolver is not null ? Resolver(processName, windowTitle) : Spec;
+            return Task.FromResult(spec);
         }
 
         public void Invalidate(string processName, string? windowTitle = null)
@@ -1614,6 +1621,108 @@ public class HybridLiveOrchestratorTests
         Assert.Equal("click_element", intent.ActionType);
         Assert.Equal("btn-save", intent.Target);
         Assert.Contains("Clicked the clock button.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_LaunchAppActionFeedback_CompilesAndSurfacesAppApiOncePerKey()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var catalog = new FakeAppApiCatalog(
+            null,
+            (processName, _) => string.Equals(processName, "notepad.exe", StringComparison.OrdinalIgnoreCase)
+                ? FakeAppApiCatalog.NotepadSpec()
+                : null);
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("launch_app", """{"app":"notepad.exe"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened and clicked."}""")])
+            ],
+            executor: executor,
+            windowProvider: provider,
+            appApiCatalog: catalog);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open notepad and save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        using var launchDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.True(launchDoc.RootElement.TryGetProperty("appApi", out var launchAppApi));
+        Assert.Contains(
+            "App API (notepad): save[hotkey]",
+            launchAppApi.GetString(),
+            StringComparison.Ordinal);
+        using var clickDoc = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(clickDoc.RootElement.TryGetProperty("appApi", out _));
+        Assert.Equal(
+            1,
+            catalog.ProcessNames.Count(name =>
+                string.Equals(name, "notepad.exe", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public async Task LiveGoal_ActionFeedback_BackgroundCompileSurfacesAppApiOnNextTurn()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor(
+            onExecute: intent =>
+            {
+                if (intent.ActionType == "launch_app")
+                {
+                    provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+                }
+            });
+        var notepadCompileCalls = 0;
+        var catalog = new FakeAppApiCatalog(
+            null,
+            (processName, _) =>
+            {
+                if (!string.Equals(processName, "notepad.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                return Interlocked.Increment(ref notepadCompileCalls) == 1
+                    ? null
+                    : FakeAppApiCatalog.NotepadSpec();
+            });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("launch_app", """{"app":"notepad.exe"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Opened and clicked."}""")])
+            ],
+            executor: executor,
+            windowProvider: provider,
+            appApiCatalog: catalog);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("open notepad and save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        Assert.Equal(2, notepadCompileCalls);
+        using var launchDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(launchDoc.RootElement.TryGetProperty("appApi", out _));
+        using var clickDoc = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.True(clickDoc.RootElement.TryGetProperty("appApi", out var appApi));
+        Assert.Contains(
+            "App API (notepad): save[hotkey]",
+            appApi.GetString(),
+            StringComparison.Ordinal);
     }
 
     [Fact]

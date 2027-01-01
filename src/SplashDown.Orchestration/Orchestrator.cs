@@ -989,6 +989,7 @@ public sealed class Orchestrator : IOrchestrator
         IReadOnlySet<string>? latestNewlyAppearedKeys = null;
         HashSet<string>? trackedElementKeys = null;
         IntPtr trackedKeysHwnd = IntPtr.Zero;
+        var sentAppApiKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void LogTiming()
         {
@@ -1522,6 +1523,12 @@ public sealed class Orchestrator : IOrchestrator
                         ct,
                         initialWindowTitle)
                     .ConfigureAwait(false);
+                if (appApi?.Actions.Count > 0)
+                {
+                    sentAppApiKeys.Add(
+                        FileAppApiCatalog.ResolveAppKey(initialFrame.ProcessName, initialWindowTitle));
+                }
+
                 await session!
                     .SendClientTextAsync(
                         BuildLiveContext(
@@ -2289,7 +2296,7 @@ public sealed class Orchestrator : IOrchestrator
                 return new LiveIntentResult(receipt, null, frameUpdated);
             }
 
-            object BuildActionResponse(ExecutionReceipt receipt)
+            object BuildActionResponse(ExecutionReceipt receipt, string? appApiLine = null)
             {
                 var tagTable = BuildLiveTagTable(
                     latestTags,
@@ -2365,6 +2372,11 @@ public sealed class Orchestrator : IOrchestrator
                     response["workingNotes"] = workingNotes.ToArray();
                 }
 
+                if (!string.IsNullOrWhiteSpace(appApiLine))
+                {
+                    response["appApi"] = appApiLine;
+                }
+
                 return response;
             }
 
@@ -2383,9 +2395,36 @@ public sealed class Orchestrator : IOrchestrator
                     typeOnlyGoalSatisfied = true;
                 }
 
+                string? appApiLine = null;
+                if (_appApiCatalog is not null &&
+                    latestFrame is { ProcessName.Length: > 0 })
+                {
+                    var currentTitle = GetCurrentWindowTitle(targetHwnd);
+                    var resolvedKey = FileAppApiCatalog.ResolveAppKey(
+                        latestFrame.ProcessName,
+                        currentTitle);
+                    if (resolvedKey.Length > 0 && !sentAppApiKeys.Contains(resolvedKey))
+                    {
+                        var liveAppApi = await GetAppApiSafeAsync(
+                                latestFrame.ProcessName,
+                                groundings,
+                                ct,
+                                currentTitle)
+                            .ConfigureAwait(false);
+                        appApiLine = FormatAppApiLine(
+                            latestFrame.ProcessName,
+                            liveAppApi,
+                            currentTitle);
+                        if (!string.IsNullOrWhiteSpace(appApiLine))
+                        {
+                            sentAppApiKeys.Add(resolvedKey);
+                        }
+                    }
+                }
+
                 await session!
                     .SendToolResponsesAsync(
-                        [new LiveToolResult(call.Id, call.Name, BuildActionResponse(receipt))],
+                        [new LiveToolResult(call.Id, call.Name, BuildActionResponse(receipt, appApiLine))],
                         ct)
                     .ConfigureAwait(false);
 
@@ -3770,6 +3809,10 @@ public sealed class Orchestrator : IOrchestrator
                                                 string.IsNullOrWhiteSpace(matchedTarget.Id))
                                             {
                                                 _appApiCatalog.Invalidate(appProcessName, appWindowTitle);
+                                                sentAppApiKeys.Remove(
+                                                    FileAppApiCatalog.ResolveAppKey(
+                                                        appProcessName,
+                                                        appWindowTitle));
                                                 var targetLabel = !string.IsNullOrWhiteSpace(specAction.TargetName)
                                                     ? specAction.TargetName.Trim()
                                                     : !string.IsNullOrWhiteSpace(specAction.TargetId)
@@ -4331,6 +4374,11 @@ public sealed class Orchestrator : IOrchestrator
                                             ct,
                                             matched.Title)
                                         .ConfigureAwait(false);
+                                    if (switchedAppApi?.Actions.Count > 0)
+                                    {
+                                        sentAppApiKeys.Add(
+                                            FileAppApiCatalog.ResolveAppKey(matched.ProcessName, matched.Title));
+                                    }
 
                                     var focusResponse = new Dictionary<string, object?>
                                     {
