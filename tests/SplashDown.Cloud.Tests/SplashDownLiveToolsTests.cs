@@ -458,6 +458,22 @@ public class SplashDownLiveToolsTests
             instruction,
             StringComparison.Ordinal);
         Assert.Contains(
+            "In Windows Clock Stopwatch, there is NO Stop button",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "click Pause (StopwatchPlayPauseButton) ONCE; NEVER click Reset (StopWatchResetButton) when asked to stop.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "When Microsoft Word opens its Start screen, always click 'Blank document' (never 'Welcome to Word').",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "For creating, reading, editing, or converting Word (.docx), PDF, text/code, or photo/picture files inside Downloads/Documents/Desktop/Pictures, use file_agent(task) FIRST (and open_path if asked to show it); only type directly inside Word when the user explicitly asks to write inside the live Word window.",
+            instruction,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "When the user asks a general question about content visible on screen",
             instruction,
             StringComparison.Ordinal);

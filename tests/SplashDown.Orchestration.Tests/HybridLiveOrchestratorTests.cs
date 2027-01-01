@@ -4724,6 +4724,17 @@ public class HybridLiveOrchestratorTests
         Assert.False(Orchestrator.CanStartWithoutWindow(null));
     }
 
+    [Theory]
+    [InlineData("write a report.docx")]
+    [InlineData("read the report.pdf")]
+    [InlineData("describe screen.png")]
+    [InlineData("convert photo.png to jpg")]
+    [InlineData("resize banner.jpg")]
+    public void CanStartWithoutWindow_AllowsFileAgentMediaGoals(string goal)
+    {
+        Assert.True(Orchestrator.CanStartWithoutWindow(goal));
+    }
+
     [Fact]
     public async Task LiveGoal_FindFiles_ReturnsInjectedLocalMatchesToModel()
     {

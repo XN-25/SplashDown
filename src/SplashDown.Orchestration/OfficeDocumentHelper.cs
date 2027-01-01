@@ -382,79 +382,94 @@ public static class OfficeDocumentHelper
 
         try
         {
-            // Read document.xml from source
-            using var srcZip = ZipFile.OpenRead(srcPath);
-            var entry = srcZip.GetEntry("word/document.xml");
-            if (entry is null)
-            {
-                return 0;
-            }
+            // Read document.xml from source. Build the updated package in memory
+            // so srcPath == dstPath (in-place replace) is safe.
             string xml;
-            using (var s = entry.Open())
-            using (var r = new StreamReader(s, Encoding.UTF8))
+            using (var srcZip = ZipFile.OpenRead(srcPath))
             {
+                var entry = srcZip.GetEntry("word/document.xml");
+                if (entry is null)
+                {
+                    return 0;
+                }
+                using var s = entry.Open();
+                using var r = new StreamReader(s, Encoding.UTF8);
                 xml = r.ReadToEnd();
             }
 
-            // Count and replace
-            int count = 0;
-            // Simple approach: replace in text nodes
-            var doc = XDocument.Parse(xml);
-            foreach (var t in doc.Descendants(W + "t"))
+            XDocument doc;
+            try
             {
-                var val = t.Value;
-                var c = val.Split(find).Length - 1;
-                if (c > 0)
+                doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
+            }
+            catch
+            {
+                return 0;
+            }
+
+            // Replace within each paragraph's combined text so matches that span
+            // multiple w:t runs (common in Word documents) are still replaced.
+            int count = 0;
+            foreach (var para in doc.Descendants(W + "p"))
+            {
+                var nodes = para.Descendants(W + "t").ToList();
+                if (nodes.Count == 0)
                 {
-                    count += c;
-                    t.Value = val.Replace(find, replace);
+                    continue;
+                }
+                var combined = string.Concat(nodes.Select(n => n.Value));
+                var c = combined.Split(find).Length - 1;
+                if (c == 0)
+                {
+                    continue;
+                }
+                count += c;
+                var replaced = combined.Replace(find, replace);
+                nodes[0].Value = replaced;
+                nodes[0].SetAttributeValue(XNamespace.Xml + "space", "preserve");
+                for (var i = 1; i < nodes.Count; i++)
+                {
+                    nodes[i].Value = string.Empty;
                 }
             }
 
-            // If no matches in individual t nodes, try full xml replacement
             if (count == 0)
             {
-                count = xml.Split(find).Length - 1;
-                xml = xml.Replace(find, replace);
-            }
-            else
-            {
-                xml = doc.ToString();
+                return 0;
             }
 
-            // Write to destination
-            if (File.Exists(dstPath))
-            {
-                File.Delete(dstPath);
-            }
+            var updatedXml = doc.ToString();
 
-            // Copy all entries from source, replacing document.xml
+            byte[] output;
             using (var srcZip2 = ZipFile.OpenRead(srcPath))
-            using (var dstZip = ZipFile.Open(dstPath, ZipArchiveMode.Create))
+            using (var ms = new MemoryStream())
             {
-                foreach (var e in srcZip2.Entries)
+                using (var dstZip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
                 {
-                    if (e.FullName == "word/document.xml")
+                    foreach (var e in srcZip2.Entries)
                     {
                         var newEntry = dstZip.CreateEntry(e.FullName);
-                        using (var s = newEntry.Open())
-                        using (var w = new StreamWriter(s, Encoding.UTF8))
+                        using var dst = newEntry.Open();
+                        if (e.FullName == "word/document.xml")
                         {
-                            w.Write(xml);
+                            using var w = new StreamWriter(dst, new UTF8Encoding(false));
+                            w.Write(updatedXml);
                         }
-                    }
-                    else
-                    {
-                        var newEntry = dstZip.CreateEntry(e.FullName);
-                        using (var src = e.Open())
-                        using (var dst = newEntry.Open())
+                        else
                         {
+                            using var src = e.Open();
                             src.CopyTo(dst);
                         }
                     }
                 }
+                output = ms.ToArray();
             }
 
+            if (File.Exists(dstPath))
+            {
+                File.Delete(dstPath);
+            }
+            File.WriteAllBytes(dstPath, output);
             return count;
         }
         catch
@@ -610,44 +625,114 @@ public static class OfficeDocumentHelper
         try
         {
             var rtf = File.ReadAllText(path, Encoding.UTF8);
-            // Basic RTF to text: strip control words and braces
             var sb = new StringBuilder();
-            int i = 0;
-            bool inControl = false;
+            var i = 0;
             while (i < rtf.Length)
             {
-                char c = rtf[i];
-                if (c == '{')
+                var c = rtf[i];
+                if (c == '\r' || c == '\n')
                 {
                     i++;
                     continue;
                 }
-                if (c == '}')
+                if (c == '{' || c == '}')
                 {
                     i++;
                     continue;
                 }
-                if (c == '\\')
-                {
-                    inControl = true;
-                    i++;
-                    // Skip control word
-                    while (i < rtf.Length && (char.IsLetter(rtf[i]) || rtf[i] == '-'))
-                    {
-                        i++;
-                    }
-                    if (i < rtf.Length && rtf[i] == ' ')
-                    {
-                        i++;
-                    }
-                    inControl = false;
-                    continue;
-                }
-                if (!inControl && c != '\r' && c != '\n')
+                if (c != '\\')
                 {
                     sb.Append(c);
+                    i++;
                 }
-                i++;
+                else
+                {
+                    i++;
+                    if (i >= rtf.Length)
+                    {
+                        break;
+                    }
+                    var next = rtf[i];
+                    if (next == '\\' || next == '{' || next == '}')
+                    {
+                        sb.Append(next);
+                        i++;
+                    }
+                    else if (next == '\'' && i + 2 < rtf.Length)
+                    {
+                        var hex = rtf.Substring(i + 1, 2);
+                        if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var code))
+                        {
+                            sb.Append((char)code);
+                        }
+                        i += 3;
+                    }
+                    else if (next == '~')
+                    {
+                        sb.Append(' ');
+                        i++;
+                    }
+                    else if (next == '*')
+                    {
+                        i++;
+                    }
+                    else if (char.IsLetter(next))
+                    {
+                        var start = i;
+                        while (i < rtf.Length && char.IsLetter(rtf[i]))
+                        {
+                            i++;
+                        }
+                        var word = rtf[start..i];
+                        int? param = null;
+                        var paramStart = i;
+                        if (i < rtf.Length && (rtf[i] == '-' || char.IsDigit(rtf[i])))
+                        {
+                            if (rtf[i] == '-')
+                            {
+                                i++;
+                            }
+                            while (i < rtf.Length && char.IsDigit(rtf[i]))
+                            {
+                                i++;
+                            }
+                            if (int.TryParse(rtf[paramStart..i], out var parsed))
+                            {
+                                param = parsed;
+                            }
+                        }
+                        if (i < rtf.Length && rtf[i] == ' ')
+                        {
+                            i++;
+                        }
+                        if (word == "par" || word == "line")
+                        {
+                            sb.Append('\n');
+                        }
+                        else if (word == "tab")
+                        {
+                            sb.Append('\t');
+                        }
+                        else if (word == "u" && param is not null)
+                        {
+                            var code = param.Value < 0 ? param.Value + 65536 : param.Value;
+                            if (code >= 0 && code <= 0xFFFF)
+                            {
+                                sb.Append((char)code);
+                            }
+                            // RTF \uN is followed by a replacement character; skip it
+                            if (i < rtf.Length && rtf[i] != '\\')
+                            {
+                                i++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                }
+
                 if (sb.Length >= maxChars)
                 {
                     break;
@@ -679,7 +764,7 @@ public static class OfficeDocumentHelper
         sb.Append(@"{\rtf1\ansi\deff0 ");
         foreach (var line in (content ?? string.Empty).Split('\n'))
         {
-            sb.Append(EscapeRtf(line));
+            sb.Append(EscapeRtf(line.TrimEnd('\r')));
             sb.Append(@"\par ");
         }
         sb.Append('}');
@@ -699,7 +784,8 @@ public static class OfficeDocumentHelper
             }
             else if (c > 127)
             {
-                sb.Append($"\\u{(int)c}?");
+                var code = c > 32767 ? (int)c - 65536 : (int)c;
+                sb.Append($"\\u{code}?");
             }
             else
             {
