@@ -1396,6 +1396,105 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_MultiCallBatch_StopsAfterTypeIntoTagBeforeClickTag()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("type_into_tag", """{"tag":1,"text":"hello"}"""),
+                    Tool("click_tag", """{"tag":1}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hello then click");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Collection(
+            executor.Intents,
+            click =>
+            {
+                Assert.Equal("click_element", click.ActionType);
+                Assert.Equal("btn-save", click.Target);
+            },
+            type =>
+            {
+                Assert.Equal("type_text", type.ActionType);
+                Assert.Equal("btn-save", type.Target);
+                Assert.Equal("hello", type.Parameters["text"]);
+            });
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        using var skippedDoc = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(skippedDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(skippedDoc.RootElement.GetProperty("skipped").GetBoolean());
+        Assert.Contains(
+            "Paused batch after first screen-changing action",
+            skippedDoc.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("live-batch-stopped after=previous-mutating-action skipped=click_tag", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_TypeIntoTag_TargetVanishingAfterClick_FallsBackToFocusedElementType()
+    {
+        var grounding = new FakeGrounding(
+        [
+            new GroundedElement
+            {
+                Id = "edit-focus",
+                Name = "Message",
+                ControlType = "ControlType.Edit",
+                BoundingBox = TestData.Box(170, 140, 80, 40)
+            }
+        ]);
+        var executor = new FakeCanvasExecutor(onExecute: intent =>
+        {
+            if (string.Equals(intent.ActionType, "click_element", StringComparison.Ordinal))
+            {
+                grounding.Elements.Clear();
+            }
+        });
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("type_into_tag", """{"tag":1,"text":"hello"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Typed."}""")])
+            ],
+            groundingService: grounding,
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hello");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Collection(
+            executor.Intents,
+            click =>
+            {
+                Assert.Equal("click_element", click.ActionType);
+                Assert.Equal("edit-focus", click.Target);
+            },
+            type =>
+            {
+                Assert.Equal("type_text", type.ActionType);
+                Assert.Equal(string.Empty, type.Target);
+                Assert.Equal("hello", type.Parameters["text"]);
+            });
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.True(responseDoc.RootElement.GetProperty("executed").GetBoolean());
+    }
+
+    [Fact]
     public async Task LiveGoal_AppActionHotkey_ListsAppApiInContextAndRoutesThroughSafetyAndExecutor()
     {
         var executor = new FakeCanvasExecutor();

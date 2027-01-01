@@ -2935,7 +2935,13 @@ public sealed class Orchestrator : IOrchestrator
                             }
 
                             if (mutatingActionExecuted &&
-                                (action.Kind is LiveToolActionKind.ExecuteIntent or LiveToolActionKind.FocusWindow or LiveToolActionKind.AppAction))
+                                (action.Kind is LiveToolActionKind.ExecuteIntent or
+                                    LiveToolActionKind.FocusWindow or
+                                    LiveToolActionKind.AppAction or
+                                    LiveToolActionKind.ClickTag or
+                                    LiveToolActionKind.HoverTag or
+                                    LiveToolActionKind.TypeIntoTag or
+                                    LiveToolActionKind.TypeAtCoords))
                             {
                                 _runLog?.Log(
                                     "guard",
@@ -4530,6 +4536,7 @@ public sealed class Orchestrator : IOrchestrator
                                         return result.Terminal;
                                     }
 
+                                    mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(
                                             call,
                                             result.Receipt!,
@@ -4592,6 +4599,7 @@ public sealed class Orchestrator : IOrchestrator
                                         return result.Terminal;
                                     }
 
+                                    mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(
                                             call,
                                             result.Receipt!,
@@ -4660,6 +4668,13 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (lastReceipt.Status == ActionStatus.Success)
                                     {
+                                        if (!string.IsNullOrWhiteSpace(typeTarget) &&
+                                            FindGroundedElementById(groundings, typeTarget) is null &&
+                                            !HasGroundingElementId(groundings, typeTarget))
+                                        {
+                                            typeTarget = string.Empty;
+                                        }
+
                                         var typeIntent = new ActionIntent
                                         {
                                             ActionType = "type_text",
@@ -4709,6 +4724,7 @@ public sealed class Orchestrator : IOrchestrator
                                         }
                                     }
 
+                                    mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
                                         .ConfigureAwait(false);
                                     break;
@@ -4777,6 +4793,7 @@ public sealed class Orchestrator : IOrchestrator
                                         frameUpdated |= enterResult.FrameUpdated;
                                     }
 
+                                    mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
                                         .ConfigureAwait(false);
                                     break;
@@ -7112,6 +7129,31 @@ public sealed class Orchestrator : IOrchestrator
         var dx = x1 - x2;
         var dy = y1 - y2;
         return Math.Sqrt((dx * dx) + (dy * dy));
+    }
+
+    private static bool HasGroundingElementId(
+        IReadOnlyList<UIElement>? groundings,
+        string? id)
+    {
+        if (groundings is null || string.IsNullOrWhiteSpace(id))
+        {
+            return false;
+        }
+
+        var target = id.Trim();
+        foreach (var element in groundings)
+        {
+            if (element is not null &&
+                string.Equals(
+                    (element.Id ?? string.Empty).Trim(),
+                    target,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static GroundedElement? FindGroundedElementById(
