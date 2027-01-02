@@ -182,4 +182,125 @@ public class GroqAppApiCompilerTests
 
         Assert.Null(spec);
     }
+
+    private static string SummaryContent(string requestBody)
+    {
+        using var document = JsonDocument.Parse(requestBody);
+        return document.RootElement
+            .GetProperty("messages")[1]
+            .GetProperty("content")
+            .GetString() ?? string.Empty;
+    }
+
+    [Fact]
+    public async Task CompileAsync_SkipsWindowChrome_AndSendsControlsPastSlot60()
+    {
+        var grounding = new List<UIElement>
+        {
+            new UIElement
+            {
+                Id = "SystemMenuBar",
+                Name = "System Menu Bar",
+                ControlType = "MenuBar",
+                BoundingBox = new BoundingBox { X = 0, Y = 0, Width = 120, Height = 24 }
+            },
+            new UIElement
+            {
+                Id = "Minimize",
+                Name = "Minimize",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 600, Y = 0, Width = 40, Height = 24 }
+            },
+            new UIElement
+            {
+                Id = "Maximize",
+                Name = "Maximize",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 640, Y = 0, Width = 40, Height = 24 }
+            },
+            new UIElement
+            {
+                Id = "Close",
+                Name = "Close",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 680, Y = 0, Width = 40, Height = 24 }
+            },
+            new UIElement
+            {
+                Id = "TitleBar",
+                Name = "Title Bar",
+                ControlType = "TitleBar",
+                BoundingBox = new BoundingBox { X = 120, Y = 0, Width = 480, Height = 24 }
+            }
+        };
+        for (var index = 1; index <= 100; index++)
+        {
+            grounding.Add(new UIElement
+            {
+                Id = $"real-control-{index}",
+                Name = $"Real {index}",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 0, Y = 30 + index, Width = 80, Height = 24 }
+            });
+        }
+
+        var transport = new RecordingTransport(TestSupport.OpenAiContentResponse(ActionsJson));
+        var compiler = new GroqAppApiCompiler(
+            transport,
+            GptOssEndpoint,
+            new FakeSecretStore("k"));
+
+        var spec = await compiler.CompileAsync("notepad", grounding, CancellationToken.None);
+
+        Assert.NotNull(spec);
+        Assert.Equal(90, GroqAppApiCompiler.MaxSummaryElements);
+        var content = SummaryContent(transport.LastRequestBody!);
+        var lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2 + GroqAppApiCompiler.MaxSummaryElements, lines.Length);
+        Assert.Contains(lines, line => line.StartsWith("real-control-80|", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.StartsWith("real-control-90|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("real-control-91|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("Minimize|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("Maximize|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("Close|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("SystemMenuBar|", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("TitleBar|", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CompileAsync_KeepsChromeFallback_WhenRealControlsDoNotFillCap()
+    {
+        var grounding = new List<UIElement>
+        {
+            new UIElement
+            {
+                Id = "Minimize",
+                Name = "Minimize",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 600, Y = 0, Width = 40, Height = 24 }
+            },
+            new UIElement
+            {
+                Id = "btn-save",
+                Name = "Save",
+                ControlType = "Button",
+                BoundingBox = new BoundingBox { X = 0, Y = 40, Width = 80, Height = 24 }
+            }
+        };
+
+        var transport = new RecordingTransport(TestSupport.OpenAiContentResponse(ActionsJson));
+        var compiler = new GroqAppApiCompiler(
+            transport,
+            GptOssEndpoint,
+            new FakeSecretStore("k"));
+
+        var spec = await compiler.CompileAsync("notepad", grounding, CancellationToken.None);
+
+        Assert.NotNull(spec);
+        var content = SummaryContent(transport.LastRequestBody!);
+        var lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(4, lines.Length);
+        Assert.StartsWith("btn-save|Save|", lines[2], StringComparison.Ordinal);
+        Assert.StartsWith("Minimize|Minimize|", lines[3], StringComparison.Ordinal);
+    }
 }

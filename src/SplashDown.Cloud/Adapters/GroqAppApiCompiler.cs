@@ -18,7 +18,7 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
     public const string DefaultHost = "api.groq.com";
     public const int MaxTokens = 850;
     public const int TimeoutSeconds = 12;
-    public const int MaxSummaryElements = 60;
+    public const int MaxSummaryElements = 90;
     public const int MaxActions = 15;
 
     private static readonly HashSet<string> BlockedHotkeys = new(StringComparer.OrdinalIgnoreCase)
@@ -182,6 +182,7 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
             return lines;
         }
 
+        var chromeLines = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var element in grounding)
         {
@@ -209,10 +210,42 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
             }
 
             var key = element is GroundedElement withKey ? Compact(withKey.AcceleratorKey) : string.Empty;
-            lines.Add($"{id}|{name}|{help}|{(element.ControlType ?? string.Empty).Trim()}|{key}");
+            var line = $"{id}|{name}|{help}|{(element.ControlType ?? string.Empty).Trim()}|{key}";
+            if (IsGenericWindowChrome(id, name))
+            {
+                chromeLines.Add(line);
+                continue;
+            }
+
+            lines.Add(line);
+        }
+
+        foreach (var chromeLine in chromeLines)
+        {
+            if (lines.Count >= MaxSummaryElements)
+            {
+                break;
+            }
+
+            lines.Add(chromeLine);
         }
 
         return lines;
+    }
+
+    private static readonly HashSet<string> GenericWindowChromeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SystemMenuBar",
+        "Minimize",
+        "Maximize",
+        "Close",
+        "TitleBar"
+    };
+
+    private static bool IsGenericWindowChrome(string id, string name)
+    {
+        return GenericWindowChromeNames.Contains(id.Replace(" ", string.Empty)) ||
+               GenericWindowChromeNames.Contains(name.Replace(" ", string.Empty));
     }
 
     private static AppApiSpec? ParseSpec(string app, string? response)

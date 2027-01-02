@@ -644,4 +644,23 @@ public class SplashDownLiveToolsTests
             LiveToolActionKind.Invalid,
             SplashDownLiveTools.MapToolCall(Call("set_checklist", "{}")).Kind);
     }
+
+    [Fact]
+    public void BuildHybridSystemInstruction_IncludesCalculatorTypingRule()
+    {
+        var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
+        const string rule =
+            "In Windows Calculator, NEVER use type(text=...) or Ctrl+V to enter numbers — always click the digit and operator buttons (or app_action num0..num9) directly.";
+        const string wordSentence =
+            "For creating, reading, editing, or converting Word (.docx), PDF, text/code, or photo/picture files inside Downloads/Documents/Desktop/Pictures, use file_agent(task) FIRST (and open_path if asked to show it); only type directly inside Word when the user explicitly asks to write inside the live Word window.";
+        const string nextSentence = "If the user only says a greeting";
+
+        Assert.Contains(rule, instruction, StringComparison.Ordinal);
+        var wordIndex = instruction.IndexOf(wordSentence, StringComparison.Ordinal);
+        var ruleIndex = instruction.IndexOf(rule, StringComparison.Ordinal);
+        var nextIndex = instruction.IndexOf(nextSentence, StringComparison.Ordinal);
+        Assert.True(wordIndex >= 0);
+        Assert.True(ruleIndex > wordIndex);
+        Assert.True(nextIndex > ruleIndex);
+    }
 }

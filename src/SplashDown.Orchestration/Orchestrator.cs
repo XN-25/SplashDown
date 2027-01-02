@@ -52,6 +52,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
     private readonly TimeSpan _minPostActionSettle;
+    private readonly TimeSpan _minTurnLatencyForStreamedGuard;
     private readonly TimeSpan _launchPollInterval;
     private readonly TimeSpan _launchWindowTimeout;
     private readonly TimeSpan _launchPaintSettleDelay;
@@ -178,7 +179,8 @@ public sealed class Orchestrator : IOrchestrator
         IShortcutCatalog? shortcutCatalog = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         Func<(string Name, string ControlType)?>? focusedControlReader = null,
-        IAppApiCatalog? appApiCatalog = null)
+        IAppApiCatalog? appApiCatalog = null,
+        TimeSpan? minTurnLatencyForStreamedGuard = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -227,6 +229,14 @@ public sealed class Orchestrator : IOrchestrator
             throw new ArgumentOutOfRangeException(
                 nameof(minPostActionSettle),
                 "Post-action settle delay must not be negative.");
+        }
+
+        _minTurnLatencyForStreamedGuard = minTurnLatencyForStreamedGuard ?? TimeSpan.Zero;
+        if (_minTurnLatencyForStreamedGuard < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(minTurnLatencyForStreamedGuard),
+                "Streamed batch guard latency must not be negative.");
         }
 
         _launchPollInterval = launchPollInterval ?? DefaultLaunchPollInterval;
@@ -1666,6 +1676,8 @@ public sealed class Orchestrator : IOrchestrator
             var repeatClickCount = 0;
             var lastActionHadMajorScreenChange = false;
             var lastActionStrategyHint = string.Empty;
+            var awaitingFreshTurnAfterMutation = false;
+            DateTimeOffset? lastMutatingFeedbackUtc = null;
             string? lastOutOfOrderWarning = null;
             var turns = 0;
             var events = 0;
@@ -2667,6 +2679,8 @@ public sealed class Orchestrator : IOrchestrator
                         // Empty trailing TurnComplete frames after a tool call
                         // (text="" after grounding) are not narration: never
                         // nudge, count a nudge or spend a turn on them.
+                        awaitingFreshTurnAfterMutation = false;
+
                         if (anyActionAttempted && string.IsNullOrWhiteSpace(transcript.ToString()))
                         {
                             transcript.Clear();
@@ -2929,13 +2943,49 @@ public sealed class Orchestrator : IOrchestrator
 
                     case LiveToolCallEvent toolCalls:
                     {
-                        lastTurnProgressUtc = _utcNow();
+                        var liveToolCallNow = _utcNow();
+                        lastTurnProgressUtc = liveToolCallNow;
+                        if (awaitingFreshTurnAfterMutation &&
+                            (_minTurnLatencyForStreamedGuard <= TimeSpan.Zero ||
+                             (lastMutatingFeedbackUtc is { } feedbackForClear &&
+                              (liveToolCallNow - feedbackForClear) >= _minTurnLatencyForStreamedGuard)))
+                        {
+                            awaitingFreshTurnAfterMutation = false;
+                        }
+
                         turns++;
                         transcript.Clear();
                         var mutatingActionExecuted = false;
                         foreach (var call in toolCalls.Calls)
                         {
                             var action = SplashDownLiveTools.MapToolCall(call);
+                            if (awaitingFreshTurnAfterMutation &&
+                                _minTurnLatencyForStreamedGuard > TimeSpan.Zero &&
+                                (action.Kind is LiveToolActionKind.ExecuteIntent or
+                                    LiveToolActionKind.AppAction or
+                                    LiveToolActionKind.FocusWindow or
+                                    LiveToolActionKind.ClickTag or
+                                    LiveToolActionKind.HoverTag or
+                                    LiveToolActionKind.TypeIntoTag or
+                                    LiveToolActionKind.TypeAtCoords))
+                            {
+                                var elapsedMs = lastMutatingFeedbackUtc is { } feedbackForSkip
+                                    ? (int)(liveToolCallNow - feedbackForSkip).TotalMilliseconds
+                                    : 0;
+                                _runLog?.Log(
+                                    "guard",
+                                    $"live-streamed-batch-stopped elapsedMs={elapsedMs} skipped={call.Name}");
+                                await session.SendToolResponsesAsync(
+                                    [new LiveToolResult(call.Id, call.Name, new
+                                    {
+                                        ok = false,
+                                        skipped = true,
+                                        note = "Paused streamed batch after screen-changing action — inspect the fresh screenshot and updatedTags before taking the next step."
+                                    })],
+                                    ct).ConfigureAwait(false);
+                                continue;
+                            }
+
                             if (typeOnlyGoal && action.PressEnter)
                             {
                                 _runLog?.Log(
@@ -3028,7 +3078,7 @@ public sealed class Orchestrator : IOrchestrator
                                         note = "Paused batch after first screen-changing action — inspect the fresh screenshot and updatedTags before taking the next step."
                                     })],
                                     ct).ConfigureAwait(false);
-                                break;
+                                continue;
                             }
 
                             switch (action.Kind)
@@ -3890,6 +3940,8 @@ public sealed class Orchestrator : IOrchestrator
                                             liveReceipt,
                                             liveFrameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -4079,6 +4131,8 @@ public sealed class Orchestrator : IOrchestrator
                                             appResult.Receipt!,
                                             appResult.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -4642,6 +4696,8 @@ public sealed class Orchestrator : IOrchestrator
                                     await session.SendToolResponsesAsync(
                                         [new LiveToolResult(call.Id, call.Name, focusResponse)],
                                         ct).ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -4777,6 +4833,8 @@ public sealed class Orchestrator : IOrchestrator
                                             result.Receipt!,
                                             result.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -4840,6 +4898,8 @@ public sealed class Orchestrator : IOrchestrator
                                             result.Receipt!,
                                             result.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -4962,6 +5022,8 @@ public sealed class Orchestrator : IOrchestrator
                                     mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 
@@ -5031,6 +5093,8 @@ public sealed class Orchestrator : IOrchestrator
                                     mutatingActionExecuted = true;
                                     await SendActionFeedbackAsync(call, lastReceipt, frameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
                                     break;
                                 }
 

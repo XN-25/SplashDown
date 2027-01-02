@@ -384,7 +384,8 @@ public class HybridLiveOrchestratorTests
             IAppApiCatalog? appApiCatalog = null,
             Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
             Func<(string Name, string ControlType)?>? focusedControlReader = null,
-            IFileAgent? fileAgent = null)
+            IFileAgent? fileAgent = null,
+            TimeSpan? minTurnLatencyForStreamedGuard = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -442,7 +443,8 @@ public class HybridLiveOrchestratorTests
                 delayAsync: delayAsync,
                 appApiCatalog: appApiCatalog,
                 focusedControlReader: focusedControlReader,
-                fileAgent: fileAgent);
+                fileAgent: fileAgent,
+                minTurnLatencyForStreamedGuard: minTurnLatencyForStreamedGuard);
         }
 
         public FakeHud Hud { get; }
@@ -6814,5 +6816,102 @@ public class HybridLiveOrchestratorTests
             line.Contains("tagsBefore=2", StringComparison.Ordinal) &&
             line.Contains("tagsAfter=3", StringComparison.Ordinal));
         Assert.Contains("Done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_StreamedToolCallsWithinMinTurnLatency_SkipsStaleBatchUntilFreshTurn()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done after fresh turn."}""")])
+            ],
+            executor: executor,
+            minTurnLatencyForStreamedGuard: TimeSpan.FromMilliseconds(50));
+        var receives = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            if (++receives == 3)
+            {
+                harness.Now = harness.Now.AddMilliseconds(100);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save after fresh turn");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("click_element", intent.ActionType));
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        using var skipped = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(skipped.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(skipped.RootElement.GetProperty("skipped").GetBoolean());
+        Assert.Contains(
+            "Paused streamed batch after screen-changing action",
+            skipped.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+        using var fresh = ResponseDocument(harness.Live.ToolResponses[2][0]);
+        Assert.True(fresh.RootElement.GetProperty("executed").GetBoolean());
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "live-streamed-batch-stopped elapsedMs=0 skipped=click_element",
+                StringComparison.Ordinal));
+        Assert.Contains("Done after fresh turn.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_SingleBatchThreeMutatingCalls_ExecutesFirstAndSkipsBothRemaining()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("click_element", """{"target":"btn-save"}"""),
+                    Tool("key_combo", """{"keys":"enter"}"""),
+                    Tool("click_element", """{"target":"btn-save"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished batch."}""")])
+            ],
+            executor: executor);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save, press enter, and click again");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(executor.Intents);
+        Assert.Equal("click_element", executor.Intents[0].ActionType);
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        foreach (var index in new[] { 1, 2 })
+        {
+            using var skipped = ResponseDocument(harness.Live.ToolResponses[index][0]);
+            Assert.False(skipped.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(skipped.RootElement.GetProperty("skipped").GetBoolean());
+            Assert.Contains(
+                "Paused batch after first screen-changing action",
+                skipped.RootElement.GetProperty("note").GetString(),
+                StringComparison.Ordinal);
+        }
+
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "live-batch-stopped after=previous-mutating-action skipped=key_combo",
+                StringComparison.Ordinal));
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "live-batch-stopped after=previous-mutating-action skipped=click_element",
+                StringComparison.Ordinal));
+        Assert.Contains("Finished batch.", harness.Hud.Results);
     }
 }
