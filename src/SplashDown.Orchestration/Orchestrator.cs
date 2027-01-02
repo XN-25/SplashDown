@@ -1158,23 +1158,20 @@ public sealed class Orchestrator : IOrchestrator
                     }.Where(value => !string.IsNullOrWhiteSpace(value)));
             }
 
-            void UpdateChecklistAfterAction(
+            string? UpdateChecklistAfterAction(
                 ActionIntent intent,
                 ExecutionReceipt receipt,
                 string? resolvedTargetName,
                 CapturedFrame? afterFrame,
-                IntPtr afterHwnd)
+                IntPtr afterHwnd,
+                string? extraMatchContext = null)
             {
                 if (receipt.Status != ActionStatus.Success)
                 {
-                    return;
+                    return null;
                 }
 
                 var actionType = intent.ActionType?.Trim().ToLowerInvariant();
-                if (!receipt.Verified && actionType is not ("open_url" or "launch_app" or "open_file" or "focus_window"))
-                {
-                    return;
-                }
                 var parameters = intent.Parameters ?? new Dictionary<string, string>();
                 if (actionType == "open_url")
                 {
@@ -1201,30 +1198,46 @@ public sealed class Orchestrator : IOrchestrator
                         GetParameter(parameters, "url"),
                         GetParameter(parameters, "app"),
                         GetParameter(parameters, "path"),
+                        extraMatchContext,
                         taskContext.CurrentUrl,
                         GetCurrentWindowTitle(afterHwnd),
                         afterFrame?.ProcessName
                     }.Where(value => !string.IsNullOrWhiteSpace(value)));
-                for (var index = 0; index < taskContext.Checklist.Count; index++)
-                {
-                    var item = taskContext.Checklist[index];
-                    if (item.Completed || TaskContext.IsReadOrAnswerItem(item))
-                    {
-                        continue;
-                    }
+                var matchedIndex = taskContext.FindBestActionMatchIndex(
+                    matchedText,
+                    out var skippedEarlierIndex);
+                var outOfOrderWarning = matchedIndex >= 0 &&
+                                        skippedEarlierIndex is { } earlierIndex &&
+                                        earlierIndex >= 0 &&
+                                        earlierIndex < taskContext.Checklist.Count
+                    ? $"Warning: Earlier step '{taskContext.Checklist[earlierIndex].Text}' is still incomplete or unverified — finish it before moving on or finishing."
+                    : null;
 
-                    if (taskContext.HasKeywordMatch(item, matchedText))
+                if (matchedIndex >= 0)
+                {
+                    if (receipt.Verified)
                     {
-                        taskContext.CompleteChecklistItem(index);
+                        taskContext.CompleteChecklistItem(matchedIndex);
+                        taskContext.FailedOrUnverifiedSteps.Remove(matchedIndex);
+                    }
+                    else
+                    {
+                        taskContext.FailedOrUnverifiedSteps.Add(matchedIndex);
                     }
                 }
 
-                if (actionType == "open_url")
+                if (actionType == "open_url" && receipt.Verified)
                 {
                     var firstPendingDestination = taskContext.Checklist.FindIndex(item =>
                         !item.Completed && TaskContext.IsDestinationItem(item));
                     taskContext.CompleteChecklistItem(firstPendingDestination);
+                    if (firstPendingDestination >= 0)
+                    {
+                        taskContext.FailedOrUnverifiedSteps.Remove(firstPendingDestination);
+                    }
                 }
+
+                return outOfOrderWarning;
             }
 
             string GetOutcomeTargetOrPixelBucket(ActionIntent intent, CapturedFrame? frame)
@@ -1638,6 +1651,7 @@ public sealed class Orchestrator : IOrchestrator
             var repeatClickCount = 0;
             var lastActionHadMajorScreenChange = false;
             var lastActionStrategyHint = string.Empty;
+            string? lastOutOfOrderWarning = null;
             var turns = 0;
             var events = 0;
             // Ping-pong (A->B->A->B) guard: track last 4 executed click/key
@@ -1779,6 +1793,17 @@ public sealed class Orchestrator : IOrchestrator
                     return (false, null);
                 }
 
+                if (taskContext.Checklist.Count > 1 &&
+                    taskContext.HasPendingActionSteps() &&
+                    (taskContext.FailedOrUnverifiedSteps.Count > 0 || judgment.Probability < 0.15d))
+                {
+                    _runLog?.Log(
+                        "judge",
+                        $"phase=live-tiebreaker skipped=true reason=pending-checklist " +
+                        $"probability={judgment.Probability:0.###}");
+                    return (false, "Unfinished checklist step(s): " + taskContext.FormatActiveProgress());
+                }
+
                 tiebreakerUsed = true;
                 try
                 {
@@ -1846,9 +1871,11 @@ public sealed class Orchestrator : IOrchestrator
 
             async Task<LiveIntentResult> RunLiveIntentAsync(
                 ActionIntent intent,
-                bool allowGroundingReuseAfterType = false)
+                bool allowGroundingReuseAfterType = false,
+                string? extraMatchContext = null)
             {
                 lastActionHadMajorScreenChange = false;
+                lastOutOfOrderWarning = null;
                 var actionType = intent.ActionType?.Trim() ?? string.Empty;
                 var preActionTarget = string.Equals(
                     actionType,
@@ -1940,7 +1967,13 @@ public sealed class Orchestrator : IOrchestrator
                         Changed: focusedUpdated,
                         Verified: true,
                         StateHash: HashCode.Combine(groundings.Count, GetCurrentWindowTitle(targetHwnd))));
-                    UpdateChecklistAfterAction(intent, focusReceipt, alreadyOpen.Title, latestFrame, targetHwnd);
+                    lastOutOfOrderWarning = UpdateChecklistAfterAction(
+                        intent,
+                        focusReceipt,
+                        alreadyOpen.Title,
+                        latestFrame,
+                        targetHwnd,
+                        extraMatchContext);
                     RecordReceipt(focusReceipt);
                     consecutiveFailures = 0;
                     history.Add(
@@ -2160,7 +2193,13 @@ public sealed class Orchestrator : IOrchestrator
                     Changed: screenChangeRatio > 0d,
                     Verified: receipt.Verified,
                     StateHash: HashCode.Combine(groundings.Count, GetCurrentWindowTitle(afterHwnd))));
-                UpdateChecklistAfterAction(intent, receipt, resolvedTargetName, after, afterHwnd);
+                lastOutOfOrderWarning = UpdateChecklistAfterAction(
+                    intent,
+                    receipt,
+                    resolvedTargetName,
+                    after,
+                    afterHwnd,
+                    extraMatchContext);
 
                 var isPureType = allowGroundingReuseAfterType &&
                                  receipt.Status == ActionStatus.Success &&
@@ -2345,6 +2384,7 @@ public sealed class Orchestrator : IOrchestrator
                 if (taskContext.Checklist.Count > 1)
                 {
                     response["goalSteps"] = taskContext.FormatChecklist();
+                    response["progressChecklist"] = taskContext.FormatActiveProgress();
                 }
 
                 if (!string.IsNullOrWhiteSpace(lastActionStrategyHint))
@@ -2375,6 +2415,17 @@ public sealed class Orchestrator : IOrchestrator
                 if (!string.IsNullOrWhiteSpace(appApiLine))
                 {
                     response["appApi"] = appApiLine;
+                }
+
+                if (!string.IsNullOrWhiteSpace(lastOutOfOrderWarning))
+                {
+                    var currentNote = response.TryGetValue("note", out var noteValue)
+                        ? noteValue as string ?? string.Empty
+                        : string.Empty;
+                    response["note"] = string.IsNullOrWhiteSpace(currentNote)
+                        ? lastOutOfOrderWarning
+                        : currentNote + " " + lastOutOfOrderWarning;
+                    lastOutOfOrderWarning = null;
                 }
 
                 return response;
@@ -2984,6 +3035,43 @@ public sealed class Orchestrator : IOrchestrator
                                                         incomplete = true,
                                                         pendingStep = pendingStep.Text,
                                                         note = $"Step still appears incomplete ('{pendingStep.Text}'). Look on screen or call find_ui before calling done."
+                                                    })],
+                                                ct).ConfigureAwait(false);
+                                            break;
+                                        }
+                                    }
+
+                                    if (taskContext.Checklist.Count > 1)
+                                    {
+                                        var failedStepIndex = -1;
+                                        foreach (var candidateIndex in taskContext.FailedOrUnverifiedSteps
+                                                     .OrderBy(index => index))
+                                        {
+                                            if (candidateIndex >= 0 &&
+                                                candidateIndex < taskContext.Checklist.Count &&
+                                                !taskContext.Checklist[candidateIndex].Completed &&
+                                                taskContext.ChecklistNudgesUsed.GetValueOrDefault(candidateIndex) == 0)
+                                            {
+                                                failedStepIndex = candidateIndex;
+                                                break;
+                                            }
+                                        }
+
+                                        if (failedStepIndex >= 0)
+                                        {
+                                            var failedStep = taskContext.Checklist[failedStepIndex];
+                                            taskContext.ChecklistNudgesUsed[failedStepIndex] = 1;
+                                            await session.SendToolResponsesAsync(
+                                                [new LiveToolResult(
+                                                    call.Id,
+                                                    call.Name,
+                                                    new
+                                                    {
+                                                        ok = false,
+                                                        incomplete = true,
+                                                        pendingStep = failedStep.Text,
+                                                        progressChecklist = taskContext.FormatActiveProgress(),
+                                                        note = $"Step '{failedStep.Text}' was not completed or verified. Complete and verify it before calling done."
                                                     })],
                                                 ct).ConfigureAwait(false);
                                             break;
@@ -3901,9 +3989,20 @@ public sealed class Orchestrator : IOrchestrator
                                     }
 
                                     RecordActionSignature(appSignature);
+                                    var appActionContext = string.Join(
+                                        ' ',
+                                        new[]
+                                        {
+                                            appActionName,
+                                            specAction.Name,
+                                            specAction.TargetId,
+                                            specAction.TargetName,
+                                            specAction.Description
+                                        }.Where(value => !string.IsNullOrWhiteSpace(value)));
                                     var appResult = await RunLiveIntentAsync(
                                             appIntent,
-                                            allowGroundingReuseAfterType: true)
+                                            allowGroundingReuseAfterType: true,
+                                            extraMatchContext: appActionContext)
                                         .ConfigureAwait(false);
                                     if (appResult.Terminal is not null)
                                     {
@@ -4129,6 +4228,30 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (fileResult.Ok && fileResult.Executed.Count > 0)
                                     {
+                                        var succeededContext = string.Join(
+                                            ' ',
+                                            new[] { fileResult.Summary }
+                                                .Concat(fileResult.Executed.Where(line =>
+                                                    !line.StartsWith("FAILED ", StringComparison.OrdinalIgnoreCase)))
+                                                .Concat(fileResult.OpenedPaths)
+                                                .Where(line => !string.IsNullOrWhiteSpace(line)));
+                                        var hasOpenedPaths = fileResult.OpenedPaths.Count > 0;
+                                        for (var index = 0; index < taskContext.Checklist.Count; index++)
+                                        {
+                                            var item = taskContext.Checklist[index];
+                                            if (item.Completed ||
+                                                !taskContext.MatchesFileAgentStep(
+                                                    item,
+                                                    hasOpenedPaths,
+                                                    succeededContext))
+                                            {
+                                                continue;
+                                            }
+
+                                            taskContext.CompleteChecklistItem(index);
+                                            taskContext.FailedOrUnverifiedSteps.Remove(index);
+                                        }
+
                                         actionsTaken++;
                                         anyActionVerified = true;
                                         consecutiveFailures = 0;
@@ -4160,28 +4283,40 @@ public sealed class Orchestrator : IOrchestrator
 
                                     if (fileResult.Ok)
                                     {
+                                        var fileResponse = new Dictionary<string, object?>
+                                        {
+                                            ["ok"] = true,
+                                            ["summary"] = fileResult.Summary,
+                                            ["executed"] = fileResult.Executed.ToArray(),
+                                            ["openedPaths"] = fileResult.OpenedPaths.ToArray(),
+                                            ["workingNotes"] = workingNotes.ToArray(),
+                                            ["completedSteps"] = history.TakeLast(10).ToArray()
+                                        };
+                                        if (taskContext.Checklist.Count > 1)
+                                        {
+                                            fileResponse["progressChecklist"] = taskContext.FormatActiveProgress();
+                                        }
+
                                         await session.SendToolResponsesAsync(
-                                            [new LiveToolResult(call.Id, call.Name, new
-                                            {
-                                                ok = true,
-                                                summary = fileResult.Summary,
-                                                executed = fileResult.Executed.ToArray(),
-                                                openedPaths = fileResult.OpenedPaths.ToArray(),
-                                                workingNotes = workingNotes.ToArray(),
-                                                completedSteps = history.TakeLast(10).ToArray()
-                                            })],
+                                            [new LiveToolResult(call.Id, call.Name, fileResponse)],
                                             ct).ConfigureAwait(false);
                                     }
                                     else
                                     {
+                                        var fileErrorResponse = new Dictionary<string, object?>
+                                        {
+                                            ["ok"] = false,
+                                            ["error"] = fileResult.Error ?? "file_agent failed.",
+                                            ["summary"] = fileResult.Summary,
+                                            ["executed"] = fileResult.Executed.ToArray()
+                                        };
+                                        if (taskContext.Checklist.Count > 1)
+                                        {
+                                            fileErrorResponse["progressChecklist"] = taskContext.FormatActiveProgress();
+                                        }
+
                                         await session.SendToolResponsesAsync(
-                                            [new LiveToolResult(call.Id, call.Name, new
-                                            {
-                                                ok = false,
-                                                error = fileResult.Error ?? "file_agent failed.",
-                                                summary = fileResult.Summary,
-                                                executed = fileResult.Executed.ToArray()
-                                            })],
+                                            [new LiveToolResult(call.Id, call.Name, fileErrorResponse)],
                                             ct).ConfigureAwait(false);
                                     }
                                     break;
@@ -4368,6 +4503,15 @@ public sealed class Orchestrator : IOrchestrator
                                     history.Add(
                                         $"focus_window {matched.ProcessName}: " +
                                         $"{Truncate(matched.Title, 40)}");
+                                    var focusMatchedIndex = taskContext.FindBestActionMatchIndex(
+                                        matched.ProcessName + " " + matched.Title,
+                                        out _);
+                                    if (focusMatchedIndex >= 0)
+                                    {
+                                        taskContext.CompleteChecklistItem(focusMatchedIndex);
+                                        taskContext.FailedOrUnverifiedSteps.Remove(focusMatchedIndex);
+                                    }
+
                                     await RefreshSpeechJudgeFrameAsync().ConfigureAwait(false);
                                     var switchedShortcuts = await GetShortcutsSafeAsync(
                                             matched.ProcessName,
@@ -4402,6 +4546,11 @@ public sealed class Orchestrator : IOrchestrator
                                     if (workingNotes.Count > 0)
                                     {
                                         focusResponse["workingNotes"] = workingNotes.ToArray();
+                                    }
+
+                                    if (taskContext.Checklist.Count > 1)
+                                    {
+                                        focusResponse["progressChecklist"] = taskContext.FormatActiveProgress();
                                     }
 
                                     await session.SendToolResponsesAsync(

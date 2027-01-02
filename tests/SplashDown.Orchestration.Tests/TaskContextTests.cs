@@ -39,4 +39,105 @@ public sealed class TaskContextTests
         Assert.Equal(TaskContext.OutcomeCapacity, context.RecentOutcomes.Count);
         Assert.Null(context.FindStrategyHint("click", "id:save"));
     }
+
+    [Fact]
+    public void FormatActiveProgress_MarksCompletedCurrentAndPendingSteps()
+    {
+        var context = TaskContext.Create(
+            "open the portal, then open payment history, then tell me the balance",
+            new IntPtr(42),
+            "browser.exe");
+        context.CompleteChecklistItem(0);
+
+        var progress = context.FormatActiveProgress();
+
+        Assert.Contains("[✓] 1. open the portal", progress, StringComparison.Ordinal);
+        Assert.Contains("[→ CURRENT] 2. open payment history", progress, StringComparison.Ordinal);
+        Assert.Contains("[ ] 3. tell me the balance", progress, StringComparison.Ordinal);
+        Assert.True(context.HasPendingActionSteps());
+        Assert.Empty(context.FailedOrUnverifiedSteps);
+
+        var single = TaskContext.Create("click save", IntPtr.Zero, "notepad.exe");
+        Assert.Equal(string.Empty, single.FormatActiveProgress());
+        Assert.False(single.HasPendingActionSteps());
+    }
+
+    [Fact]
+    public void FindBestActionMatchIndex_CyclicStopwatchGoal_DoesNotCompleteStopStepFromStartClick()
+    {
+        var context = TaskContext.Create(
+            "start the stopwatch then search greenwashing then write in word then stop the stopwatch",
+            IntPtr.Zero,
+            "clock.exe");
+        Assert.Equal(4, context.Checklist.Count);
+
+        var matched = context.FindBestActionMatchIndex(
+            "Start StopwatchPlayPauseButton",
+            out var skippedEarlierIndex);
+        Assert.Equal(0, matched);
+        Assert.Null(skippedEarlierIndex);
+
+        context.CompleteChecklistItem(0);
+        Assert.Equal(
+            -1,
+            context.FindBestActionMatchIndex("Start StopwatchPlayPauseButton", out _));
+    }
+
+    [Fact]
+    public void FindBestActionMatchIndex_OutOfOrderJumpRequiresUniqueKeywordAndVerb()
+    {
+        var context = TaskContext.Create(
+            "start the stopwatch then search greenwashing then stop the stopwatch",
+            IntPtr.Zero,
+            "clock.exe");
+
+        var jumped = context.FindBestActionMatchIndex("greenwashing", out var skippedEarlierIndex);
+        Assert.Equal(1, jumped);
+        Assert.Equal(0, skippedEarlierIndex);
+
+        context.CompleteChecklistItem(0);
+        Assert.Equal(
+            1,
+            context.FindBestActionMatchIndex(
+                "Click the Greenwashing Search Button",
+                out _));
+
+        var guarded = TaskContext.Create(
+            "fill the form then stop the stopwatch",
+            IntPtr.Zero,
+            "clock.exe");
+        Assert.Equal(
+            -1,
+            guarded.FindBestActionMatchIndex("Start StopwatchPlayPauseButton", out _));
+        Assert.Equal(1, guarded.FindBestActionMatchIndex("Stopwatch Pause Button", out var pausedSkip));
+        Assert.Equal(0, pausedSkip);
+    }
+
+    [Fact]
+    public void MatchesFileAgentStep_IgnoresFailedLinesAndGatesOpenStepOnOpenedPaths()
+    {
+        var context = TaskContext.Create(
+            "create notes.txt on desktop and open it",
+            IntPtr.Zero,
+            string.Empty);
+        var createStep = context.Checklist[0];
+        var openStep = context.Checklist[1];
+
+        Assert.False(context.MatchesFileAgentStep(
+            createStep,
+            hasOpenedPaths: false,
+            "FAILED write_file: created notes.txt on desktop"));
+        Assert.False(context.MatchesFileAgentStep(
+            openStep,
+            hasOpenedPaths: false,
+            "write_file: created notes.txt on desktop"));
+        Assert.True(context.MatchesFileAgentStep(
+            createStep,
+            hasOpenedPaths: false,
+            "write_file: created notes.txt on desktop"));
+        Assert.True(context.MatchesFileAgentStep(
+            openStep,
+            hasOpenedPaths: true,
+            "write_file: created notes.txt on desktop\nC:\\Desktop\\notes.txt"));
+    }
 }

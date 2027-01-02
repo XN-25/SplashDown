@@ -32,6 +32,11 @@ internal sealed class TaskContext
         @"\s+and\s+then\s+|\s+then\s+|,\s*then\s*|\s+and\s+|\s*->\s*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly string[] ActionVerbs =
+    [
+        "stop", "pause", "reset", "close", "save", "submit", "send", "open"
+    ];
+
     private readonly List<TaskActionOutcome> _recentOutcomes = [];
 
     private TaskContext(string goal, IntPtr pinnedHwnd, string? pinnedProcessName)
@@ -53,6 +58,7 @@ internal sealed class TaskContext
     public int TotalSearchOpens { get; set; }
     public IReadOnlyList<TaskActionOutcome> RecentOutcomes => _recentOutcomes;
     public Dictionary<int, int> ChecklistNudgesUsed { get; } = [];
+    public HashSet<int> FailedOrUnverifiedSteps { get; } = [];
 
     public static TaskContext Create(string goal, IntPtr pinnedHwnd, string? pinnedProcessName)
     {
@@ -66,6 +72,35 @@ internal sealed class TaskContext
             Checklist.Select(item => $"[{(item.Completed ? "x" : " ")}] {item.Text}"));
     }
 
+    public string FormatActiveProgress()
+    {
+        if (Checklist.Count <= 1)
+        {
+            return string.Empty;
+        }
+
+        var currentIndex = Checklist.FindIndex(item => !item.Completed && !IsReadOrAnswerItem(item));
+        if (currentIndex < 0)
+        {
+            currentIndex = Checklist.FindIndex(item => !item.Completed);
+        }
+
+        return string.Join(
+            "\n",
+            Checklist.Select((item, index) =>
+                item.Completed
+                    ? $"[✓] {index + 1}. {item.Text}"
+                    : index == currentIndex
+                        ? $"[→ CURRENT] {index + 1}. {item.Text}"
+                        : $"[ ] {index + 1}. {item.Text}"));
+    }
+
+    public bool HasPendingActionSteps()
+    {
+        return Checklist.Count > 1 &&
+               Checklist.Any(item => !item.Completed && !IsReadOrAnswerItem(item));
+    }
+
     public void CompleteChecklistItem(int index)
     {
         if (index < 0 || index >= Checklist.Count || Checklist[index].Completed)
@@ -74,6 +109,112 @@ internal sealed class TaskContext
         }
 
         Checklist[index] = Checklist[index] with { Completed = true };
+    }
+
+    public int FindBestActionMatchIndex(string? activeContext, out int? skippedEarlierIndex)
+    {
+        skippedEarlierIndex = null;
+        if (string.IsNullOrWhiteSpace(activeContext))
+        {
+            return -1;
+        }
+
+        var firstIncompleteIndex = Checklist.FindIndex(item =>
+            !item.Completed && !IsReadOrAnswerItem(item));
+        if (firstIncompleteIndex < 0)
+        {
+            return -1;
+        }
+
+        var firstIncomplete = Checklist[firstIncompleteIndex];
+        if (HasKeywordMatch(firstIncomplete, activeContext))
+        {
+            return firstIncompleteIndex;
+        }
+
+        var firstKeywords = new HashSet<string>(
+            firstIncomplete.Keywords,
+            StringComparer.OrdinalIgnoreCase);
+        for (var index = firstIncompleteIndex + 1; index < Checklist.Count; index++)
+        {
+            var candidate = Checklist[index];
+            if (candidate.Completed || IsReadOrAnswerItem(candidate))
+            {
+                continue;
+            }
+
+            var hasUniqueKeywordMatch = candidate.Keywords.Any(keyword =>
+                !firstKeywords.Contains(keyword) &&
+                activeContext.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            if (!hasUniqueKeywordMatch || !MatchesRequiredActionVerb(candidate, activeContext))
+            {
+                continue;
+            }
+
+            skippedEarlierIndex = firstIncompleteIndex;
+            return index;
+        }
+
+        return -1;
+    }
+
+    public bool MatchesFileAgentStep(
+        TaskChecklistItem item,
+        bool hasOpenedPaths,
+        string succeededContext)
+    {
+        if (item.Completed || IsReadOrAnswerItem(item) || string.IsNullOrWhiteSpace(succeededContext))
+        {
+            return false;
+        }
+
+        var filteredContext = string.Join(
+            ' ',
+            succeededContext
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0 &&
+                               !line.StartsWith("FAILED ", StringComparison.OrdinalIgnoreCase)));
+        if (filteredContext.Length == 0)
+        {
+            return false;
+        }
+
+        var text = item.Text.TrimStart();
+        var openOrShow = text.StartsWith("open ", StringComparison.OrdinalIgnoreCase) ||
+                         text.StartsWith("show ", StringComparison.OrdinalIgnoreCase);
+        if (openOrShow)
+        {
+            return hasOpenedPaths;
+        }
+
+        return item.Keywords.Any(keyword =>
+            filteredContext.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool MatchesRequiredActionVerb(TaskChecklistItem item, string activeContext)
+    {
+        var text = item.Text.TrimStart();
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
+        var separator = text.IndexOfAny([' ', '\t', '\r', '\n']);
+        var verb = separator >= 0 ? text[..separator] : text;
+        if (!ActionVerbs.Contains(verb, StringComparer.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var pattern = string.Equals(verb, "stop", StringComparison.OrdinalIgnoreCase) &&
+                      text.Contains("stopwatch", StringComparison.OrdinalIgnoreCase)
+            ? @"\b(?:stop|pause)\b"
+            : $@"\b{Regex.Escape(verb)}\b";
+        return Regex.IsMatch(
+            activeContext,
+            pattern,
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     public bool HasKeywordMatch(TaskChecklistItem item, string? activeContext)

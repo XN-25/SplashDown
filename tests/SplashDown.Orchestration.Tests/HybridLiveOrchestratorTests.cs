@@ -335,6 +335,26 @@ public class HybridLiveOrchestratorTests
         }
     }
 
+    private sealed class FakeFileAgent : IFileAgent
+    {
+        private readonly Queue<FileAgentResult> _results;
+
+        public FakeFileAgent(params FileAgentResult[] results)
+        {
+            _results = new Queue<FileAgentResult>(results);
+        }
+
+        public List<string> Tasks { get; } = [];
+
+        public Task<FileAgentResult> RunAsync(string task, CancellationToken ct = default)
+        {
+            Tasks.Add(task);
+            return Task.FromResult(_results.Count > 0
+                ? _results.Dequeue()
+                : new FileAgentResult(false, "No scripted result.", [], [], "none"));
+        }
+    }
+
     private sealed class Harness
     {
         public Harness(
@@ -363,7 +383,8 @@ public class HybridLiveOrchestratorTests
             IShortcutCatalog? shortcutCatalog = null,
             IAppApiCatalog? appApiCatalog = null,
             Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-            Func<(string Name, string ControlType)?>? focusedControlReader = null)
+            Func<(string Name, string ControlType)?>? focusedControlReader = null,
+            IFileAgent? fileAgent = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -420,7 +441,8 @@ public class HybridLiveOrchestratorTests
                 shortcutCatalog: shortcutCatalog,
                 delayAsync: delayAsync,
                 appApiCatalog: appApiCatalog,
-                focusedControlReader: focusedControlReader);
+                focusedControlReader: focusedControlReader,
+                fileAgent: fileAgent);
         }
 
         public FakeHud Hud { get; }
@@ -6322,5 +6344,290 @@ public class HybridLiveOrchestratorTests
         Assert.DoesNotContain(
             harness.RunLog.Lines,
             line => line.Contains("repeat-click blocked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_CyclicStopwatchGoal_ClickingStartCompletesOnlyFirstStep()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"Start StopwatchPlayPauseButton"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All steps done."}""")])
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt(
+            "start the stopwatch then search greenwashing then write in word then stop the stopwatch");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        using var response = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        var goalSteps = response.RootElement.GetProperty("goalSteps").GetString();
+        Assert.NotNull(goalSteps);
+        Assert.Contains("[x] start the stopwatch", goalSteps, StringComparison.Ordinal);
+        Assert.Contains("[ ] stop the stopwatch", goalSteps, StringComparison.Ordinal);
+        var progress = response.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(progress);
+        Assert.Contains("[✓] 1. start the stopwatch", progress, StringComparison.Ordinal);
+        Assert.Contains("[→ CURRENT] 2. search greenwashing", progress, StringComparison.Ordinal);
+        Assert.DoesNotContain("[✓] 4. stop the stopwatch", progress, StringComparison.Ordinal);
+        Assert.Contains("All steps done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_UnverifiedTypeText_DoesNotCompleteStep_AndDoneNudgesToVerify()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("type", """{"text":"hello"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ],
+            judge: judge,
+            verification: new VerificationResult(false, "Pixel diff below floor."),
+            window: TestData.Window(processName: "winword.exe", title: "Document1 - Word"));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hello in word then save the note");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        using var actionResponse = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        var actionJson = JsonSerializer.Serialize(actionResponse.RootElement);
+        Assert.Contains("\"deterministicVerified\":false", actionJson, StringComparison.Ordinal);
+        var goalSteps = actionResponse.RootElement.GetProperty("goalSteps").GetString();
+        Assert.NotNull(goalSteps);
+        Assert.Contains("[ ] type hello in word", goalSteps, StringComparison.Ordinal);
+        Assert.DoesNotContain("[x] type hello in word", goalSteps, StringComparison.Ordinal);
+
+        using var nudge = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(nudge.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(nudge.RootElement.GetProperty("incomplete").GetBoolean());
+        Assert.Equal("type hello in word", nudge.RootElement.GetProperty("pendingStep").GetString());
+        var nudgeProgress = nudge.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(nudgeProgress);
+        Assert.Contains("[→ CURRENT] 1. type hello in word", nudgeProgress, StringComparison.Ordinal);
+        var nudgeNote = nudge.RootElement.GetProperty("note").GetString();
+        Assert.NotNull(nudgeNote);
+        Assert.Contains("Complete and verify it before calling done", nudgeNote, StringComparison.Ordinal);
+        Assert.Equal(1, judge.CallsCount);
+        Assert.Contains("All done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FileAgentFailure_MarksNoChecklistStepComplete()
+    {
+        var fileAgent = new FakeFileAgent(new FileAgentResult(
+            false,
+            "All operations failed.",
+            ["FAILED write_file: created notes.txt on desktop and email the report"],
+            [],
+            "all-operations-failed"));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("file_agent", """{"task":"create notes.txt on desktop and email the report"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            fileAgent: fileAgent);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("create notes.txt on desktop and email the report");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Single(fileAgent.Tasks);
+        using var response = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(response.RootElement.GetProperty("ok").GetBoolean());
+        var progress = response.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(progress);
+        Assert.Contains("[→ CURRENT] 1. create notes.txt on desktop", progress, StringComparison.Ordinal);
+        Assert.Contains("[ ] 2. email the report", progress, StringComparison.Ordinal);
+        Assert.DoesNotContain("[✓]", progress, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FileAgentWithoutOpenedPaths_CompletesCreateButNotOpenStep()
+    {
+        var fileAgent = new FakeFileAgent(new FileAgentResult(
+            true,
+            "Created notes.txt on the desktop.",
+            ["write_file: Created notes.txt"],
+            [],
+            null));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("file_agent", """{"task":"create notes.txt on desktop and open it"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Saved."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ],
+            fileAgent: fileAgent);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("create notes.txt on desktop and open it");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        using var response = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.True(response.RootElement.GetProperty("ok").GetBoolean());
+        var progress = response.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(progress);
+        Assert.Contains("[✓] 1. create notes.txt on desktop", progress, StringComparison.Ordinal);
+        Assert.Contains("[→ CURRENT] 2. open it", progress, StringComparison.Ordinal);
+        Assert.DoesNotContain("[✓] 2. open it", progress, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FileAgentWithOpenedPaths_CompletesCreateAndOpenSteps()
+    {
+        var fileAgent = new FakeFileAgent(new FileAgentResult(
+            true,
+            "Created and opened notes.txt.",
+            ["write_file: Created notes.txt", "open_file: Opened notes.txt"],
+            [@"C:\Users\test\Desktop\notes.txt"],
+            null));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                    [Tool("file_agent", """{"task":"create notes.txt on desktop and open it"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ],
+            fileAgent: fileAgent);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("create notes.txt on desktop and open it");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        using var response = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.True(response.RootElement.GetProperty("ok").GetBoolean());
+        var progress = response.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(progress);
+        Assert.Contains("[✓] 1. create notes.txt on desktop", progress, StringComparison.Ordinal);
+        Assert.Contains("[✓] 2. open it", progress, StringComparison.Ordinal);
+        Assert.DoesNotContain("[→ CURRENT]", progress, StringComparison.Ordinal);
+        Assert.Contains("All done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_OutOfOrderJump_AppendsEarlierStepWarningToNote()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"greenwashing"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("start the stopwatch then search greenwashing");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        using var response = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        var note = response.RootElement.GetProperty("note").GetString();
+        Assert.NotNull(note);
+        Assert.Contains(
+            "Warning: Earlier step 'start the stopwatch' is still incomplete or unverified",
+            note,
+            StringComparison.Ordinal);
+        var goalSteps = response.RootElement.GetProperty("goalSteps").GetString();
+        Assert.NotNull(goalSteps);
+        Assert.Contains("[ ] start the stopwatch", goalSteps, StringComparison.Ordinal);
+        Assert.Contains("[x] search greenwashing", goalSteps, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_LowProbabilityDecision2_SkipsTiebreakerWhileChecklistPending()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.016d, 0.85d, "Not visibly achieved yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>((true, null));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All sent."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("send the message and show the reply");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(0, tiebreakerCalls);
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "phase=live-tiebreaker skipped=true reason=pending-checklist probability=0.016",
+                StringComparison.Ordinal));
+        var rejectionJson = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("Tiebreaker missing: Unfinished checklist step(s):", rejectionJson, StringComparison.Ordinal);
+        Assert.Contains("All sent.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_FailedOrUnverifiedStep_SkipsTiebreakerAtModerateProbability()
+    {
+        var judge = new FakeGoalJudge(
+            new GoalJudgment(false, 0.22d, 0.85d, "Reply not shown yet.", WasEvaluated: true),
+            new GoalJudgment(true, 0.93d, 0.9d, "Goal visible.", WasEvaluated: true));
+        var tiebreakerCalls = 0;
+        Func<string, CapturedFrame, IReadOnlyList<string>, string?, CancellationToken, Task<(bool Achieved, string? MissingReason)>> tiebreaker =
+            (_, _, _, _, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                tiebreakerCalls++;
+                return Task.FromResult<(bool Achieved, string? MissingReason)>((true, null));
+            };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("type", """{"text":"hello"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Second claim."}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All saved."}""")])
+            ],
+            judge: judge,
+            judgeTiebreaker: tiebreaker,
+            verification: new VerificationResult(false, "Pixel diff below floor."),
+            window: TestData.Window(processName: "winword.exe", title: "Document1 - Word"));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("type hello in word then save the note");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(0, tiebreakerCalls);
+        Assert.Equal(2, judge.CallsCount);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "phase=live-tiebreaker skipped=true reason=pending-checklist probability=0.22",
+                StringComparison.Ordinal));
+        var rejectionJson = JsonSerializer.Serialize(harness.Live.ToolResponses[2][0].Response);
+        Assert.Contains("Tiebreaker missing: Unfinished checklist step(s):", rejectionJson, StringComparison.Ordinal);
+        Assert.Contains("All saved.", harness.Hud.Results);
     }
 }
