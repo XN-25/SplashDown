@@ -7297,6 +7297,95 @@ public class HybridLiveOrchestratorTests
     }
 
     [Fact]
+    public async Task LiveGoal_AppAgent_AfterSetChecklist_CompletesStepAndAllowsDone()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Compute 11.",
+            [
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("equals", "")
+            ]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"compute 11 then equals"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Computed 11."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.CalculatorSpec()),
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("compute 11 then equals");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(["compute 11 then equals"], planner.Tasks);
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("key_combo", intent.ActionType));
+        Assert.Equal(
+            ["1", "1", "enter"],
+            executor.Intents.Select(intent => intent.Parameters["keys"]).ToArray());
+        Assert.Contains("Computed 11.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_StreamedGuard120ms_Skips65msBurstAndAllows150msTurn()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save-2"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-save-2"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done after fresh turn."}""")])
+            ],
+            executor: executor,
+            minTurnLatencyForStreamedGuard: TimeSpan.FromMilliseconds(120));
+        var receives = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            receives++;
+            if (receives == 2)
+            {
+                harness.Now = harness.Now.AddMilliseconds(65);
+            }
+            else if (receives == 3)
+            {
+                harness.Now = harness.Now.AddMilliseconds(150);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click save after fresh turn");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("click_element", intent.ActionType));
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        using var skipped = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(skipped.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(skipped.RootElement.GetProperty("skipped").GetBoolean());
+        Assert.Contains(
+            "Paused streamed batch after screen-changing action",
+            skipped.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+        using var fresh = ResponseDocument(harness.Live.ToolResponses[2][0]);
+        Assert.True(fresh.RootElement.GetProperty("executed").GetBoolean());
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "live-streamed-batch-stopped elapsedMs=65 skipped=click_element",
+                StringComparison.Ordinal));
+        Assert.Contains("Done after fresh turn.", harness.Hud.Results);
+    }
+
+    [Fact]
     public void FormatAppApiLine_DisplaysUpTo24Actions()
     {
         var actions = Enumerable.Range(1, 30)

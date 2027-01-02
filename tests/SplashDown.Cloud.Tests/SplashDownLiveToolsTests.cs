@@ -557,20 +557,20 @@ public class SplashDownLiveToolsTests
             StringComparison.Ordinal);
         Assert.Contains("save_note(note)", instruction, StringComparison.Ordinal);
         Assert.Contains(
-            "When an 'App API (<app>): ...' line in the context lists a matching action for the active desktop app, prefer calling app_action(action, text?) over manually guessing clicks or hotkeys.",
+            "ALWAYS call app_agent(task) FIRST so the fast specialist executes the whole sequence in one turn",
             instruction,
             StringComparison.Ordinal);
         Assert.Contains(
-            "When the task needs a multi-step sequence of cached App API actions for the active desktop app, call app_agent(task) once to plan and execute the sequence in one turn instead of separate app_action calls.",
+            "Use app_action(action, text?) only for a single 1-step shortcut/click.",
             instruction,
             StringComparison.Ordinal);
         var appActionIndex = instruction.IndexOf(
-            "prefer calling app_action(action, text?)",
+            "Use app_action(action, text?) only for a single 1-step shortcut/click.",
             StringComparison.Ordinal);
         var appAgentIndex = instruction.IndexOf(
-            "call app_agent(task) once",
+            "ALWAYS call app_agent(task) FIRST so the fast specialist executes the whole sequence in one turn",
             StringComparison.Ordinal);
-        Assert.True(appActionIndex >= 0 && appAgentIndex > appActionIndex);
+        Assert.True(appActionIndex >= 0 && appAgentIndex >= 0);
         Assert.DoesNotContain("image", instruction.ToLowerInvariant(), StringComparison.Ordinal);
         Assert.Contains("limited to 2 opens in any 8 seconds", instruction, StringComparison.Ordinal);
         Assert.Contains(

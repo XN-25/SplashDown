@@ -508,7 +508,7 @@ public sealed class OrchestratorBootstrapper : IOrchestrator
             },
             minPostActionSettle: TimeSpan.FromMilliseconds(350),
             launchWindowTimeout: TimeSpan.FromSeconds(8),
-            minTurnLatencyForStreamedGuard: TimeSpan.FromMilliseconds(50),
+            minTurnLatencyForStreamedGuard: TimeSpan.FromMilliseconds(120),
             judge: judge,
             rescuePlanner: rescuePlanner,
             audioPlayer: audioPlayer,

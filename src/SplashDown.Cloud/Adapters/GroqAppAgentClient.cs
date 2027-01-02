@@ -27,7 +27,8 @@ public sealed class GroqAppAgentClient : IAppAgentPlanner
         "Plan at most 12 steps. " +
         "If the listed actions can complete the task, set done=true and fill steps in execution order. " +
         "If required actions are missing from the App API, set done=false, steps=[], and explain the missing action in summary. " +
-        "JSON: {done, summary, steps:[{action, text}]}.";
+        "JSON: {done, summary, steps:[{action, text}]}. " +
+        "For calculator input tasks, start with 'clear' if available in the App API so leftover digits do not corrupt the calculation. ";
 
     private readonly ICloudTransport _transport;
     private readonly ISecretStore? _secretStore;

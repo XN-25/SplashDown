@@ -79,6 +79,7 @@ public class GroqAppAgentClientTests
         Assert.Contains("never invent or use any action absent from the App API", systemPrompt, StringComparison.Ordinal);
         Assert.Contains("set text to \"\" when the action needs no text", systemPrompt, StringComparison.Ordinal);
         Assert.Contains("set done=false, steps=[]", systemPrompt, StringComparison.Ordinal);
+        Assert.Contains("start with 'clear' if available in the App API", systemPrompt, StringComparison.Ordinal);
         Assert.Contains("press 1 then 1 then equals", userContent, StringComparison.Ordinal);
         Assert.Contains("press_1|hotkey|Press 1", userContent, StringComparison.Ordinal);
         Assert.Contains("type_note|uia_type|Type a note", userContent, StringComparison.Ordinal);

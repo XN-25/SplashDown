@@ -4300,12 +4300,37 @@ public sealed class Orchestrator : IOrchestrator
                                     }
 
                                     agentAllSucceeded = agentAllSucceeded &&
-                                                        agentPlan.Done &&
-                                                        executedAgentSteps == totalAgentSteps &&
-                                                        agentError is null;
+                                            agentPlan.Done &&
+                                            executedAgentSteps == totalAgentSteps &&
+                                            agentError is null;
                                     _runLog?.Log(
                                         "app-agent",
                                         $"app={agentResolvedKey} ok={agentAllSucceeded} steps={executedAgentSteps}/{totalAgentSteps}");
+
+                                    if (agentAllSucceeded && executedAgentSteps > 0)
+                                    {
+                                        var executedNames = agentSteps
+                                            .Take(executedAgentSteps)
+                                            .Select(s => s.Action)
+                                            .ToArray();
+                                        var appAgentMatchedContext = string.Join(
+                                            ' ',
+                                            new[] { agentPlan.Summary, action.Text, string.Join(" ", executedNames) }
+                                            .Where(s => !string.IsNullOrWhiteSpace(s)));
+                                        for (var i = 0; i < taskContext.Checklist.Count; i++)
+                                        {
+                                            var item = taskContext.Checklist[i];
+                                            if (item.Completed || TaskContext.IsReadOrAnswerItem(item))
+                                            {
+                                                continue;
+                                            }
+                                            if (taskContext.HasKeywordMatch(item, appAgentMatchedContext))
+                                            {
+                                                taskContext.CompleteChecklistItem(i);
+                                                taskContext.FailedOrUnverifiedSteps.Remove(i);
+                                            }
+                                        }
+                                    }
 
                                     mutatingActionExecuted = true;
                                     if (agentLastReceipt is not null)
