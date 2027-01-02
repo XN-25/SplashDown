@@ -3011,70 +3011,111 @@ public sealed class Orchestrator : IOrchestrator
                             switch (action.Kind)
                             {
                                 case LiveToolActionKind.Done:
-                                    var pendingStepIndex = taskContext.Checklist.FindIndex(item =>
-                                        !item.Completed &&
-                                        !TaskContext.IsReadOrAnswerItem(item) &&
-                                        TaskContext.IsDestinationItem(item));
-                                    if (taskContext.Checklist.Count > 1 &&
-                                        pendingStepIndex >= 0 &&
-                                        taskContext.ChecklistNudgesUsed.GetValueOrDefault(pendingStepIndex) == 0)
+                                    if (taskContext.IsModelAuthored)
                                     {
-                                        var pendingStep = taskContext.Checklist[pendingStepIndex];
-                                        if (!taskContext.HasKeywordMatch(
-                                                pendingStep,
-                                                GetActiveDestinationText(taskContext.PinnedHwnd)))
+                                        if (taskContext.Checklist.Count > 1)
                                         {
-                                            taskContext.ChecklistNudgesUsed[pendingStepIndex] = 1;
-                                            await session.SendToolResponsesAsync(
-                                                [new LiveToolResult(
-                                                    call.Id,
-                                                    call.Name,
-                                                    new
-                                                    {
-                                                        ok = false,
-                                                        incomplete = true,
-                                                        pendingStep = pendingStep.Text,
-                                                        note = $"Step still appears incomplete ('{pendingStep.Text}'). Look on screen or call find_ui before calling done."
-                                                    })],
-                                                ct).ConfigureAwait(false);
-                                            break;
+                                            var missingStepIndex = -1;
+                                            for (var index = 0; index < taskContext.Checklist.Count; index++)
+                                            {
+                                                var item = taskContext.Checklist[index];
+                                                if (!item.Completed &&
+                                                    !TaskContext.IsReadOrAnswerItem(item) &&
+                                                    taskContext.ChecklistNudgesUsed.GetValueOrDefault(index) == 0)
+                                                {
+                                                    missingStepIndex = index;
+                                                    break;
+                                                }
+                                            }
+
+                                            if (missingStepIndex >= 0)
+                                            {
+                                                var missingStep = taskContext.Checklist[missingStepIndex];
+                                                taskContext.ChecklistNudgesUsed[missingStepIndex] = 1;
+                                                await session.SendToolResponsesAsync(
+                                                    [new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = false,
+                                                            incomplete = true,
+                                                            pendingStep = missingStep.Text,
+                                                            progressChecklist = taskContext.FormatActiveProgress(),
+                                                            note = $"Checklist step still incomplete ('{missingStep.Text}'). Finish and verify all pending checklist steps before calling done."
+                                                        })],
+                                                    ct).ConfigureAwait(false);
+                                                break;
+                                            }
                                         }
                                     }
-
-                                    if (taskContext.Checklist.Count > 1)
+                                    else
                                     {
-                                        var failedStepIndex = -1;
-                                        foreach (var candidateIndex in taskContext.FailedOrUnverifiedSteps
-                                                     .OrderBy(index => index))
+                                        var pendingStepIndex = taskContext.Checklist.FindIndex(item =>
+                                            !item.Completed &&
+                                            !TaskContext.IsReadOrAnswerItem(item) &&
+                                            TaskContext.IsDestinationItem(item));
+                                        if (taskContext.Checklist.Count > 1 &&
+                                            pendingStepIndex >= 0 &&
+                                            taskContext.ChecklistNudgesUsed.GetValueOrDefault(pendingStepIndex) == 0)
                                         {
-                                            if (candidateIndex >= 0 &&
-                                                candidateIndex < taskContext.Checklist.Count &&
-                                                !taskContext.Checklist[candidateIndex].Completed &&
-                                                taskContext.ChecklistNudgesUsed.GetValueOrDefault(candidateIndex) == 0)
+                                            var pendingStep = taskContext.Checklist[pendingStepIndex];
+                                            if (!taskContext.HasKeywordMatch(
+                                                    pendingStep,
+                                                    GetActiveDestinationText(taskContext.PinnedHwnd)))
                                             {
-                                                failedStepIndex = candidateIndex;
+                                                taskContext.ChecklistNudgesUsed[pendingStepIndex] = 1;
+                                                await session.SendToolResponsesAsync(
+                                                    [new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = false,
+                                                            incomplete = true,
+                                                            pendingStep = pendingStep.Text,
+                                                            note = $"Step still appears incomplete ('{pendingStep.Text}'). Look on screen or call find_ui before calling done."
+                                                        })],
+                                                    ct).ConfigureAwait(false);
                                                 break;
                                             }
                                         }
 
-                                        if (failedStepIndex >= 0)
+                                        if (taskContext.Checklist.Count > 1)
                                         {
-                                            var failedStep = taskContext.Checklist[failedStepIndex];
-                                            taskContext.ChecklistNudgesUsed[failedStepIndex] = 1;
-                                            await session.SendToolResponsesAsync(
-                                                [new LiveToolResult(
-                                                    call.Id,
-                                                    call.Name,
-                                                    new
-                                                    {
-                                                        ok = false,
-                                                        incomplete = true,
-                                                        pendingStep = failedStep.Text,
-                                                        progressChecklist = taskContext.FormatActiveProgress(),
-                                                        note = $"Step '{failedStep.Text}' was not completed or verified. Complete and verify it before calling done."
-                                                    })],
-                                                ct).ConfigureAwait(false);
-                                            break;
+                                            var failedStepIndex = -1;
+                                            foreach (var candidateIndex in taskContext.FailedOrUnverifiedSteps
+                                                         .OrderBy(index => index))
+                                            {
+                                                if (candidateIndex >= 0 &&
+                                                    candidateIndex < taskContext.Checklist.Count &&
+                                                    !taskContext.Checklist[candidateIndex].Completed &&
+                                                    taskContext.ChecklistNudgesUsed.GetValueOrDefault(candidateIndex) == 0)
+                                                {
+                                                    failedStepIndex = candidateIndex;
+                                                    break;
+                                                }
+                                            }
+
+                                            if (failedStepIndex >= 0)
+                                            {
+                                                var failedStep = taskContext.Checklist[failedStepIndex];
+                                                taskContext.ChecklistNudgesUsed[failedStepIndex] = 1;
+                                                await session.SendToolResponsesAsync(
+                                                    [new LiveToolResult(
+                                                        call.Id,
+                                                        call.Name,
+                                                        new
+                                                        {
+                                                            ok = false,
+                                                            incomplete = true,
+                                                            pendingStep = failedStep.Text,
+                                                            progressChecklist = taskContext.FormatActiveProgress(),
+                                                            note = $"Step '{failedStep.Text}' was not completed or verified. Complete and verify it before calling done."
+                                                        })],
+                                                    ct).ConfigureAwait(false);
+                                                break;
+                                            }
                                         }
                                     }
 
@@ -4015,6 +4056,28 @@ public sealed class Orchestrator : IOrchestrator
                                             appResult.Receipt!,
                                             appResult.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    break;
+                                }
+
+                                case LiveToolActionKind.SetChecklist:
+                                {
+                                    taskContext.ReplaceChecklist(action.Steps ?? Array.Empty<string>());
+                                    _runLog?.Log(
+                                        "checklist",
+                                        $"source=live count={taskContext.Checklist.Count}");
+                                    await session.SendToolResponsesAsync(
+                                        [
+                                            new LiveToolResult(
+                                                call.Id,
+                                                call.Name,
+                                                new
+                                                {
+                                                    ok = true,
+                                                    steps = taskContext.Checklist.Count,
+                                                    progressChecklist = taskContext.FormatActiveProgress()
+                                                })
+                                        ],
+                                        ct).ConfigureAwait(false);
                                     break;
                                 }
 

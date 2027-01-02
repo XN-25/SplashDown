@@ -6630,4 +6630,97 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("Tiebreaker missing: Unfinished checklist step(s):", rejectionJson, StringComparison.Ordinal);
         Assert.Contains("All saved.", harness.Hud.Results);
     }
+
+    [Fact]
+    public async Task LiveGoal_SetChecklistAndActionInOpeningTurn_TracksModelAuthoredSteps()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("set_checklist", """{"steps":["Start stopwatch","Write in Word","Stop stopwatch"]}"""),
+                    Tool("click_element", """{"target":"btn-start"}""")
+                ]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-write"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-stop"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("start the stopwatch, write in word, and stop the stopwatch");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(4, harness.Live.ToolResponses.Count);
+        using var setChecklist = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.True(setChecklist.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal(3, setChecklist.RootElement.GetProperty("steps").GetInt32());
+        Assert.Contains(
+            "[→ CURRENT] 1. Start stopwatch",
+            setChecklist.RootElement.GetProperty("progressChecklist").GetString(),
+            StringComparison.Ordinal);
+
+        using var clickResponse = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.True(clickResponse.RootElement.GetProperty("executed").GetBoolean());
+        var progress = clickResponse.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(progress);
+        Assert.Contains("[✓] 1. Start stopwatch", progress, StringComparison.Ordinal);
+        Assert.Contains("[→ CURRENT] 2. Write in Word", progress, StringComparison.Ordinal);
+        Assert.Contains("[ ] 3. Stop stopwatch", progress, StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[checklist] source=live count=3", StringComparison.Ordinal));
+        Assert.Contains("All done.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_ModelAuthoredChecklist_MissingStepRejectsDoneOnceUntilCompleted()
+    {
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("set_checklist", """{"steps":["Start stopwatch","Write in Word","Stop stopwatch"]}"""),
+                    Tool("click_element", """{"target":"btn-start"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"First claim."}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-write"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-stop"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"All done."}""")])
+            ]);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("start the stopwatch, write in word, and stop the stopwatch");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(5, harness.Live.ToolResponses.Count);
+        using var rejected = ResponseDocument(harness.Live.ToolResponses[2][0]);
+        Assert.False(rejected.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(rejected.RootElement.GetProperty("incomplete").GetBoolean());
+        Assert.Equal("Write in Word", rejected.RootElement.GetProperty("pendingStep").GetString());
+        var rejectedProgress = rejected.RootElement.GetProperty("progressChecklist").GetString();
+        Assert.NotNull(rejectedProgress);
+        Assert.Contains("[✓] 1. Start stopwatch", rejectedProgress, StringComparison.Ordinal);
+        Assert.Contains("[→ CURRENT] 2. Write in Word", rejectedProgress, StringComparison.Ordinal);
+        Assert.Contains(
+            "Checklist step still incomplete ('Write in Word'). Finish and verify all pending checklist steps before calling done.",
+            rejected.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+
+        using var writeResponse = ResponseDocument(harness.Live.ToolResponses[3][0]);
+        Assert.Contains(
+            "[✓] 2. Write in Word",
+            writeResponse.RootElement.GetProperty("progressChecklist").GetString(),
+            StringComparison.Ordinal);
+        using var stopResponse = ResponseDocument(harness.Live.ToolResponses[4][0]);
+        Assert.Contains(
+            "[✓] 3. Stop stopwatch",
+            stopResponse.RootElement.GetProperty("progressChecklist").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains("All done.", harness.Hud.Results);
+        Assert.DoesNotContain("First claim.", harness.Hud.Results);
+    }
 }

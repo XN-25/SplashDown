@@ -8,12 +8,12 @@ public sealed class TaskContextTests
     public void Create_SeedsBoundedChecklistAndTracksVerifiedDestinationProgress()
     {
         var context = TaskContext.Create(
-            "open the portal, then open payment history, then read the balance, then tell me the due date, then open help",
+            "open the portal, then open payment history, then read the balance, then tell me the due date, then open help, then open settings, then open profile, then open billing, then open exit",
             new IntPtr(42),
             "browser.exe");
 
         Assert.Equal(TaskContext.MaxChecklistItems, context.Checklist.Count);
-        Assert.Contains("date", context.DestinationKeywords);
+        Assert.Contains("billing", context.DestinationKeywords);
         Assert.True(TaskContext.IsReadOrAnswerItem(context.Checklist[2]));
         Assert.True(TaskContext.IsReadOrAnswerItem(context.Checklist[3]));
 
@@ -139,5 +139,45 @@ public sealed class TaskContextTests
             openStep,
             hasOpenedPaths: true,
             "write_file: created notes.txt on desktop\nC:\\Desktop\\notes.txt"));
+    }
+
+    [Fact]
+    public void ReplaceChecklist_MarksModelAuthored_ResetsStateAndCapsAtEight()
+    {
+        var context = TaskContext.Create("click save", IntPtr.Zero, "notepad.exe");
+        context.CompleteChecklistItem(0);
+        context.ChecklistNudgesUsed[0] = 1;
+        context.FailedOrUnverifiedSteps.Add(0);
+
+        context.ReplaceChecklist(
+        [
+            "  Start stopwatch  ", "", "Write in Word", "Stop stopwatch",
+            "Four", "Five", "Six", "Seven", "Eight", "Nine"
+        ]);
+
+        Assert.True(context.IsModelAuthored);
+        Assert.Equal(8, context.Checklist.Count);
+        Assert.Equal("Start stopwatch", context.Checklist[0].Text);
+        Assert.Equal("Stop stopwatch", context.Checklist[2].Text);
+        Assert.All(context.Checklist, item => Assert.False(item.Completed));
+        Assert.Empty(context.ChecklistNudgesUsed);
+        Assert.Empty(context.FailedOrUnverifiedSteps);
+        Assert.Contains("Eight", context.DestinationKeywords);
+        Assert.DoesNotContain("Nine", context.DestinationKeywords);
+    }
+
+    [Fact]
+    public void SeedChecklist_SplitsSentenceBreaks()
+    {
+        var context = TaskContext.Create(
+            "Open the portal. Read the balance; tell me the total.",
+            IntPtr.Zero,
+            "browser.exe");
+
+        Assert.False(context.IsModelAuthored);
+        Assert.Equal(3, context.Checklist.Count);
+        Assert.Equal("Open the portal", context.Checklist[0].Text);
+        Assert.Equal("Read the balance", context.Checklist[1].Text);
+        Assert.Equal("tell me the total", context.Checklist[2].Text);
     }
 }

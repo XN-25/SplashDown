@@ -17,7 +17,7 @@ internal sealed record TaskActionOutcome(
 /// <summary>Short-lived state shared by the Live steps of one user goal.</summary>
 internal sealed class TaskContext
 {
-    public const int MaxChecklistItems = 4;
+    public const int MaxChecklistItems = 8;
     public const int OutcomeCapacity = 6;
     public const int MaxSearchOpens = 3;
 
@@ -29,7 +29,7 @@ internal sealed class TaskContext
     };
 
     private static readonly Regex ClauseSplitRegex = new(
-        @"\s+and\s+then\s+|\s+then\s+|,\s*then\s*|\s+and\s+|\s*->\s*",
+        @"\s+and\s+then\s+|\s+then\s+|,\s*then\s*|\s+and\s+|\s*->\s*|\.\s+|;\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly string[] ActionVerbs =
@@ -53,7 +53,8 @@ internal sealed class TaskContext
     public string PinnedProcessName { get; set; }
     public string? CurrentUrl { get; set; }
     public List<TaskChecklistItem> Checklist { get; }
-    public IReadOnlyList<string> DestinationKeywords { get; }
+    public IReadOnlyList<string> DestinationKeywords { get; private set; }
+    public bool IsModelAuthored { get; private set; }
     public HashSet<string> SearchedQueries { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int TotalSearchOpens { get; set; }
     public IReadOnlyList<TaskActionOutcome> RecentOutcomes => _recentOutcomes;
@@ -70,6 +71,26 @@ internal sealed class TaskContext
         return "Goal steps: " + string.Join(
             " | ",
             Checklist.Select(item => $"[{(item.Completed ? "x" : " ")}] {item.Text}"));
+    }
+
+    public void ReplaceChecklist(IReadOnlyList<string> steps)
+    {
+        ArgumentNullException.ThrowIfNull(steps);
+        var cleaned = steps
+            .Where(step => !string.IsNullOrWhiteSpace(step))
+            .Select(step => step.Trim())
+            .Take(MaxChecklistItems)
+            .ToArray();
+        Checklist.Clear();
+        foreach (var step in cleaned)
+        {
+            Checklist.Add(new TaskChecklistItem(step, ExtractKeywords(step), false));
+        }
+
+        DestinationKeywords = ExtractKeywords(Checklist.LastOrDefault()?.Text ?? Goal);
+        ChecklistNudgesUsed.Clear();
+        FailedOrUnverifiedSteps.Clear();
+        IsModelAuthored = true;
     }
 
     public string FormatActiveProgress()

@@ -415,13 +415,13 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(20, tools.Count);
+        Assert.Equal(21, tools.Count);
         Assert.StartsWith("SILENT SPEED MODE:", SplashDownLiveTools.BuildHybridSystemInstruction());
         Assert.Equal(
             new[]
             {
                 "click", "type", "hover", "scroll", "key", "wait", "find_ui",
-                "focus_window", "open_url", "open_file", "save_note",
+                "focus_window", "open_url", "open_file", "save_note", "set_checklist",
                 "system_power", "consult_planner", "done", "cannot_do",
                 "drag", "launch_app", "find_files", "file_agent", "app_action"
             }.OrderBy(name => name, StringComparer.Ordinal),
@@ -436,6 +436,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "focus_window");
         Assert.Contains(tools, tool => tool.Name == "wait");
         Assert.Contains(tools, tool => tool.Name == "save_note");
+        Assert.Contains(tools, tool => tool.Name == "set_checklist");
         Assert.Contains(tools, tool => tool.Name == "consult_planner");
         Assert.Contains(tools, tool => tool.Name == "system_power");
         Assert.Contains(tools, tool => tool.Name == "done");
@@ -449,6 +450,10 @@ public class SplashDownLiveToolsTests
 
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
         Assert.Contains(OptionalSearchTip, instruction, StringComparison.Ordinal);
+        Assert.Contains(
+            "For any multi-step goal (2+ distinct actions), call set_checklist(steps) first in your opening turn alongside your first action, follow steps in order without skipping ahead, and verify every checklist step is done before calling done.",
+            instruction,
+            StringComparison.Ordinal);
         Assert.Contains(
             "typing alone does not authorize pressing Enter, clicking Send/Submit",
             instruction,
@@ -615,5 +620,28 @@ public class SplashDownLiveToolsTests
         var invalid = SplashDownLiveTools.MapToolCall(
             Call("wait", """{"seconds":"soon"}"""));
         Assert.Equal(LiveToolActionKind.Invalid, invalid.Kind);
+    }
+
+    [Fact]
+    public void MapsSetChecklistTool_TrimsFiltersAndCapsAtEight()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(Call(
+            "set_checklist",
+            """{"steps":["  Start stopwatch  ","","Write in Word","Stop stopwatch","Four","Five","Six","Seven","Eight","Nine"]}"""));
+
+        Assert.Equal(LiveToolActionKind.SetChecklist, mapped.Kind);
+        Assert.NotNull(mapped.Steps);
+        Assert.Equal(
+            new[] { "Start stopwatch", "Write in Word", "Stop stopwatch", "Four", "Five", "Six", "Seven", "Eight" },
+            mapped.Steps);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("set_checklist", """{"steps":[]}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("set_checklist", """{"steps":["   ",""]}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("set_checklist", "{}")).Kind);
     }
 }

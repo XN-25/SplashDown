@@ -21,6 +21,7 @@ public enum LiveToolActionKind
     AppAction,
     Wait,
     SaveNote,
+    SetChecklist,
     Invalid
 }
 
@@ -42,7 +43,8 @@ public sealed record LiveToolAction(
     string? Folder = null,
     double Seconds = 1.5,
     string? Id = null,
-    string[]? Queries = null);
+    string[]? Queries = null,
+    IReadOnlyList<string>? Steps = null);
 
 /// <summary>
 /// Hybrid actor tool surface: the Live model drives the desktop one safe step
@@ -94,6 +96,7 @@ public static class SplashDownLiveTools
             "For web searches (e.g. \"search for greenwashing\"), ALWAYS call open_url with the direct search URL (e.g. open_url(\"https://www.bing.com/search?q=greenwashing\") using + or %20 for spaces) instead of opening a browser, clicking the search bar, typing, and pressing Enter. Only type into an on-page search box if the user explicitly asked to search inside the currently open website or app. " +
             "NEVER click or type into an AI chat box (DeepSeek, ChatGPT, Copilot, Claude, Gemini, Perplexity, or duck.ai) unless the user explicitly asked you to use that assistant — never redirect the user's task into an AI chat. " +
             "If the user explicitly asks to send or ask 'the ai' / DeepSeek / ChatGPT / Claude / Copilot, type directly into its message box if that tab is already open — do NOT click the already-active tab heading or the New Tab (+) button. " +
+            "For any multi-step goal (2+ distinct actions), call set_checklist(steps) first in your opening turn alongside your first action, follow steps in order without skipping ahead, and verify every checklist step is done before calling done. " +
             "Use save_note(note) to keep short in-memory notes for the current goal (max 8 notes, 500 chars each, deduplicated); notes are cleared when the goal ends and are never shown to the Judge, so always put the full final answer in done(summary). " +
             "Search-engine URLs (Google, Bing, DuckDuckGo, Yahoo, Brave) are limited to 2 opens in any 8 seconds: after 2 search opens, do NOT open another search tab — read the current results, scroll, call find_ui(query), or click a link already on the page instead. " +
             "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again. " +
@@ -257,6 +260,24 @@ public static class SplashDownLiveTools
                     type = "object",
                     properties = new { note = new { type = "string" } },
                     required = new[] { "note" }
+                }),
+            new LiveFunctionDeclaration(
+                "set_checklist",
+                "Declare a short ordered step checklist (2 to 8 items) at the start of a multi-step goal so SplashDown tracks progress and checks every step before finishing.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        steps = new
+                        {
+                            type = "array",
+                            items = new { type = "string" },
+                            minItems = 2,
+                            maxItems = 8
+                        }
+                    },
+                    required = new[] { "steps" }
                 }),
             new LiveFunctionDeclaration(
                 "system_power",
@@ -958,6 +979,39 @@ public static class SplashDownLiveTools
                 return TryString(args, "note", out var note)
                     ? new LiveToolAction(LiveToolActionKind.SaveNote, Text: note)
                     : Invalid("save_note requires note.");
+            }
+
+            case "set_checklist":
+            {
+                if (!TryGetProperty(args, "steps", out var stepsProperty) ||
+                    stepsProperty.ValueKind != JsonValueKind.Array)
+                {
+                    return Invalid("set_checklist requires a non-empty steps array.");
+                }
+
+                var steps = new List<string>();
+                foreach (var item in stepsProperty.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        continue;
+                    }
+
+                    var value = item.GetString()?.Trim() ?? string.Empty;
+                    if (value.Length > 0)
+                    {
+                        steps.Add(value);
+                    }
+
+                    if (steps.Count >= 8)
+                    {
+                        break;
+                    }
+                }
+
+                return steps.Count > 0
+                    ? new LiveToolAction(LiveToolActionKind.SetChecklist, Steps: steps)
+                    : Invalid("set_checklist requires a non-empty steps array.");
             }
 
             case "system_power":
