@@ -646,16 +646,24 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
-    public void BuildHybridSystemInstruction_IncludesCalculatorTypingRule()
+    public void BuildHybridSystemInstruction_IncludesCalculatorKeyGuidance()
     {
         var instruction = SplashDownLiveTools.BuildHybridSystemInstruction();
         const string rule =
-            "In Windows Calculator, NEVER use type(text=...) or Ctrl+V to enter numbers — always click the digit and operator buttons (or app_action num0..num9) directly.";
+            "In Windows Calculator, NEVER use type(text=...) or Ctrl+V — click the visible buttons directly by tag or click_coords(x, y) (never guess an untagged [tag] number), use app_action if listed, or press single keys via key(keys='1'), key(keys='2'), key(keys='q') for x², key(keys='enter') for =, and key(keys='esc') for Clear.";
         const string wordSentence =
             "For creating, reading, editing, or converting Word (.docx), PDF, text/code, or photo/picture files inside Downloads/Documents/Desktop/Pictures, use file_agent(task) FIRST (and open_path if asked to show it); only type directly inside Word when the user explicitly asks to write inside the live Word window.";
         const string nextSentence = "If the user only says a greeting";
 
         Assert.Contains(rule, instruction, StringComparison.Ordinal);
+        Assert.Contains("click_coords(x, y)", instruction, StringComparison.Ordinal);
+        Assert.Contains("key(keys='q') for x²", instruction, StringComparison.Ordinal);
+        Assert.Contains("key(keys='enter') for =", instruction, StringComparison.Ordinal);
+        Assert.Contains("key(keys='esc') for Clear", instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "always click the digit and operator buttons (or app_action num0..num9) directly",
+            instruction,
+            StringComparison.Ordinal);
         var wordIndex = instruction.IndexOf(wordSentence, StringComparison.Ordinal);
         var ruleIndex = instruction.IndexOf(rule, StringComparison.Ordinal);
         var nextIndex = instruction.IndexOf(nextSentence, StringComparison.Ordinal);

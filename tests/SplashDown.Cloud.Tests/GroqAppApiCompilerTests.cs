@@ -117,6 +117,16 @@ public class GroqAppApiCompilerTests
         Assert.Contains("Minimize", transport.LastRequestBody!, StringComparison.Ordinal);
         Assert.Contains("Maximize", transport.LastRequestBody!, StringComparison.Ordinal);
         Assert.Contains("title bar", transport.LastRequestBody!, StringComparison.Ordinal);
+        var systemPrompt = document.RootElement
+            .GetProperty("messages")[0]
+            .GetProperty("content")
+            .GetString() ?? string.Empty;
+        Assert.Contains(
+            "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 15 actions fit within budget.",
+            systemPrompt,
+            StringComparison.Ordinal);
+        Assert.Contains("2-4 words", transport.LastRequestBody!, StringComparison.Ordinal);
+        Assert.Contains("operators/actions", transport.LastRequestBody!, StringComparison.Ordinal);
 
         // The API key never lands in the request body or the run log.
         Assert.DoesNotContain("super-secret-key-999", transport.LastRequestBody!, StringComparison.Ordinal);

@@ -45,6 +45,7 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
         "Use empty strings for unused fields. Prefer real accelerator keys shown in the key field for hotkey actions. " +
         "Never emit alt+f4, ctrl+w, ctrl+shift+w, del or delete. " +
         "Ignore generic OS window chrome (System Menu Bar, Minimize, Maximize, Close, title bar); use action slots only for real app controls. " +
+        "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 15 actions fit within budget. " +
         "Only use target ids/names that appear in the control lines. " +
         "JSON: {actions:[{name,kind,keys,target_id,target_name,control_type,description}]}.";
 

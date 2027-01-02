@@ -2679,7 +2679,15 @@ public sealed class Orchestrator : IOrchestrator
                         // Empty trailing TurnComplete frames after a tool call
                         // (text="" after grounding) are not narration: never
                         // nudge, count a nudge or spend a turn on them.
-                        awaitingFreshTurnAfterMutation = false;
+                        var canClearOnTurnComplete =
+                            !string.IsNullOrWhiteSpace(transcript.ToString()) ||
+                            _minTurnLatencyForStreamedGuard <= TimeSpan.Zero ||
+                            lastMutatingFeedbackUtc is not { } fbForTurn ||
+                            (_utcNow() - fbForTurn) >= _minTurnLatencyForStreamedGuard;
+                        if (canClearOnTurnComplete)
+                        {
+                            awaitingFreshTurnAfterMutation = false;
+                        }
 
                         if (anyActionAttempted && string.IsNullOrWhiteSpace(transcript.ToString()))
                         {
@@ -3053,11 +3061,6 @@ public sealed class Orchestrator : IOrchestrator
                                 ? tagsSeenByLive
                                 : latestTags;
 
-                            if (!IsLiveClickToolAction(action))
-                            {
-                                ResetRepeatClick();
-                            }
-
                             if (mutatingActionExecuted &&
                                 (action.Kind is LiveToolActionKind.ExecuteIntent or
                                     LiveToolActionKind.FocusWindow or
@@ -3079,6 +3082,11 @@ public sealed class Orchestrator : IOrchestrator
                                     })],
                                     ct).ConfigureAwait(false);
                                 continue;
+                            }
+
+                            if (!IsLiveClickToolAction(action))
+                            {
+                                ResetRepeatClick();
                             }
 
                             switch (action.Kind)

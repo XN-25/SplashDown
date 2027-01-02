@@ -6914,4 +6914,92 @@ public class HybridLiveOrchestratorTests
                 StringComparison.Ordinal));
         Assert.Contains("Finished batch.", harness.Hud.Results);
     }
+
+    [Fact]
+    public async Task LiveGoal_EmptyTurnCompleteWithinGuardLatency_DoesNotClearAwaitingFreshTurn()
+    {
+        var executor = new FakeCanvasExecutor();
+        var grounding = new List<UIElement>
+        {
+            new()
+            {
+                Id = "btn-1",
+                Name = "One",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(10, 10, 40, 30)
+            },
+            new()
+            {
+                Id = "btn-clear",
+                Name = "Clear",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(60, 10, 40, 30)
+            },
+            new()
+            {
+                Id = "btn-2",
+                Name = "Two",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(110, 10, 40, 30)
+            }
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-1"}""")]),
+                new LiveServerContentEvent(
+                    OutputTranscript: "",
+                    Text: null,
+                    HasAudioChunk: false,
+                    TurnComplete: true,
+                    Interrupted: false,
+                    InteractionStatus: null),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-clear"}""")]),
+                new LiveToolCallEvent([Tool("click_element", """{"target":"btn-2"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done after guard."}""")])
+            ],
+            grounding: grounding,
+            executor: executor,
+            minTurnLatencyForStreamedGuard: TimeSpan.FromMilliseconds(50));
+        var receives = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            receives++;
+            if (receives == 2 || receives == 3)
+            {
+                harness.Now = harness.Now.AddMilliseconds(1);
+            }
+            else if (receives == 4)
+            {
+                harness.Now = harness.Now.AddMilliseconds(100);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click one after empty turn complete");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(2, executor.Intents.Count);
+        Assert.Equal(
+            new[] { "btn-1", "btn-2" },
+            executor.Intents.Select(intent => intent.Target).ToArray());
+        Assert.DoesNotContain(
+            executor.Intents,
+            intent => string.Equals(intent.Target, "btn-clear", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(3, harness.Live.ToolResponses.Count);
+        using var skipped = ResponseDocument(harness.Live.ToolResponses[1][0]);
+        Assert.False(skipped.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(skipped.RootElement.GetProperty("skipped").GetBoolean());
+        Assert.Contains(
+            "Paused streamed batch after screen-changing action",
+            skipped.RootElement.GetProperty("note").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains(
+                "live-streamed-batch-stopped elapsedMs=2 skipped=click_element",
+                StringComparison.Ordinal));
+        Assert.Contains("Done after guard.", harness.Hud.Results);
+    }
 }
