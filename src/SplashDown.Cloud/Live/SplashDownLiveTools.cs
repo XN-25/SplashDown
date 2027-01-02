@@ -19,6 +19,7 @@ public enum LiveToolActionKind
     FindUi,
     FileAgent,
     AppAction,
+    AppAgent,
     Wait,
     SaveNote,
     SetChecklist,
@@ -74,6 +75,7 @@ public static class SplashDownLiveTools
             "For files in the user's Downloads, Documents, Desktop or Pictures folders, call find_files(folder, query) first (folder defaults to downloads) and then open_file(path) with a returned path — do NOT click the File Explorer search bar or type into it when find_files can locate the file. " +
             "For ANY file/folder organization (create folder, move, rename) or plain-text file editing/reading/replacing inside Downloads/Documents/Desktop/Pictures, ALWAYS call file_agent(task) FIRST instead of clicking File Explorer or Notepad menus. " +
             "When an 'App API (<app>): ...' line in the context lists a matching action for the active desktop app, prefer calling app_action(action, text?) over manually guessing clicks or hotkeys. " +
+            "When the task needs a multi-step sequence of cached App API actions for the active desktop app, call app_agent(task) once to plan and execute the sequence in one turn instead of separate app_action calls. " +
             "When working on websites, if a button, link, or menu item on a large page isn't obvious on screen or in the [1]..[N] tags, you may call find_ui(query) (e.g. find_ui('Download')) to locate it across the page — use find_ui only for websites, not for games. " +
             "[N] badges are SplashDown clickable control tags, NEVER page text or redacted placeholders — never treat [N] numbers as hidden values or missing content. " +
             "All coordinates (x, y, fromX, fromY, toX, toY) MUST be normalized 0.0 to 1.0 or 0..1000 relative to the captured window. " +
@@ -385,6 +387,18 @@ public static class SplashDownLiveTools
                         text = new { type = "string" }
                     },
                     required = new[] { "action" }
+                }),
+            new LiveFunctionDeclaration(
+                "app_agent",
+                "Run a multi-step sequence of compiled App API actions for the active desktop app in one call (see the 'App API (<app>): ...' context line). Pass a natural-language task description.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        task = new { type = "string" }
+                    },
+                    required = new[] { "task" }
                 })
         ];
     }
@@ -696,6 +710,16 @@ public static class SplashDownLiveTools
 
                 var text = TryString(args, "text", out var parsedText) ? parsedText : null;
                 return new LiveToolAction(LiveToolActionKind.AppAction, Text: text, Id: actionName);
+            }
+
+            case "app_agent":
+            {
+                if (!TryString(args, "task", out var task))
+                {
+                    return Invalid("app_agent requires task.");
+                }
+
+                return new LiveToolAction(LiveToolActionKind.AppAgent, Text: task);
             }
 
             case "find_ui":

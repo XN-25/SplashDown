@@ -2,8 +2,8 @@
 
 ## Current Status
 - Project: SplashDown (Rebuild of Wakey)
-- Phase: S-054h - raise App-API compiler budget to 1800 tokens and capacity to 24 actions
-- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1385/1385 passed across 8 test projects)
+- Phase: S-054i - add app_agent specialist for single-turn gpt-oss-120b App-API sequences
+- Build Status: Passing (`dotnet build` 0 warnings, 0 errors; `dotnet test` 1401/1401 passed across 8 test projects)
 - HUD mode: top-center Dynamic Island notch flush to the primary work-area top with 12px concave top ears, expanding downward (compact collapsed idle with centered status text using snug 44/16 padding when no reply is shown and symmetric 40/40 above a visible result; wide expanded inline input/running; expanded outcome left-aligned under the prompt in input state; expanded confirm with centered outcome text + scrollable settings panel). S-007b's "non-interactive by design" stance is SUPERSEDED.
 - Brand mark: REAL raster `Assets/rocket.png` (white glyph on solid black) inside a fixed black 28x28 disc (CornerRadius 14), visible in light and dark. The S-007f vector-rocket seed and the S-007f glow/glass/expanded-card are superseded.
 - HUD surface: flat top with 12px concave top ears seamlessly joined to a 22px rounded-bottom notch, local theme fills shared by body and ears (Dark obsidian `#EE111317`, Light frosted `#F2F5F7FA`), borderless single silhouette with soft outer shadow, and no bottom accent line (the separate in-pill running progress track is preserved). The notch and ears sit flush at `workArea.Y` with zero top padding, client-top verification/nudging in `PositionWindow`, and a queued post-show alignment pass; expand/contract uses a GPU-only 9-slice backdrop + content cross-fade/clip with symmetric ear slide, and the HWND moves/resizes at most once per transition with `SetWindowPos`/`SWP_NOCOPYBITS`. No status dot; status conveyed by text color only.

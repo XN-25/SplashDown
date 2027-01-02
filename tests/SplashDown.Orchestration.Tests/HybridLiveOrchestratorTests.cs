@@ -333,6 +333,18 @@ public class HybridLiveOrchestratorTests
                 ],
                 DateTimeOffset.UtcNow);
         }
+
+        public static AppApiSpec CalculatorSpec()
+        {
+            return new AppApiSpec(
+                "calculator",
+                [
+                    new AppApiAction("press_1", "hotkey", "1", "", "", "", "Press 1"),
+                    new AppApiAction("add", "hotkey", "+", "", "", "", "Add"),
+                    new AppApiAction("equals", "hotkey", "enter", "", "", "", "Equals")
+                ],
+                DateTimeOffset.UtcNow);
+        }
     }
 
     private sealed class FakeFileAgent : IFileAgent
@@ -352,6 +364,29 @@ public class HybridLiveOrchestratorTests
             return Task.FromResult(_results.Count > 0
                 ? _results.Dequeue()
                 : new FileAgentResult(false, "No scripted result.", [], [], "none"));
+        }
+    }
+
+    private sealed class FakeAppAgentPlanner : IAppAgentPlanner
+    {
+        private readonly Queue<AppAgentPlan?> _plans;
+
+        public FakeAppAgentPlanner(params AppAgentPlan?[] plans)
+        {
+            _plans = new Queue<AppAgentPlan?>(plans);
+        }
+
+        public List<string> Tasks { get; } = [];
+        public List<AppApiSpec> Specs { get; } = [];
+
+        public Task<AppAgentPlan?> PlanAsync(
+            string task,
+            AppApiSpec spec,
+            CancellationToken ct = default)
+        {
+            Tasks.Add(task);
+            Specs.Add(spec);
+            return Task.FromResult(_plans.Count > 0 ? _plans.Dequeue() : null);
         }
     }
 
@@ -385,7 +420,8 @@ public class HybridLiveOrchestratorTests
             Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
             Func<(string Name, string ControlType)?>? focusedControlReader = null,
             IFileAgent? fileAgent = null,
-            TimeSpan? minTurnLatencyForStreamedGuard = null)
+            TimeSpan? minTurnLatencyForStreamedGuard = null,
+            IAppAgentPlanner? appAgentPlanner = null)
         {
             Hud = new FakeHud();
             RunLog = new FakeRunLog();
@@ -444,7 +480,8 @@ public class HybridLiveOrchestratorTests
                 appApiCatalog: appApiCatalog,
                 focusedControlReader: focusedControlReader,
                 fileAgent: fileAgent,
-                minTurnLatencyForStreamedGuard: minTurnLatencyForStreamedGuard);
+                minTurnLatencyForStreamedGuard: minTurnLatencyForStreamedGuard,
+                appAgentPlanner: appAgentPlanner);
         }
 
         public FakeHud Hud { get; }
@@ -1870,6 +1907,262 @@ public class HybridLiveOrchestratorTests
         var responseJson = JsonSerializer.Serialize(harness.Live.ToolResponses[0][0].Response);
         Assert.Contains("\"ok\":false", responseJson, StringComparison.Ordinal);
         Assert.Contains("uia_type action requires text", responseJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_ExecutesMultiStepSequenceInOneTurn_IncludingRepeatedKey()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Compute 11.",
+            [
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("equals", "")
+            ]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"compute 11 then equals"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Computed 11."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.CalculatorSpec()),
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("compute 11 then equals");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(["compute 11 then equals"], planner.Tasks);
+        var spec = Assert.Single(planner.Specs);
+        Assert.Equal("calculator", spec.App);
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.All(executor.Intents, intent => Assert.Equal("key_combo", intent.ActionType));
+        Assert.Equal(
+            ["1", "1", "enter"],
+            executor.Intents.Select(intent => intent.Parameters["keys"]).ToArray());
+        Assert.Equal(3, harness.Safety.Evaluated.Count);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[app-agent] app=notepad ok=True steps=3/3", StringComparison.Ordinal));
+        Assert.Contains("Computed 11.", harness.Hud.Results);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_UnknownStep_StopsSequenceAndLogsPartialProgress()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Partial.",
+            [
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("square", ""),
+                new AppAgentStep("equals", "")
+            ]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"square it"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Tried."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.CalculatorSpec()),
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("square it");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("1", intent.Parameters["keys"]);
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[app-agent] app=notepad ok=False steps=1/3", StringComparison.Ordinal));
+        Assert.Single(harness.Live.ToolResponses);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_MissingUiaTarget_InvalidatesCacheAndStopsSequence()
+    {
+        var executor = new FakeCanvasExecutor();
+        var catalog = new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec());
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Click ghost then save.",
+            [
+                new AppAgentStep("ghost_click", ""),
+                new AppAgentStep("save", "")
+            ]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"click ghost then save"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: catalog,
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click ghost then save");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        Assert.Contains("notepad.exe", catalog.Invalidated);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "Action target 'Ghost' not visible on current screen",
+            responseDoc.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+        Assert.Equal(0, responseDoc.RootElement.GetProperty("executedSteps").GetInt32());
+        Assert.Equal(2, responseDoc.RootElement.GetProperty("totalSteps").GetInt32());
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[app-agent] app=notepad ok=False steps=0/2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_EmptyPlan_ReturnsCleanToolErrorWithoutExecuting()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            false,
+            "No square action available.",
+            []));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"square the number"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.CalculatorSpec()),
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("square the number");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(["square the number"], planner.Tasks);
+        Assert.Empty(executor.Intents);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "No square action available.",
+            responseDoc.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+        Assert.Equal(0, responseDoc.RootElement.GetProperty("executedSteps").GetInt32());
+        Assert.Equal(0, responseDoc.RootElement.GetProperty("totalSteps").GetInt32());
+        Assert.Contains(
+            harness.RunLog.Lines,
+            line => line.Contains("[app-agent] app=notepad ok=False steps=0/0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_UnavailableCatalog_ReturnsCleanToolError()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Never used.",
+            [new AppAgentStep("save", "")]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"save it"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save it");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(planner.Tasks);
+        Assert.Empty(executor.Intents);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "App actions are unavailable",
+            responseDoc.RootElement.GetProperty("error").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_NoPlanner_ReturnsCleanToolError()
+    {
+        var executor = new FakeCanvasExecutor();
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("app_agent", """{"task":"save it"}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Gave up cleanly."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.NotepadSpec()));
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("save it");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Empty(executor.Intents);
+        using var responseDoc = ResponseDocument(harness.Live.ToolResponses[0][0]);
+        Assert.False(responseDoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal(
+            "app_agent is not available.",
+            responseDoc.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task LiveGoal_AppAgent_BatchGuard_SkipsFollowingMutatingCall()
+    {
+        var executor = new FakeCanvasExecutor();
+        var planner = new FakeAppAgentPlanner(new AppAgentPlan(
+            true,
+            "Compute 11.",
+            [
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("press_1", ""),
+                new AppAgentStep("equals", "")
+            ]));
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent(
+                [
+                    Tool("app_agent", """{"task":"compute 11"}"""),
+                    Tool("app_action", """{"action":"add"}""")
+                ]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Finished."}""")])
+            ],
+            executor: executor,
+            appApiCatalog: new FakeAppApiCatalog(FakeAppApiCatalog.CalculatorSpec()),
+            appAgentPlanner: planner);
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("compute 11");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        Assert.Equal(3, executor.Intents.Count);
+        Assert.Equal(2, harness.Live.ToolResponses.Count);
+        var skipped = JsonSerializer.Serialize(harness.Live.ToolResponses[1][0].Response);
+        Assert.Contains("\"skipped\":true", skipped, StringComparison.Ordinal);
+        Assert.Contains(
+            "Paused batch after first screen-changing action",
+            skipped,
+            StringComparison.Ordinal);
     }
 
     [Fact]

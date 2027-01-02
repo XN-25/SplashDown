@@ -48,6 +48,7 @@ public sealed class Orchestrator : IOrchestrator
     private readonly IUiElementFinder? _uiElementFinder;
     private readonly IShortcutCatalog? _shortcutCatalog;
     private readonly IAppApiCatalog? _appApiCatalog;
+    private readonly IAppAgentPlanner? _appAgentPlanner;
     private readonly Func<(string Name, string ControlType)?>? _focusedControlReader;
     private readonly TimeSpan _turnStallTimeout;
     private readonly TimeSpan _liveCooldown;
@@ -180,7 +181,8 @@ public sealed class Orchestrator : IOrchestrator
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         Func<(string Name, string ControlType)?>? focusedControlReader = null,
         IAppApiCatalog? appApiCatalog = null,
-        TimeSpan? minTurnLatencyForStreamedGuard = null)
+        TimeSpan? minTurnLatencyForStreamedGuard = null,
+        IAppAgentPlanner? appAgentPlanner = null)
     {
         _hud = hud ?? throw new ArgumentNullException(nameof(hud));
         _hudAdapter = new HudAdapter(_hud);
@@ -209,6 +211,7 @@ public sealed class Orchestrator : IOrchestrator
         _shortcutCatalog = shortcutCatalog;
         _focusedControlReader = focusedControlReader;
         _appApiCatalog = appApiCatalog;
+        _appAgentPlanner = appAgentPlanner;
         _turnStallTimeout = turnStallTimeout ?? TimeSpan.FromSeconds(25);
         if (_turnStallTimeout <= TimeSpan.Zero)
         {
@@ -2971,6 +2974,7 @@ public sealed class Orchestrator : IOrchestrator
                                 _minTurnLatencyForStreamedGuard > TimeSpan.Zero &&
                                 (action.Kind is LiveToolActionKind.ExecuteIntent or
                                     LiveToolActionKind.AppAction or
+                                    LiveToolActionKind.AppAgent or
                                     LiveToolActionKind.FocusWindow or
                                     LiveToolActionKind.ClickTag or
                                     LiveToolActionKind.HoverTag or
@@ -3065,6 +3069,7 @@ public sealed class Orchestrator : IOrchestrator
                                 (action.Kind is LiveToolActionKind.ExecuteIntent or
                                     LiveToolActionKind.FocusWindow or
                                     LiveToolActionKind.AppAction or
+                                    LiveToolActionKind.AppAgent or
                                     LiveToolActionKind.ClickTag or
                                     LiveToolActionKind.HoverTag or
                                     LiveToolActionKind.TypeIntoTag or
@@ -3994,81 +3999,23 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    ActionIntent? appIntent = null;
-                                    string? appActionError = null;
-                                    var specKind = (specAction.Kind ?? string.Empty).Trim().ToLowerInvariant();
-                                    if (specKind == "hotkey")
+                                    if (!TryBuildAppApiIntent(
+                                            specAction,
+                                            action.Text,
+                                            groundings,
+                                            out var appIntent,
+                                            out var appActionError,
+                                            out var missingUiaTarget))
                                     {
-                                        var keys = (specAction.Keys ?? string.Empty).Trim();
-                                        if (keys.Length == 0)
+                                        if (missingUiaTarget)
                                         {
-                                            appActionError = $"App action '{appActionName}' has no keys.";
+                                            _appApiCatalog.Invalidate(appProcessName, appWindowTitle);
+                                            sentAppApiKeys.Remove(
+                                                FileAppApiCatalog.ResolveAppKey(
+                                                    appProcessName,
+                                                    appWindowTitle));
                                         }
-                                        else
-                                        {
-                                            appIntent = new ActionIntent
-                                            {
-                                                ActionType = "key_combo",
-                                                Target = string.Empty,
-                                                Parameters = new Dictionary<string, string> { ["keys"] = keys }
-                                            };
-                                        }
-                                    }
-                                    else if (specKind == "uia_click" || specKind == "uia_type")
-                                    {
-                                        if (specKind == "uia_type" && string.IsNullOrWhiteSpace(action.Text))
-                                        {
-                                            appActionError = "app_action with a uia_type action requires text.";
-                                        }
-                                        else
-                                        {
-                                            var matchedTarget = MatchAppApiTarget(specAction, groundings);
-                                            if (matchedTarget is null ||
-                                                string.IsNullOrWhiteSpace(matchedTarget.Id))
-                                            {
-                                                _appApiCatalog.Invalidate(appProcessName, appWindowTitle);
-                                                sentAppApiKeys.Remove(
-                                                    FileAppApiCatalog.ResolveAppKey(
-                                                        appProcessName,
-                                                        appWindowTitle));
-                                                var targetLabel = !string.IsNullOrWhiteSpace(specAction.TargetName)
-                                                    ? specAction.TargetName.Trim()
-                                                    : !string.IsNullOrWhiteSpace(specAction.TargetId)
-                                                        ? specAction.TargetId.Trim()
-                                                        : specAction.Name;
-                                                appActionError =
-                                                    $"Action target '{targetLabel}' not visible on current screen; use UI tags or find_ui.";
-                                            }
-                                            else if (specKind == "uia_click")
-                                            {
-                                                appIntent = new ActionIntent
-                                                {
-                                                    ActionType = "click_element",
-                                                    Target = matchedTarget.Id.Trim(),
-                                                    Parameters = new Dictionary<string, string>()
-                                                };
-                                            }
-                                            else
-                                            {
-                                                appIntent = new ActionIntent
-                                                {
-                                                    ActionType = "type_text",
-                                                    Target = matchedTarget.Id.Trim(),
-                                                    Parameters = new Dictionary<string, string>
-                                                    {
-                                                        ["text"] = action.Text!
-                                                    }
-                                                };
-                                            }
-                                        }
-                                    }
-                                    else
-                                    {
-                                        appActionError = $"App action '{appActionName}' has unsupported kind '{specAction.Kind}'.";
-                                    }
 
-                                    if (appIntent is null)
-                                    {
                                         await session.SendToolResponsesAsync(
                                             [new LiveToolResult(call.Id, call.Name, new
                                             {
@@ -4079,7 +4026,8 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    if (IsRepeatClickBlocked(appIntent))
+                                    var builtAppIntent = appIntent!;
+                                    if (IsRepeatClickBlocked(builtAppIntent))
                                     {
                                         _runLog?.Log(
                                             "guard",
@@ -4095,7 +4043,7 @@ public sealed class Orchestrator : IOrchestrator
                                         break;
                                     }
 
-                                    var appSignature = GetActionSignature(appIntent);
+                                    var appSignature = GetActionSignature(builtAppIntent);
                                     if (IsPingPongBlocked(appSignature))
                                     {
                                         _runLog?.Log(
@@ -4124,7 +4072,7 @@ public sealed class Orchestrator : IOrchestrator
                                             specAction.Description
                                         }.Where(value => !string.IsNullOrWhiteSpace(value)));
                                     var appResult = await RunLiveIntentAsync(
-                                            appIntent,
+                                            builtAppIntent,
                                             allowGroundingReuseAfterType: true,
                                             extraMatchContext: appActionContext)
                                         .ConfigureAwait(false);
@@ -4139,6 +4087,249 @@ public sealed class Orchestrator : IOrchestrator
                                             appResult.Receipt!,
                                             appResult.FrameUpdated)
                                         .ConfigureAwait(false);
+                                    awaitingFreshTurnAfterMutation = true;
+                                    lastMutatingFeedbackUtc = _utcNow();
+                                    break;
+                                }
+
+                                case LiveToolActionKind.AppAgent:
+                                {
+                                    var agentTask = (action.Text ?? string.Empty).Trim();
+                                    if (agentTask.Length == 0)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "app_agent requires task."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    if (_appAgentPlanner is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "app_agent is not available."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    if (_appApiCatalog is null)
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new
+                                            {
+                                                ok = false,
+                                                error = "App actions are unavailable (no App API catalog configured)."
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var agentProcessName = latestFrame.ProcessName;
+                                    var agentWindowTitle = GetCurrentWindowTitle(targetHwnd);
+                                    var agentResolvedKey = FileAppApiCatalog.ResolveAppKey(
+                                        agentProcessName,
+                                        agentWindowTitle);
+                                    var agentApiSpec = await GetAppApiSafeAsync(
+                                            agentProcessName,
+                                            groundings,
+                                            ct,
+                                            agentWindowTitle)
+                                        .ConfigureAwait(false);
+                                    if (agentApiSpec?.Actions is null || agentApiSpec.Actions.Count == 0)
+                                    {
+                                        _runLog?.Log(
+                                            "app-agent",
+                                            $"app={agentResolvedKey} ok=False steps=0/0");
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new Dictionary<string, object?>
+                                            {
+                                                ["ok"] = false,
+                                                ["error"] = "No App API actions are available for this app.",
+                                                ["executedSteps"] = 0,
+                                                ["totalSteps"] = 0
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    AppAgentPlan? agentPlan = null;
+                                    try
+                                    {
+                                        agentPlan = await _appAgentPlanner
+                                            .PlanAsync(agentTask, agentApiSpec, ct)
+                                            .ConfigureAwait(false);
+                                    }
+                                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                    {
+                                        throw;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        _runLog?.LogException(
+                                            "app-agent",
+                                            ex,
+                                            $"app={agentResolvedKey} phase=plan");
+                                        agentPlan = null;
+                                    }
+
+                                    var agentSteps = agentPlan?.Steps is { Count: > 0 } plannedSteps
+                                        ? plannedSteps.Take(12).ToList()
+                                        : new List<AppAgentStep>();
+                                    var totalAgentSteps = agentSteps.Count;
+                                    if (agentPlan is null || totalAgentSteps == 0)
+                                    {
+                                        _runLog?.Log(
+                                            "app-agent",
+                                            $"app={agentResolvedKey} ok=False steps=0/{totalAgentSteps}");
+                                        var emptyPlanError = agentPlan is null
+                                            ? "app_agent could not plan this task."
+                                            : !string.IsNullOrWhiteSpace(agentPlan.Summary)
+                                                ? agentPlan.Summary
+                                                : "app_agent planned no steps.";
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new Dictionary<string, object?>
+                                            {
+                                                ["ok"] = false,
+                                                ["error"] = emptyPlanError,
+                                                ["summary"] = agentPlan?.Summary ?? string.Empty,
+                                                ["executedSteps"] = 0,
+                                                ["totalSteps"] = totalAgentSteps
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                        break;
+                                    }
+
+                                    var executedAgentSteps = 0;
+                                    var agentFrameUpdated = false;
+                                    ExecutionReceipt? agentLastReceipt = null;
+                                    string? agentError = null;
+                                    var agentAllSucceeded = true;
+                                    for (var agentIndex = 0; agentIndex < totalAgentSteps; agentIndex++)
+                                    {
+                                        var agentStep = agentSteps[agentIndex];
+                                        var agentStepAction = (agentStep?.Action ?? string.Empty).Trim();
+                                        var agentSpecAction = agentApiSpec.Actions.FirstOrDefault(candidate =>
+                                            candidate is not null &&
+                                            string.Equals(
+                                                (candidate.Name ?? string.Empty).Trim(),
+                                                agentStepAction,
+                                                StringComparison.OrdinalIgnoreCase));
+                                        if (agentSpecAction is null)
+                                        {
+                                            agentAllSucceeded = false;
+                                            agentError =
+                                                $"Unknown app action '{agentStepAction}' in app_agent step {agentIndex + 1}.";
+                                            break;
+                                        }
+
+                                        if (!TryBuildAppApiIntent(
+                                                agentSpecAction,
+                                                agentStep?.Text,
+                                                groundings,
+                                                out var agentStepIntent,
+                                                out var agentStepError,
+                                                out var agentMissingUiaTarget))
+                                        {
+                                            if (agentMissingUiaTarget)
+                                            {
+                                                _appApiCatalog.Invalidate(
+                                                    agentProcessName,
+                                                    agentWindowTitle);
+                                                sentAppApiKeys.Remove(
+                                                    FileAppApiCatalog.ResolveAppKey(
+                                                        agentProcessName,
+                                                        agentWindowTitle));
+                                            }
+
+                                            agentAllSucceeded = false;
+                                            agentError =
+                                                $"app_agent step {agentIndex + 1} ({agentStepAction}): " +
+                                                $"{agentStepError ?? "Unknown app action."}";
+                                            break;
+                                        }
+
+                                        var agentStepContext = string.Join(
+                                            ' ',
+                                            new[]
+                                            {
+                                                agentStepAction,
+                                                agentSpecAction.Name,
+                                                agentSpecAction.TargetId,
+                                                agentSpecAction.TargetName,
+                                                agentSpecAction.Description
+                                            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                                        var agentStepResult = await RunLiveIntentAsync(
+                                                agentStepIntent!,
+                                                allowGroundingReuseAfterType: true,
+                                                extraMatchContext: agentStepContext)
+                                            .ConfigureAwait(false);
+                                        if (agentStepResult.Terminal is not null)
+                                        {
+                                            return agentStepResult.Terminal;
+                                        }
+
+                                        var agentStepReceipt = agentStepResult.Receipt;
+                                        if (agentStepReceipt is null)
+                                        {
+                                            agentAllSucceeded = false;
+                                            agentError =
+                                                $"app_agent step {agentIndex + 1} ({agentStepAction}) produced no receipt.";
+                                            break;
+                                        }
+
+                                        agentFrameUpdated |= agentStepResult.FrameUpdated;
+                                        if (agentStepReceipt.Status != ActionStatus.Success)
+                                        {
+                                            agentAllSucceeded = false;
+                                            agentError = string.IsNullOrWhiteSpace(agentStepReceipt.Error)
+                                                ? $"app_agent step {agentIndex + 1} ({agentStepAction}) failed with status {agentStepReceipt.Status}."
+                                                : $"app_agent step {agentIndex + 1} ({agentStepAction}): {agentStepReceipt.Error}";
+                                            agentLastReceipt = agentStepReceipt;
+                                            break;
+                                        }
+
+                                        executedAgentSteps++;
+                                        agentLastReceipt = agentStepReceipt;
+                                    }
+
+                                    agentAllSucceeded = agentAllSucceeded &&
+                                                        agentPlan.Done &&
+                                                        executedAgentSteps == totalAgentSteps &&
+                                                        agentError is null;
+                                    _runLog?.Log(
+                                        "app-agent",
+                                        $"app={agentResolvedKey} ok={agentAllSucceeded} steps={executedAgentSteps}/{totalAgentSteps}");
+
+                                    mutatingActionExecuted = true;
+                                    if (agentLastReceipt is not null)
+                                    {
+                                        await SendActionFeedbackAsync(
+                                                call,
+                                                agentLastReceipt,
+                                                agentFrameUpdated)
+                                            .ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        await session.SendToolResponsesAsync(
+                                            [new LiveToolResult(call.Id, call.Name, new Dictionary<string, object?>
+                                            {
+                                                ["ok"] = false,
+                                                ["error"] = agentError ?? "app_agent could not execute any steps.",
+                                                ["summary"] = agentPlan.Summary,
+                                                ["executedSteps"] = 0,
+                                                ["totalSteps"] = totalAgentSteps
+                                            })],
+                                            ct).ConfigureAwait(false);
+                                    }
+
                                     awaitingFreshTurnAfterMutation = true;
                                     lastMutatingFeedbackUtc = _utcNow();
                                     break;
@@ -5542,6 +5733,94 @@ public sealed class Orchestrator : IOrchestrator
             .Take(24)
             .Select(action => $"{action.Name.Trim()}[{(action.Kind ?? string.Empty).Trim()}]");
         return $"App API ({app}): {string.Join(", ", pairs)}";
+    }
+
+    internal static bool TryBuildAppApiIntent(
+        AppApiAction specAction,
+        string? text,
+        IReadOnlyList<UIElement>? currentGrounding,
+        out ActionIntent? intent,
+        out string? error,
+        out bool missingUiaTarget)
+    {
+        intent = null;
+        error = null;
+        missingUiaTarget = false;
+        if (specAction is null)
+        {
+            error = "Unknown app action.";
+            return false;
+        }
+
+        var actionName = (specAction.Name ?? string.Empty).Trim();
+        var specKind = (specAction.Kind ?? string.Empty).Trim().ToLowerInvariant();
+        if (specKind == "hotkey")
+        {
+            var keys = (specAction.Keys ?? string.Empty).Trim();
+            if (keys.Length == 0)
+            {
+                error = $"App action '{actionName}' has no keys.";
+            }
+            else
+            {
+                intent = new ActionIntent
+                {
+                    ActionType = "key_combo",
+                    Target = string.Empty,
+                    Parameters = new Dictionary<string, string> { ["keys"] = keys }
+                };
+            }
+        }
+        else if (specKind == "uia_click" || specKind == "uia_type")
+        {
+            if (specKind == "uia_type" && string.IsNullOrWhiteSpace(text))
+            {
+                error = "app_action with a uia_type action requires text.";
+            }
+            else
+            {
+                var matchedTarget = MatchAppApiTarget(specAction, currentGrounding);
+                if (matchedTarget is null ||
+                    string.IsNullOrWhiteSpace(matchedTarget.Id))
+                {
+                    missingUiaTarget = true;
+                    var targetLabel = !string.IsNullOrWhiteSpace(specAction.TargetName)
+                        ? specAction.TargetName.Trim()
+                        : !string.IsNullOrWhiteSpace(specAction.TargetId)
+                            ? specAction.TargetId.Trim()
+                            : specAction.Name;
+                    error =
+                        $"Action target '{targetLabel}' not visible on current screen; use UI tags or find_ui.";
+                }
+                else if (specKind == "uia_click")
+                {
+                    intent = new ActionIntent
+                    {
+                        ActionType = "click_element",
+                        Target = matchedTarget.Id.Trim(),
+                        Parameters = new Dictionary<string, string>()
+                    };
+                }
+                else
+                {
+                    intent = new ActionIntent
+                    {
+                        ActionType = "type_text",
+                        Target = matchedTarget.Id.Trim(),
+                        Parameters = new Dictionary<string, string>
+                        {
+                            ["text"] = text!
+                        }
+                    };
+                }
+            }
+        }
+        else
+        {
+            error = $"App action '{actionName}' has unsupported kind '{specAction.Kind}'.";
+        }
+
+        return intent is not null;
     }
 
     private static UIElement? MatchAppApiTarget(

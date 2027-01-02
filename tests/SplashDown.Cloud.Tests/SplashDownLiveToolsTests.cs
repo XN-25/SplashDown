@@ -235,6 +235,24 @@ public class SplashDownLiveToolsTests
     }
 
     [Fact]
+    public void MapsAppAgent_ToTaskText_AndRejectsEmptyTask()
+    {
+        var mapped = SplashDownLiveTools.MapToolCall(
+            Call("app_agent", """{"task":"  compute 11 then add 2  "}"""));
+        Assert.Equal(LiveToolActionKind.AppAgent, mapped.Kind);
+        Assert.Equal("compute 11 then add 2", mapped.Text);
+        Assert.Null(mapped.Id);
+        Assert.Null(mapped.Intent);
+
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("app_agent", """{}""")).Kind);
+        Assert.Equal(
+            LiveToolActionKind.Invalid,
+            SplashDownLiveTools.MapToolCall(Call("app_agent", """{"task":"   "}""")).Kind);
+    }
+
+    [Fact]
     public void MapsReplaceTextFlag()
     {
         var replaceIntoTag = SplashDownLiveTools.MapToolCall(
@@ -415,7 +433,7 @@ public class SplashDownLiveToolsTests
     {
         var tools = SplashDownLiveTools.CreateHybridTools();
 
-        Assert.Equal(21, tools.Count);
+        Assert.Equal(22, tools.Count);
         Assert.StartsWith("SILENT SPEED MODE:", SplashDownLiveTools.BuildHybridSystemInstruction());
         Assert.Equal(
             new[]
@@ -423,7 +441,7 @@ public class SplashDownLiveToolsTests
                 "click", "type", "hover", "scroll", "key", "wait", "find_ui",
                 "focus_window", "open_url", "open_file", "save_note", "set_checklist",
                 "system_power", "consult_planner", "done", "cannot_do",
-                "drag", "launch_app", "find_files", "file_agent", "app_action"
+                "drag", "launch_app", "find_files", "file_agent", "app_action", "app_agent"
             }.OrderBy(name => name, StringComparer.Ordinal),
             tools.Select(tool => tool.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.Contains(tools, tool => tool.Name == "click");
@@ -444,6 +462,7 @@ public class SplashDownLiveToolsTests
         Assert.Contains(tools, tool => tool.Name == "drag");
         Assert.Contains(tools, tool => tool.Name == "launch_app");
         Assert.Contains(tools, tool => tool.Name == "app_action");
+        Assert.Contains(tools, tool => tool.Name == "app_agent");
         Assert.DoesNotContain(tools, tool => tool.Name == "key_combo");
         Assert.DoesNotContain(tools, tool => tool.Name == "click_tag");
         Assert.DoesNotContain(tools, tool => tool.Name == "type_into_tag");
@@ -541,6 +560,18 @@ public class SplashDownLiveToolsTests
             "When an 'App API (<app>): ...' line in the context lists a matching action for the active desktop app, prefer calling app_action(action, text?) over manually guessing clicks or hotkeys.",
             instruction,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "When the task needs a multi-step sequence of cached App API actions for the active desktop app, call app_agent(task) once to plan and execute the sequence in one turn instead of separate app_action calls.",
+            instruction,
+            StringComparison.Ordinal);
+        var appActionIndex = instruction.IndexOf(
+            "prefer calling app_action(action, text?)",
+            StringComparison.Ordinal);
+        var appAgentIndex = instruction.IndexOf(
+            "call app_agent(task) once",
+            StringComparison.Ordinal);
+        Assert.True(appActionIndex >= 0 && appAgentIndex > appActionIndex);
+        Assert.DoesNotContain("image", instruction.ToLowerInvariant(), StringComparison.Ordinal);
         Assert.Contains("limited to 2 opens in any 8 seconds", instruction, StringComparison.Ordinal);
         Assert.Contains(
             "If a page or web app (like Gmail or Teams) is still loading after opening a tab, call wait(2) instead of calling open_url again.",
