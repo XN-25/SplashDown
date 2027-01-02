@@ -85,7 +85,7 @@ public class GroqAppApiCompilerTests
         var root = document.RootElement;
         Assert.Equal("openai/gpt-oss-120b", root.GetProperty("model").GetString());
         Assert.Equal(0, root.GetProperty("temperature").GetInt32());
-        Assert.Equal(850, root.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(1800, root.GetProperty("max_tokens").GetInt32());
         Assert.Equal("low", root.GetProperty("reasoning_effort").GetString());
         Assert.False(root.TryGetProperty("tools", out _));
         Assert.False(root.TryGetProperty("tool_choice", out _));
@@ -99,7 +99,7 @@ public class GroqAppApiCompilerTests
             new[] { "actions" },
             schema.GetProperty("required").EnumerateArray().Select(x => x.GetString()).ToArray());
         var actionsSchema = schema.GetProperty("properties").GetProperty("actions");
-        Assert.Equal(15, actionsSchema.GetProperty("maxItems").GetInt32());
+        Assert.Equal(24, actionsSchema.GetProperty("maxItems").GetInt32());
         var items = actionsSchema.GetProperty("items");
         Assert.False(items.GetProperty("additionalProperties").GetBoolean());
         Assert.Equal(
@@ -121,8 +121,9 @@ public class GroqAppApiCompilerTests
             .GetProperty("messages")[0]
             .GetProperty("content")
             .GetString() ?? string.Empty;
+        Assert.Contains("Return at most 24 actions.", systemPrompt, StringComparison.Ordinal);
         Assert.Contains(
-            "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 15 actions fit within budget.",
+            "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 24 actions fit within budget.",
             systemPrompt,
             StringComparison.Ordinal);
         Assert.Contains("2-4 words", transport.LastRequestBody!, StringComparison.Ordinal);
@@ -131,6 +132,37 @@ public class GroqAppApiCompilerTests
         // The API key never lands in the request body or the run log.
         Assert.DoesNotContain("super-secret-key-999", transport.LastRequestBody!, StringComparison.Ordinal);
         Assert.DoesNotContain(runLog.Lines, line => line.Contains("super-secret-key-999", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CompileAsync_ParsesUpTo24ActionsWithoutTruncatingAt15()
+    {
+        var actions = Enumerable.Range(1, 26).Select(index => new
+        {
+            name = $"action_{index}",
+            kind = "hotkey",
+            keys = "ctrl+s",
+            target_id = "",
+            target_name = "",
+            control_type = "",
+            description = $"Action {index}"
+        });
+        var responseJson = JsonSerializer.Serialize(new { actions });
+        var transport = new RecordingTransport(TestSupport.OpenAiContentResponse(responseJson));
+        var compiler = new GroqAppApiCompiler(
+            transport,
+            GptOssEndpoint,
+            new FakeSecretStore("k"));
+
+        var spec = await compiler.CompileAsync("calculator", Grounding(), CancellationToken.None);
+
+        Assert.NotNull(spec);
+        Assert.Equal(24, spec!.Actions.Count);
+        Assert.Equal("action_1", spec.Actions[0].Name);
+        Assert.Equal("action_24", spec.Actions[^1].Name);
+        Assert.DoesNotContain(spec.Actions, action => action.Name == "action_25");
+        Assert.Equal(24, GroqAppApiCompiler.MaxActions);
+        Assert.Equal(1800, GroqAppApiCompiler.MaxTokens);
     }
 
     [Fact]

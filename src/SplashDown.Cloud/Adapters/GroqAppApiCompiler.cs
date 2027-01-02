@@ -16,10 +16,10 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
 {
     public const string ModelId = "openai/gpt-oss-120b";
     public const string DefaultHost = "api.groq.com";
-    public const int MaxTokens = 850;
+    public const int MaxTokens = 1800;
     public const int TimeoutSeconds = 12;
     public const int MaxSummaryElements = 90;
-    public const int MaxActions = 15;
+    public const int MaxActions = 24;
 
     private static readonly HashSet<string> BlockedHotkeys = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -40,12 +40,12 @@ public sealed class GroqAppApiCompiler : IAppApiCompiler
     private const string SystemPrompt =
         "You compile a compact App API for one Windows desktop app from its UIA controls. " +
         "Control lines are id|name|help|type|key. " +
-        "Return at most 15 actions. Each action name is lowercase snake_case (e.g. find, replace, save, play_pause). " +
+        "Return at most 24 actions. Each action name is lowercase snake_case (e.g. find, replace, save, play_pause). " +
         "Kinds: hotkey (set keys only, other fields empty), uia_click (set target_id/target_name/control_type from one control line), uia_type (same, for editable controls). " +
         "Use empty strings for unused fields. Prefer real accelerator keys shown in the key field for hotkey actions. " +
         "Never emit alt+f4, ctrl+w, ctrl+shift+w, del or delete. " +
         "Ignore generic OS window chrome (System Menu Bar, Minimize, Maximize, Close, title bar); use action slots only for real app controls. " +
-        "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 15 actions fit within budget. " +
+        "Keep description ultra-short (2-4 words, e.g. 'Press 1', 'Equals') and prioritize core operators/actions (equals, square, clear, add, subtract, multiply, divide, play_pause, save, find) alongside key digits so all 24 actions fit within budget. " +
         "Only use target ids/names that appear in the control lines. " +
         "JSON: {actions:[{name,kind,keys,target_id,target_name,control_type,description}]}.";
 

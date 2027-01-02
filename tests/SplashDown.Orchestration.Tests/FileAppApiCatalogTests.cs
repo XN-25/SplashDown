@@ -357,4 +357,36 @@ public class FileAppApiCatalogTests : IDisposable
         Assert.NotNull(spec);
         Assert.Equal(2, compiler.Calls);
     }
+
+    [Fact]
+    public async Task CompiledSpec_StoresUpTo24Actions_AndCapsAt24()
+    {
+        var compiler = new FakeCompiler
+        {
+            Handler = (app, _, _) =>
+            {
+                var actions = Enumerable.Range(1, 30)
+                    .Select(index => new AppApiAction(
+                        $"action_{index}",
+                        "hotkey",
+                        "ctrl+s",
+                        "",
+                        "",
+                        "",
+                        $"Action {index}"))
+                    .ToList();
+                return Task.FromResult<AppApiSpec?>(new AppApiSpec(app, actions, DateTimeOffset.UtcNow));
+            }
+        };
+        var catalog = new FileAppApiCatalog(compiler, cacheDirectory: _directory);
+
+        var spec = await catalog.GetOrCompileAsync("notepad", RichGrounding(), CancellationToken.None);
+
+        Assert.NotNull(spec);
+        Assert.Equal(24, FileAppApiCatalog.MaxActions);
+        Assert.Equal(24, spec!.Actions.Count);
+        Assert.Equal("action_1", spec.Actions[0].Name);
+        Assert.Equal("action_24", spec.Actions[^1].Name);
+        Assert.DoesNotContain(spec.Actions, action => action.Name == "action_25");
+    }
 }

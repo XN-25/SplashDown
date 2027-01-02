@@ -7002,4 +7002,28 @@ public class HybridLiveOrchestratorTests
                 StringComparison.Ordinal));
         Assert.Contains("Done after guard.", harness.Hud.Results);
     }
+
+    [Fact]
+    public void FormatAppApiLine_DisplaysUpTo24Actions()
+    {
+        var actions = Enumerable.Range(1, 30)
+            .Select(index => new AppApiAction(
+                $"action_{index}",
+                "hotkey",
+                "ctrl+s",
+                "",
+                "",
+                "",
+                $"Action {index}"))
+            .ToList();
+        var spec = new AppApiSpec("notepad", actions, DateTimeOffset.UtcNow);
+
+        var line = Orchestrator.FormatAppApiLine("notepad.exe", spec);
+
+        Assert.NotNull(line);
+        Assert.StartsWith("App API (notepad): action_1[hotkey],", line!, StringComparison.Ordinal);
+        Assert.Contains("action_24[hotkey]", line!, StringComparison.Ordinal);
+        Assert.DoesNotContain("action_25[hotkey]", line!, StringComparison.Ordinal);
+        Assert.Equal(24, Regex.Matches(line!, @"action_\d+\[hotkey\]").Count);
+    }
 }

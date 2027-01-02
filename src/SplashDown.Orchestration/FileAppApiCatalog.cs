@@ -16,7 +16,7 @@ namespace SplashDown.Orchestration;
 /// </summary>
 public sealed class FileAppApiCatalog : IAppApiCatalog
 {
-    public const int MaxActions = 15;
+    public const int MaxActions = 24;
     public const int MinGroundingElements = 4;
     public const int MaxAppKeyLength = 48;
 

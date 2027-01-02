@@ -5539,7 +5539,7 @@ public sealed class Orchestrator : IOrchestrator
 
         var pairs = spec.Actions
             .Where(action => action is not null && !string.IsNullOrWhiteSpace(action.Name))
-            .Take(12)
+            .Take(24)
             .Select(action => $"{action.Name.Trim()}[{(action.Kind ?? string.Empty).Trim()}]");
         return $"App API ({app}): {string.Join(", ", pairs)}";
     }
