@@ -977,6 +977,7 @@ public sealed class Orchestrator : IOrchestrator
         var typeOnlyGoalSatisfied = false;
         CapturedFrame latestFrame = initialFrame;
         var lastActionWindowPinChanged = false;
+        var pendingDriftFrame = false;
         var framesSent = 0;
         ILiveSession? session = null;
         double groundMs = 0;
@@ -1362,9 +1363,23 @@ public sealed class Orchestrator : IOrchestrator
                             groundings,
                             taskContext.PinnedHwnd)
                         .ConfigureAwait(false);
+                    var previousTagCount = latestTags?.Count ?? 0;
                     latestTags = pinnedAnnotated.Tags;
                     latestAnnotatedBytes = pinnedAnnotated.PngBytes;
                     latestAnnotatedMime = pinnedAnnotated.MimeType;
+                    if (pinnedAnnotated.PngBytes is { Length: > 0 })
+                    {
+                        if (previousTagCount != pinnedAnnotated.Tags.Count)
+                        {
+                            _runLog?.Log(
+                                "window",
+                                $"drift-refresh pinned=0x{taskContext.PinnedHwnd.ToInt64():X} " +
+                                $"tagsBefore={previousTagCount} tagsAfter={pinnedAnnotated.Tags.Count}");
+                        }
+
+                        pendingDriftFrame = true;
+                    }
+
                     return;
                 }
 
@@ -2479,10 +2494,11 @@ public sealed class Orchestrator : IOrchestrator
                         ct)
                     .ConfigureAwait(false);
 
-                if (frameUpdated &&
+                if ((frameUpdated || pendingDriftFrame) &&
                     latestAnnotatedBytes is { Length: > 0 } &&
                     framesSent < MaxLiveFrames)
                 {
+                    pendingDriftFrame = false;
                     await SendLiveFrameAsync(
                             session!,
                             latestAnnotatedBytes,
@@ -2972,6 +2988,9 @@ public sealed class Orchestrator : IOrchestrator
 
                             lastActionWindowPinChanged = false;
                             lastActionStrategyHint = string.Empty;
+                            pendingDriftFrame = false;
+                            var tagsSeenByLive = latestTags;
+                            var hwndSeenByLive = targetHwnd;
                             var explicitlySwitchesContext = action.Kind == LiveToolActionKind.FocusWindow ||
                                 action.Intent?.ActionType?.Trim().ToLowerInvariant() is
                                     "launch_app" or "open_url" or "open_file";
@@ -2979,6 +2998,10 @@ public sealed class Orchestrator : IOrchestrator
                             {
                                 await CheckUnexpectedWindowDriftAsync().ConfigureAwait(false);
                             }
+
+                            var tagsForAction = targetHwnd == hwndSeenByLive
+                                ? tagsSeenByLive
+                                : latestTags;
 
                             if (!IsLiveClickToolAction(action))
                             {
@@ -3524,7 +3547,7 @@ public sealed class Orchestrator : IOrchestrator
                                             }
 
                                             if (!TryResolveTaggedElement(
-                                                    latestTags,
+                                                    tagsForAction,
                                                     scrollTag,
                                                     out scrollElement,
                                                     out var scrollTagError))
@@ -4625,7 +4648,7 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.ClickTag:
                                 {
                                     if (!TryResolveTaggedElement(
-                                            latestTags,
+                                            tagsForAction,
                                             action.Tag ?? 0,
                                             out var element,
                                             out var tagError))
@@ -4673,7 +4696,7 @@ public sealed class Orchestrator : IOrchestrator
                                     else
                                     {
                                         if (!TryResolveTaggedCenter(
-                                                latestTags,
+                                                tagsForAction,
                                                 latestFrame,
                                                 action.Tag ?? 0,
                                                 out var normalizedX,
@@ -4760,7 +4783,7 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.HoverTag:
                                 {
                                     if (!TryResolveTaggedElement(
-                                            latestTags,
+                                            tagsForAction,
                                             action.Tag ?? 0,
                                             out var element,
                                             out var tagError))
@@ -4784,7 +4807,7 @@ public sealed class Orchestrator : IOrchestrator
                                     else
                                     {
                                         if (!TryResolveTaggedCenter(
-                                                latestTags,
+                                                tagsForAction,
                                                 latestFrame,
                                                 action.Tag ?? 0,
                                                 out var normalizedX,
@@ -4823,7 +4846,7 @@ public sealed class Orchestrator : IOrchestrator
                                 case LiveToolActionKind.TypeIntoTag:
                                 {
                                     if (!TryResolveTaggedElement(
-                                            latestTags,
+                                            tagsForAction,
                                             action.Tag ?? 0,
                                             out var element,
                                             out var tagError))
@@ -4848,7 +4871,7 @@ public sealed class Orchestrator : IOrchestrator
                                     else
                                     {
                                         if (!TryResolveTaggedCenter(
-                                                latestTags,
+                                                tagsForAction,
                                                 latestFrame,
                                                 action.Tag ?? 0,
                                                 out var normalizedX,

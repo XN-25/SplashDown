@@ -964,7 +964,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Style="{StaticResource SettingsRowLabelStyle}" Text="Updates" />
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
-                                            <TextBlock x:Name="UpdatesValueText" Style="{StaticResource SettingsRowValueStyle}" Text="v2.1.0" />
+                                            <TextBlock x:Name="UpdatesValueText" Style="{StaticResource SettingsRowValueStyle}" Text="v2.2.0" />
                                             <TextBlock Style="{StaticResource SettingsRowValueStyle}" Text="&#x203A;" />
                                         </StackPanel>
                                     </Grid>

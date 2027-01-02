@@ -6723,4 +6723,96 @@ public class HybridLiveOrchestratorTests
         Assert.Contains("All done.", harness.Hud.Results);
         Assert.DoesNotContain("First claim.", harness.Hud.Results);
     }
+
+    [Fact]
+    public async Task LiveGoal_ClickTag_SameWindowDriftRegrounding_UsesLiveSeenTagsNotRenumberedTags()
+    {
+        var provider = new RetargetWindowProvider();
+        var executor = new FakeCanvasExecutor();
+        var initialElements = new List<UIElement>
+        {
+            new()
+            {
+                Id = "num1Button",
+                Name = "1",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(100, 100, 40, 30)
+            },
+            new()
+            {
+                Id = "Minimize",
+                Name = "Minimize",
+                ControlType = "ControlType.Button",
+                BoundingBox = TestData.Box(400, 20, 80, 80)
+            }
+        };
+        var grounding = new FakeGrounding(initialElements);
+        grounding.BeforeGroundAsync = _ =>
+        {
+            if (grounding.Calls >= 2)
+            {
+                grounding.Elements.Clear();
+                grounding.Elements.Add(new UIElement
+                {
+                    Id = "Minimize",
+                    Name = "Minimize",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(400, 20, 40, 30)
+                });
+                grounding.Elements.Add(new UIElement
+                {
+                    Id = "Plus",
+                    Name = "Plus",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(300, 20, 50, 30)
+                });
+                grounding.Elements.Add(new UIElement
+                {
+                    Id = "num1Button",
+                    Name = "1",
+                    ControlType = "ControlType.Button",
+                    BoundingBox = TestData.Box(100, 100, 80, 80)
+                });
+            }
+
+            return Task.CompletedTask;
+        };
+        var harness = new Harness(
+            [
+                new LiveToolCallEvent([Tool("click_tag", """{"tag":1}""")]),
+                new LiveToolCallEvent([Tool("done", """{"summary":"Done."}""")])
+            ],
+            executor: executor,
+            judge: new FakeGoalJudge(),
+            windowProvider: provider,
+            groundingService: grounding);
+        var receives = 0;
+        harness.Live.BeforeReceive = () =>
+        {
+            if (++receives == 1)
+            {
+                provider.Foreground = new IntPtr(RetargetWindowProvider.NotepadHwnd);
+            }
+        };
+        var done = NextTerminalAsync(harness.Hud, StatusNarrator.For(StatusPhase.Success));
+
+        await harness.Orchestrator.StartAsync(CancellationToken.None);
+        harness.Hud.RaisePrompt("click one");
+        await done;
+        await harness.Orchestrator.StopAsync();
+
+        var intent = Assert.Single(executor.Intents);
+        Assert.Equal("click_element", intent.ActionType);
+        Assert.Equal("num1Button", intent.Target);
+        Assert.NotEqual("Minimize", intent.Target);
+        Assert.Contains(harness.RunLog.Lines, line =>
+            line.Contains("window-drift", StringComparison.Ordinal) &&
+            line.Contains("pinned=0x100", StringComparison.Ordinal) &&
+            line.Contains("actual=0x200", StringComparison.Ordinal));
+        Assert.Contains(harness.RunLog.Lines, line =>
+            line.Contains("drift-refresh", StringComparison.Ordinal) &&
+            line.Contains("tagsBefore=2", StringComparison.Ordinal) &&
+            line.Contains("tagsAfter=3", StringComparison.Ordinal));
+        Assert.Contains("Done.", harness.Hud.Results);
+    }
 }
